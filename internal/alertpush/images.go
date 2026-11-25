@@ -2,6 +2,7 @@ package alertpush
 
 import (
 	"context"
+	"path"
 	"strings"
 	"time"
 
@@ -9,9 +10,16 @@ import (
 )
 
 // imageCandidate is one evidence image an event may carry, before any carrier is chosen.
+//
+// faceID is set for the reference image when the event carries an enrolled face:
+// the gallery path points at a file inside the faces namespace that the media
+// content route deliberately refuses to address, so the candidate is signed from
+// the face key instead. relPath stays as the fallback for events whose gallery
+// path predates that key.
 type imageCandidate struct {
 	role    string
 	relPath string
+	faceID  string
 }
 
 // imageURLParams bundles what is needed to mint an image URL for one event.
@@ -41,10 +49,26 @@ func imageCandidates(ev record.AlarmEvent) []imageCandidate {
 		out = append(out, imageCandidate{role: ImageRoleObject, relPath: ev.CropPath})
 	}
 	isFace := ev.EventType == record.EventTypeFaceRecognition
-	if isFace && ev.Face != nil && ev.Face.GalleryImagePath != "" {
-		out = append(out, imageCandidate{role: ImageRoleReference, relPath: ev.Face.GalleryImagePath})
+	if isFace && ev.Face != nil && (ev.Face.FaceID != "" || ev.Face.GalleryImagePath != "") {
+		out = append(out, imageCandidate{
+			role:    ImageRoleReference,
+			relPath: ev.Face.GalleryImagePath,
+			faceID:  ev.Face.FaceID,
+		})
 	}
 	return out
+}
+
+// candidateSigningPath is the path whose signature admits the candidate.
+//
+// The reference image prefers faces/<faceId>: that is the only addressable form
+// for a gallery photo, and it resolves through the face store rather than a
+// stored relative path that may be stale.
+func candidateSigningPath(c imageCandidate) string {
+	if c.faceID != "" {
+		return "faces/" + c.faceID
+	}
+	return c.relPath
 }
 
 // resolveImageURLs implements the url image mode: every candidate that can be signed or
@@ -52,16 +76,22 @@ func imageCandidates(ev record.AlarmEvent) []imageCandidate {
 func resolveImageURLs(ctx context.Context, p imageURLParams, ev record.AlarmEvent) []ImageInfo {
 	images := []ImageInfo{}
 	for _, c := range imageCandidates(ev) {
+		signingPath := candidateSigningPath(c)
+		if signingPath == "" {
+			continue
+		}
 		signed, ok := mintImageURL(
 			ctx,
 			p,
-			c.relPath,
-			true,
+			signingPath,
+			// A face image is read through the face store, not the media content
+			// route, so its size is unknown here and is left absent.
+			c.faceID == "",
 		)
 		if !ok {
 			continue
 		}
-		info := newImageInfo(c.role)
+		info := newImageInfo(c.role, signingPath)
 		info.URL = &signed.url
 		info.URLExpiresAt = &signed.expiresAt
 		info.SizeBytes = signed.sizeBytes
@@ -123,6 +153,22 @@ func statImageSize(ctx context.Context, media MediaReader, relPath string) *int6
 	return &size
 }
 
-func newImageInfo(role string) ImageInfo {
-	return ImageInfo{Role: role, MIME: imageMIMEJPEG}
+func newImageInfo(role, name string) ImageInfo {
+	return ImageInfo{Role: role, MIME: imageMIMEForName(name)}
+}
+
+// imageMIMEForName derives the image MIME from the signed path's extension.
+//
+// The signed URL never ends in a query-independent filename for faces, so the
+// extension is the face key; callers therefore get the declared JPEG default
+// unless the stored object clearly says png or webp.
+func imageMIMEForName(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".png":
+		return "image/png"
+	case ".webp":
+		return "image/webp"
+	default:
+		return imageMIMEJPEG
+	}
 }

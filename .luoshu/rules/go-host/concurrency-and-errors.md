@@ -16,3 +16,5 @@ description: Go 并发与错误处理铁律（-race、协程退出路径、定�
 - 循环内 `select` 若可能放弃等待（`ctx.Done()`、退出通道或 `default` 先命中），用 `time.NewTimer` + `timer.Reset` 复用，退出时 `Stop`；只有等待必然被消费的单等待点才允许 `time.After`，否则 Timer 在触发前无法回收。
 
 - 业务路径禁 `panic`（整机 NVR 崩溃停服），错误返回强类型 `error` 由上层恢复；禁 `_ = fn()` 吞错；禁把 `context.Context` 存进结构体字段（始终作为首参显式传入）；禁全局可变业务状态（依赖由构造函数注入）。
+
+- 资源暂时不可用（未配置、掉盘、远端超时/取消）用 `apperr.Unavailable` 表达：`KindUnavailable` 映射 503，客户端可重试；用 `apperr.Internal` 会退化成 500，把可重试故障说成服务缺陷。也不得在 handler 里另建状态码覆写函数，机器码到状态码的对应只由 `httputil.KindToHTTPStatus` 决定。见[状态映射](../../../internal/httputil/errors.go#L97-L98)、[掉盘判定](../../../internal/filestore/local.go)。

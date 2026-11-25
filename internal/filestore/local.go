@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -44,6 +45,12 @@ type LocalConfig struct {
 type localRootHandle struct {
 	path string
 	root *os.Root
+	// devID is the st_dev sampled when the handle was opened. Every later read
+	// re-checks it: an external disk that disappears while the process runs
+	// leaves the mount point resolving to the parent filesystem, and without
+	// this comparison the driver would happily serve the system disk's bytes.
+	devID  uint64
+	hasDev bool
 }
 
 // LocalDriver implements Store, ProtectionMarkerStore, LocalRootInspector, and
@@ -359,6 +366,10 @@ func (d *LocalDriver) Open(
 			err,
 		)
 	}
+	if err := handle.verifyDevice(info); err != nil {
+		closeReaderBestEffort(file)
+		return nil, ObjectInfo{}, err
+	}
 	if info.IsDir() {
 		closeReaderBestEffort(file)
 		return nil, ObjectInfo{}, apperr.Invalid("MEDIA_NOT_A_FILE", "Media path is not a file", ErrNotAFile)
@@ -392,6 +403,9 @@ func (d *LocalDriver) Stat(ctx context.Context, key string) (ObjectInfo, error) 
 	info, err := handle.root.Stat(target.relPath)
 	if err != nil {
 		return ObjectInfo{}, mapRootReadError(err)
+	}
+	if err := handle.verifyDevice(info); err != nil {
+		return ObjectInfo{}, err
 	}
 	if info.IsDir() {
 		return ObjectInfo{}, apperr.Invalid("MEDIA_NOT_A_FILE", "Media path is not a file", ErrNotAFile)
@@ -597,7 +611,7 @@ func (d *LocalDriver) resolveTarget(cleanKey string) (resolvedTarget, error) {
 	}
 
 	if d.rootDir == "" {
-		return resolvedTarget{}, apperr.Internal(
+		return resolvedTarget{}, apperr.Unavailable(
 			"MEDIA_ROOT_UNAVAILABLE",
 			"Media root is not configured",
 			ErrStoreUnavailable,
@@ -612,13 +626,13 @@ func (d *LocalDriver) resolveTarget(cleanKey string) (resolvedTarget, error) {
 
 func (d *LocalDriver) acquireRoot(rootPath string, create bool) (*localRootHandle, error) {
 	if rootPath == "" {
-		return nil, apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media root is not configured", ErrStoreUnavailable)
+		return nil, apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "Media root is not configured", ErrStoreUnavailable)
 	}
 
 	d.mu.RLock()
 	if d.closed {
 		d.mu.RUnlock()
-		return nil, apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media root is closed", ErrStoreUnavailable)
+		return nil, apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "Media root is closed", ErrStoreUnavailable)
 	}
 	if cached, ok := d.handles[rootPath]; ok && cached != nil {
 		d.mu.RUnlock()
@@ -629,7 +643,7 @@ func (d *LocalDriver) acquireRoot(rootPath string, create bool) (*localRootHandl
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
-		return nil, apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media root is closed", ErrStoreUnavailable)
+		return nil, apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "Media root is closed", ErrStoreUnavailable)
 	}
 	if cached, ok := d.handles[rootPath]; ok && cached != nil {
 		return cached, nil
@@ -637,7 +651,7 @@ func (d *LocalDriver) acquireRoot(rootPath string, create bool) (*localRootHandl
 
 	if create {
 		if err := os.MkdirAll(rootPath, defaultDirMode); err != nil {
-			return nil, apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media root is unavailable", err)
+			return nil, apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "Media root is unavailable", err)
 		}
 	}
 
@@ -675,17 +689,17 @@ func (d *LocalDriver) tryRenameIntoRoot(
 func openVerifiedRoot(rootPath string, inspector MountInspector) (*localRootHandle, error) {
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
-		return nil, apperr.Internal(
+		return nil, apperr.Unavailable(
 			"MEDIA_ROOT_UNAVAILABLE",
 			"Media root is unavailable",
 			errors.Join(ErrStoreUnavailable, err),
 		)
 	}
 
-	selfDev, err := deviceIDOf(root)
+	selfDev, hasDev, err := deviceIDOf(root)
 	if err != nil {
 		closeRootBestEffort(root)
-		return nil, apperr.Internal(
+		return nil, apperr.Unavailable(
 			"MEDIA_ROOT_UNAVAILABLE",
 			"Media root is unavailable",
 			errors.Join(ErrStoreUnavailable, err),
@@ -698,21 +712,40 @@ func openVerifiedRoot(rootPath string, inspector MountInspector) (*localRootHand
 	}
 
 	return &localRootHandle{
-		path: rootPath,
-		root: root,
+		path:   rootPath,
+		root:   root,
+		devID:  selfDev,
+		hasDev: hasDev,
 	}, nil
 }
 
-func deviceIDOf(root *os.Root) (uint64, error) {
+// verifyDevice reports whether info still lives on the filesystem the handle
+// was opened against. It closes the gap left by the one-shot construction check:
+// when a mount disappears after startup, openat resolves inside the parent
+// filesystem and only st_dev reveals that the bytes are no longer the media
+// disk's. Platforms without device identity (hasDev == false) skip the check.
+func (h *localRootHandle) verifyDevice(info fs.FileInfo) error {
+	if h == nil || !h.hasDev || info == nil {
+		return nil
+	}
+	devID, ok := deviceIDFromFileInfo(info)
+	if !ok || devID == h.devID {
+		return nil
+	}
+	return apperr.Unavailable(
+		"MEDIA_ROOT_UNAVAILABLE",
+		"Media root device changed",
+		ErrStoreUnavailable,
+	)
+}
+
+func deviceIDOf(root *os.Root) (devID uint64, hasDev bool, err error) {
 	info, err := root.Stat(".")
 	if err != nil {
-		return 0, fmt.Errorf("stat media root: %w", err)
+		return 0, false, fmt.Errorf("stat media root: %w", err)
 	}
-	deviceID, ok := deviceIDFromFileInfo(info)
-	if !ok {
-		return 0, nil
-	}
-	return deviceID, nil
+	devID, hasDev = deviceIDFromFileInfo(info)
+	return devID, hasDev, nil
 }
 
 func verifyNotFallenThrough(
@@ -726,7 +759,7 @@ func verifyNotFallenThrough(
 
 	telemetry, err := inspector.InspectMount(rootPath)
 	if err != nil {
-		return apperr.Internal(
+		return apperr.Unavailable(
 			"MEDIA_ROOT_UNAVAILABLE",
 			"Media root is unavailable",
 			errors.Join(ErrStoreUnavailable, err),
@@ -735,7 +768,7 @@ func verifyNotFallenThrough(
 
 	rootDev, err := inspector.RootDeviceID()
 	if err != nil {
-		return apperr.Internal(
+		return apperr.Unavailable(
 			"MEDIA_ROOT_UNAVAILABLE",
 			"Media root is unavailable",
 			errors.Join(ErrStoreUnavailable, err),
@@ -743,7 +776,7 @@ func verifyNotFallenThrough(
 	}
 
 	if isFallenThrough(selfDev, telemetry.DeviceID, rootDev) {
-		return apperr.Internal(
+		return apperr.Unavailable(
 			"MEDIA_ROOT_UNAVAILABLE",
 			"Media root device changed",
 			ErrStoreUnavailable,

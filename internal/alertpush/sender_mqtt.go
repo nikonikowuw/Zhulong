@@ -426,16 +426,29 @@ func (s *MQTTSender) inlineImages(ctx context.Context, ev record.AlarmEvent) []I
 			continue
 		}
 		c := candidates[idx]
-		info := newImageInfo(c.role)
+		info := newImageInfo(c.role, candidateSigningPath(c))
 		signed, ok := mintImageURL(
 			ctx,
 			params,
-			c.relPath,
+			candidateSigningPath(c),
 			false,
 		)
 		if ok {
 			info.URL = &signed.url
 			info.URLExpiresAt = &signed.expiresAt
+		}
+
+		// A reference face image lives in the faces namespace, which the media
+		// content route refuses; only the URL carrier can deliver it.
+		if c.faceID != "" {
+			if info.URL == nil {
+				s.logger.Warn("reference face image omitted from mqtt payload: no signed url available",
+					zap.String("role", c.role),
+				)
+				continue
+			}
+			byRole[c.role] = info
+			continue
 		}
 
 		data, size, err := s.readWithinBudget(ctx, c.relPath, remaining)

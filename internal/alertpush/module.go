@@ -16,9 +16,13 @@ type Options struct {
 	Cipher       Cipher
 	MediaService *mediafile.Service
 	MediaHandler *mediafile.Handler
-	DataDir      string
-	Config       Config
-	Logger       *zap.Logger
+	// FaceImages serves enrolled face photos for signed reference-image URLs.
+	// It is an interface rather than *person.Service so alertpush stays unaware
+	// of the person domain.
+	FaceImages FaceImageReader
+	DataDir    string
+	Config     Config
+	Logger     *zap.Logger
 }
 
 // Components bundles the initialized singletons of the alertpush domain.
@@ -76,7 +80,7 @@ func NewComponents(opts Options) Components {
 		Logger:     logger,
 	})
 	handler := NewHandler(service, store, logger)
-	signedMediaHandler := NewSignedMediaHandler(signer, opts.MediaHandler, logger)
+	signedMediaHandler := NewSignedMediaHandler(signer, opts.MediaHandler, opts.FaceImages, logger)
 
 	lifecycle := &alertPushLifecycleImpl{
 		signer:     signer,

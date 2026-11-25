@@ -1361,7 +1361,7 @@ definitions:
     - data
     - message
     type: object
-  mediafile.MediaDirectories:
+  mediafile.MediaDirectoriesInfo:
     properties:
       exports:
         type: boolean
@@ -1370,7 +1370,7 @@ definitions:
       snapshots:
         type: boolean
     type: object
-  mediafile.MediaEntry:
+  mediafile.MediaEntryResponse:
     properties:
       modifiedAt:
         description: ModifiedAt is the file modification time in UTC (RFC3339Nano).
@@ -1388,14 +1388,14 @@ definitions:
         description: SizeBytes is the file length in bytes.
         type: integer
     type: object
-  mediafile.MediaRootInfo:
+  mediafile.MediaRootStatus:
     properties:
       available:
         type: boolean
       deviceId:
         type: integer
       directories:
-        $ref: '#/definitions/mediafile.MediaDirectories'
+        $ref: '#/definitions/mediafile.MediaDirectoriesInfo'
       fsType:
         type: string
       isExternal:
@@ -4524,6 +4524,14 @@ paths:
           description: Partial Content
           schema:
             type: file
+        "302":
+          description: Redirect to the presigned backend URL
+          headers:
+            Location:
+              description: Presigned backend URL
+              type: string
+          schema:
+            type: string
         "401":
           description: Unauthorized
           schema:
@@ -4538,6 +4546,72 @@ paths:
             type: string
         "422":
           description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/httputil.Response'
+      summary: Stream media file bytes
+      tags:
+      - media
+    head:
+      description: 'Streams the raw bytes of a media file with full RFC 7233 range
+        support. The server performs byte transfer only: no decoding, demuxing, remuxing,
+        transcoding or slicing. The successful response body is a raw byte stream,
+        not the JSON envelope; error responses follow the standard envelope except
+        for 416, which net/http writes as plain text.'
+      parameters:
+      - description: Media path relative to the media root
+        in: path
+        name: path
+        required: true
+        type: string
+      - description: Byte range, e.g. bytes=0-1023
+        in: header
+        name: Range
+        type: string
+      produces:
+      - application/octet-stream
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "206":
+          description: Partial Content
+          schema:
+            type: file
+        "302":
+          description: Redirect to the presigned backend URL
+          headers:
+            Location:
+              description: Presigned backend URL
+              type: string
+          schema:
+            type: string
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "416":
+          description: Invalid range
+          schema:
+            type: string
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "500":
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/httputil.Response'
         "503":
@@ -4568,8 +4642,12 @@ paths:
             - $ref: '#/definitions/httputil.Response'
             - properties:
                 data:
-                  $ref: '#/definitions/mediafile.MediaEntry'
+                  $ref: '#/definitions/mediafile.MediaEntryResponse'
               type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/httputil.Response'
         "404":
           description: Not Found
           schema:
@@ -4599,8 +4677,12 @@ paths:
             - $ref: '#/definitions/httputil.Response'
             - properties:
                 data:
-                  $ref: '#/definitions/mediafile.MediaRootInfo'
+                  $ref: '#/definitions/mediafile.MediaRootStatus'
               type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/httputil.Response'
         "500":
           description: Internal Server Error
           schema:
@@ -4614,10 +4696,11 @@ paths:
       - media
   /media/signed/{path}:
     get:
-      description: Streams snapshot bytes verified by HMAC signature without cookie
-        authentication.
+      description: Streams snapshot or face-image bytes verified by HMAC signature
+        without cookie authentication. Snapshot paths are relative media paths; face
+        paths are exactly faces/{faceId}.
       parameters:
-      - description: Relative media path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg
+      - description: Signed path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg or faces/01J8Z...
         in: path
         name: path
         required: true

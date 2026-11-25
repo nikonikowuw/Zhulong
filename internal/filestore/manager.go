@@ -238,7 +238,7 @@ func (m *Manager) swapWithConfig(opts swapOptions) error {
 	if m.closed {
 		m.mu.Unlock()
 		next.retire()
-		return apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Filestore manager is closed", ErrStoreUnavailable)
+		return apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "Filestore manager is closed", ErrStoreUnavailable)
 	}
 	prev := m.slot
 	m.slot = next
@@ -605,7 +605,7 @@ func (m *Manager) acquireSlot() (*managerSlot, error) {
 	m.mu.RUnlock()
 
 	if closed || slot == nil || !slot.acquire() {
-		return nil, apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media store is unavailable", ErrStoreUnavailable)
+		return nil, apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "Media store is unavailable", ErrStoreUnavailable)
 	}
 	return slot, nil
 }

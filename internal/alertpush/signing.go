@@ -10,11 +10,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nikonikowuw/Zhulong/internal/filestore"
 )
 
 const (
@@ -26,7 +29,7 @@ const (
 var (
 	ErrInvalidSignerKey    = errors.New("invalid signing key length")
 	ErrSignerNotConfigured = errors.New("url signer key is not configured")
-	ErrPathNotAllowed      = errors.New("signed URL only supports snapshots")
+	ErrPathNotAllowed      = errors.New("signed URL only supports snapshots and face images")
 	ErrURLExpired          = errors.New("signed URL has expired")
 	ErrURLInvalid          = errors.New("signed URL signature is invalid")
 )
@@ -87,7 +90,7 @@ func (s *URLSigner) IsConfigured() bool {
 // and expiration timestamp.
 func (s *URLSigner) Sign(relPath string, exp int64) (string, error) {
 	normPath := normalizeRelativePath(relPath)
-	if !strings.HasPrefix(normPath, "snapshots/") {
+	if !isSignablePath(normPath) {
 		return "", ErrPathNotAllowed
 	}
 
@@ -108,7 +111,7 @@ func (s *URLSigner) Sign(relPath string, exp int64) (string, error) {
 // Verify validates whether the given signature is valid and not expired.
 func (s *URLSigner) Verify(relPath string, exp int64, sig string) error {
 	normPath := normalizeRelativePath(relPath)
-	if !strings.HasPrefix(normPath, "snapshots/") {
+	if !isSignablePath(normPath) {
 		return ErrPathNotAllowed
 	}
 
@@ -216,6 +219,28 @@ func loadOrCreateSigningKey(dataDir string) (*URLSigner, error) {
 func normalizeRelativePath(p string) string {
 	clean := strings.TrimPrefix(filepath.ToSlash(p), "/")
 	return strings.TrimPrefix(clean, "./")
+}
+
+// faceSignedPathPattern matches a signed face-image path: the faces namespace
+// plus exactly one identifier segment.
+//
+// The character class excludes dots and slashes on purpose, so "faces/..",
+// "faces/../snapshots/x" and "faces/a/b" cannot be expressed at all. The 64-char
+// bound keeps the signed payload short; real identifiers are 26-character ULIDs.
+var faceSignedPathPattern = regexp.MustCompile(`^faces/[0-9A-Za-z_-]{1,64}$`)
+
+// isSignablePath reports whether a normalized relative path may be signed.
+//
+// Snapshot delivery is the original contract. Face images are admitted as a
+// separate, narrower branch added for alert reference photos: they are not
+// addressable through /media/content, so a signed URL is the only way an
+// external webhook receiver can fetch one, and the single-segment shape keeps
+// the signature from ever naming a directory walk.
+func isSignablePath(normPath string) bool {
+	if strings.HasPrefix(normPath, filestore.NamespaceSnapshots+"/") {
+		return true
+	}
+	return faceSignedPathPattern.MatchString(normPath)
 }
 
 func buildSignaturePayload(normPath string, exp int64) string {

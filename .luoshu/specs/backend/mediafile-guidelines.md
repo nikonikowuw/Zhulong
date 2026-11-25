@@ -19,7 +19,7 @@
 ### 1.2 本包**不做**的事（改动前先确认没越界）
 
 - ❌ **目录列表 / 筛选 / 分页 / 排序** —— 归事件证据域，SQL 天然 `O(page)` 且 `total` 免费；
-- ❌ **目录扫描** —— 生产代码中不得出现 `ReadDir` / `Readdirnames` / `os.ReadDir`（`resolver_test.go` 有强制断言）；
+- ❌ **目录扫描** —— 生产代码中不得出现 `ReadDir` / `Readdirnames` / `os.ReadDir`（`service_test.go` 与 `handler_test.go` 有强制断言）；
 - ❌ 写入 / 上传 / 删除 / 移动；
 - ❌ 解码、demux、转封装、转码、HLS 切片、**缩略图**（服务端只搬运字节，CPU 留给客户端）；
 - ❌ 数据库表、迁移、审计记录（见 §6）。
@@ -44,9 +44,12 @@
 - `person_faces.image_path` 里存的是**裸文件名**（`{personID}_{faceID}{ext}`），**不是**
   可拼进 `/api/v1/media/content/*` 的相对路径；
 - 前端若把该字段塞给 `getMediaUrl()`，首段（文件名）不在 `recordings|snapshots|exports`
-  白名单内，`resolver.validate` 会直接返回 **422 MEDIA_KIND_INVALID**；
-- 唯一正确入口是 `GET /api/v1/persons/{id}/faces/{face_id}/image`（`person/handler.go`）。
-  前端封装为 `getGalleryImageUrl(personId, faceId)`（`records/components/common/media-utils.ts`）。
+  白名单内，`filestore.ValidateMediaKey` 会直接返回 **422 MEDIA_KIND_INVALID**；
+- 交互式入口是 `GET /api/v1/persons/{id}/faces/{face_id}/image`（`person/handler.go`）。
+  前端封装为 `getGalleryImageUrl(personId, faceId)`（`records/components/common/media-utils.ts`）；
+- 推送出口是签名 URL `/api/v1/media/signed/faces/{faceId}`（见
+  [alertpush-guidelines.md](./alertpush-guidelines.md)）：它**只**经签名验签后由 `person.Service`
+  按 faceID 读盘，仍然绕开媒体根与 `ValidateMediaKey`。
 
 **不要把 `FacesDir` 并入 mediafile 的类型白名单**：那会破坏两个根的隔离语义，且让
 `media/content/*` 能读到人员底库这类敏感数据。
@@ -58,7 +61,7 @@
 ```txt
 第 1 层：路径段形态校验     —— 每请求（内存判断）
 第 2 层：os.Root 内核级约束 —— 每请求（fd 相对 openat）
-第 3 层：st_dev 掉盘穿透     —— 仅建/换句柄时（会读 /proc/mounts）
+第 3 层：st_dev 掉盘穿透     —— 建句柄时读 /proc/mounts，每请求只比对 st_dev
 第 4 层：顶层目录白名单     —— 每请求（内存判断）
 ```
 
@@ -117,12 +120,19 @@ f, err := root.Open(relPath)         // 返回 *os.File，支持 Seek，可直�
 
 ### 2.3 第 3 层：`st_dev` 掉盘穿透（读侧）
 
-⚠️ **完整规则见 [storage-guidelines.md §5](./storage-guidelines.md)**。要点：
+⚠️ **完整规则见 [storage-guidelines.md §5](./storage-guidelines.md)**，实现位于
+`internal/filestore/local.go` 的根句柄（`localRootHandle`）。要点：
 
-- 判定用**媒体根自采快照** `selfDev`，**不得**用 `storage.Service.expectedDeviceID`（未导出，且默认配置下恒为 0 → 全盘误拒）；
+- 判定用**媒体根自采快照** `selfDev`（建句柄时 `deviceIDOf` 自采并存进句柄），**不得**用
+  `storage.Service.expectedDeviceID`（未导出，且默认配置下恒为 0 → 全盘误拒）；
 - **空间熔断 / 只读挂载 / 媒体根就在根文件系统 → 读取必须放行**；
-- **只在建/换句柄时校验**（`InspectFS` 会读 `/proc/mounts`，不能在 Range 热路径上）；
-- **非 Linux 宿主必须跳过**（`storage` 的 fallback inspector 返回合成常量，与真实 `st_dev` 相比会产生假掉盘）。
+- `InspectFS`（读 `/proc/mounts`）**只在建/换句柄时执行一次**；每次 `Open`/`Stat` 只做
+  `fstat` → 比较 `st_dev`（`(*localRootHandle).verifyDevice`），失配返回 **503
+  `MEDIA_ROOT_UNAVAILABLE`**。盘掉线后 socket 仍在、挂载点回落到根文件系统时，这条比对是
+  唯一能发现变化的信号；
+- **非 Linux 宿主必须跳过**（`storage` 的 fallback inspector 返回合成常量，与真实 `st_dev`
+  相比会产生假掉盘）：`deviceTelemetryIsReal` 为 false，或句柄没有采到 `st_dev`
+  （`hasDev == false`）时直接放行。
 
 ### 2.4 第 4 层：顶层目录白名单
 
@@ -144,11 +154,15 @@ f, err := root.Open(relPath)         // 返回 *os.File，支持 Seek，可直�
 
 ⚠️ 元信息**不返回**时长 / 分辨率 / 编码（需解析容器，违反纯字节层定位）。
 
+⚠️ **响应类型命名**（按位置取后缀，`*DTO` 禁用）：`GET /media/roots` 顶层为
+`MediaRootStatus`，`GET /media/entries/*path` 顶层为 `MediaEntryResponse`，嵌套目录投影为
+`MediaDirectoriesInfo`。Swagger `@Success ... {data=...}` 必须用同一套名字，否则生成物与代码漂移。
+
 ### 3.2 错误契约
 
 | Code | HTTP | Kind | 场景 |
 | --- | --- | --- | --- |
-| `MEDIA_ROOT_UNAVAILABLE` | **503** | `KindInternal` | 未配置 / 无法打开 / 掉盘 |
+| `MEDIA_ROOT_UNAVAILABLE` | **503** | `KindUnavailable` | 未配置 / 无法打开 / 掉盘 |
 | `MEDIA_KIND_INVALID` | 422 | `KindInvalid` | 首段不在白名单 |
 | `MEDIA_PATH_INVALID` | 422 | `KindInvalid` | 形态非法（NUL / 绝对 / `.` / `..` / 空 / 超长 / 非法字符） |
 | `MEDIA_PATH_ESCAPE` | 422 | `KindInvalid` | 逃逸出媒体根（`EXDEV` 型） |
@@ -156,7 +170,14 @@ f, err := root.Open(relPath)         // 返回 *os.File，支持 Seek，可直�
 | `MEDIA_ENTRY_UNREADABLE` | 500 | `KindInternal` | 未识别的读取失败（**fail-closed**） |
 | `MEDIA_NOT_A_FILE` | 422 | `KindInvalid` | `content` / `entries` 目标是目录 |
 
-⚠️ **503 必须显式构造**：`httputil.KindToHTTPStatus` **没有 `ServiceUnavailable` 分支**，`KindInternal` 会映射为 **500**。用 `httputil.NewError(http.StatusServiceUnavailable, ...)`（参考 `writeMediaError`）。
+⚠️ **503 不需要任何覆写**：`MEDIA_ROOT_UNAVAILABLE` 一律用 `apperr.Unavailable(...)` 构造，
+`httputil.KindToHTTPStatus` 的 `KindUnavailable` 分支直接映射 503。**不得**再用
+`apperr.Internal(...)` 表达可重试的根不可用，也不得在 handler 里另建状态码覆写函数
+（历史上那个按 code 覆写状态码的包装函数已删除）。
+
+⚠️ **错误 Kind 必须与文案一致**：`apperr.Unavailable` 与 `apperr.Internal` 的 `code` 可以相同，
+但前者可重试、后者是服务端缺陷；S3 的取消/超时（`context.Canceled` /
+`DeadlineExceeded`）属于前者。
 
 ⚠️ **`MEDIA_PATH_ESCAPE` 可达性**：第 1 层已拒绝文本形式的 `.`/`..`，因此该码的可达路径是**符号链接**（链接名字符集合规，解析时逃逸）。两者职责不重叠，**不是死码**。
 
@@ -169,8 +190,14 @@ f, err := root.Open(relPath)         // 返回 *os.File，支持 Seek，可直�
 - 成功体是裸字节，**失败体不是**；**416 是 `text/plain`**（`net/http` 直接写），且不回写 `Accept-Ranges`。前端**不得假定成功与失败同构**；
 - **错误必须先于 `ServeContent` 判定完毕**（它一旦开始写就接管状态行与 `Content-Length`）；
 - 用 `http.ServeContent`，**禁止 `c.File()`**（后者接受路径字符串并自行 `os.Open`，绕过第 2 层）；
-- 按扩展名**显式**设置 `Content-Type`（避免 `DetectContentType` 嗅探与类型混淆）；
-- **不加** `Content-Disposition: attachment`（会阻止内联预览）；
+- **MIME 走白名单**：`mediafile.SafeContentType(name, provided)` 先按扩展名
+  （`mp4` / `jpg` / `jpeg` / `png` / `webp`），扩展名未知时才接受存储层上报的类型，
+  且同样只认这四种；其余一律 `application/octet-stream`；
+- **无条件**写 `X-Content-Type-Options: nosniff`；
+- 非白名单类型**必须**写 `Content-Disposition: attachment`（`mime.FormatMediaType`），
+  白名单类型保持内联、不写该头。`.svg`、`text/html`、`application/pdf` 都不是可内联类型——
+  存储层上报什么都不得改变这一点（`filestore.ContentTypeForKey` 的 `.svg` 分支是给
+  `internal/spatial` 底图用的，不是媒体读侧的口径）；
 - **不加**长 `Cache-Control`（`exports/` 会被 TTL 清理，长缓存会让前端拿到已删文件的副本）。
 
 #### Range 边界（标准库实测，与常见预期不同）
@@ -194,11 +221,18 @@ f, err := root.Open(relPath)         // 返回 *os.File，支持 Seek，可直�
   已在传输中的请求 ──➔ 继续用旧句柄完成（文件已打开，fd 有效）
 ```
 
+⚠️ **本包是 store-only 的**：`Service` 只持有 `filestore.Store`（+ 交付模式读取器 +
+presign TTL）。它**不持有根路径、不缓存根句柄、不再自带解析器**——媒体根的真源是
+`storage.Service` 的配置，句柄的建立、热切换与关闭由 `internal/app` 的
+`fileStoreLifecycle` 通过共享 `filestore.Manager` 负责。因此本包**没有 `Close()`**：关闭共享
+Manager 不是它的所有权。
+
 - 媒体存储的真源是统一对象存储抽象：底层由 `filestore.Manager` 负责槽位热重载与本地只读回落；
 - 本包通过 `filestore.Store` 与 `Presigner` 获取媒体内容与元数据：
   - 本地存储（`local`）：经 `os.Root` 执行四层防护校验并以 `http.ServeContent` 传输 Range 裸字节；
   - 远端对象存储（`s3`）：当 `deliveryMode` 为 `proxy` 时通过 HTTP Range 按需拉取并向客户端回传 206 裸字节流；当 `deliveryMode` 为 `redirect` 时返回 302 临时重定向至 S3 Presigned URL（附带 `Cache-Control: no-store`）；
-- 切至远端后，历史本地媒体经 `filestore.Manager` 的 `OpenFallbackContent` 提供透明向后回落读取。
+- 切至远端后，历史本地媒体经 `filestore.Manager` 的 `OpenFallbackContent` 提供透明向后回落读取；
+- `Store == nil` 是**装配缺陷**，按 **503 `MEDIA_ROOT_UNAVAILABLE`** 上报，而不是退化成 500。
 
 ---
 
@@ -206,7 +240,11 @@ f, err := root.Open(relPath)         // 返回 *os.File，支持 Seek，可直�
 
 ⚠️ **本包严禁 import `internal/camera`**：`camera` 的 `probe.go` / `stream_media.go` / `stream_hub.go` / `wire.go` 均 import `internal/engine`（CGO），一旦引入，本包及其测试将被拖入 CGO 链路，**不能再裸跑 `go test -race`**。
 
-允许的依赖：`internal/storage`（媒体根配置 + 文件系统遥测）、`internal/httputil`、`internal/apperr`、`zap`、`gin`。
+⚠️ **本包严禁 import `internal/person`**：底库照片是另一个根，跨域读必须经
+`person.Service`（签名路由注入窄接口），否则会形成 mediafile → person 的反向依赖。
+
+允许的依赖：`internal/filestore`（`Store` / `SplitKey` / `ValidateMediaKey` / 错误哨兵）、
+`internal/storage`（交付模式与媒体根配置）、`internal/httputil`、`internal/apperr`、`zap`、`gin`。
 
 ⚠️ `internal/storage` 的依赖链里**确实有** `github.com/mattn/go-sqlite3`（CGO 实现），但那是**数据库驱动的 CGO**，与 `internal/engine`（FFmpeg 静态链接）不是同一条链路，**不需要** native wrapper 提供外部归档。实测确认可裸跑 `go test -race`。
 
@@ -253,7 +291,8 @@ go test -race ./internal/mediafile/...                                    # 必�
 | 只注册 GET，忘了 HEAD | HEAD 返回 404，客户端误判文件不存在 | 显式 `group.HEAD(...)` |
 | `stats.DeviceID != expectedDeviceID` | 默认配置下每次读取都 503 | 与自采 `selfDev` 比对（见 §2.3） |
 | `Stat_t` 结构体 `==` | 同一目录两次 Stat 不等 | 只比 `Dev` 字段 |
-| 每请求跑 `InspectFS` | 每请求读 `/proc/mounts`，违背省 CPU 目标 | 仅建/换句柄时校验 |
+| 每请求跑 `InspectFS` | 每请求读 `/proc/mounts`，违背省 CPU 目标 | `InspectFS` 只在建/换句柄时跑；每请求只做 `fstat` 比对 `st_dev` |
 | `filepath.Clean` 后拼接再 `os.Open` | 重新引入 TOCTOU | 统一经 `os.Root` |
 | 新包漏加 `Makefile` 的 `api-docs --dir` | Swagger 静默缺项，零 diff 被误读为一致 | 同步 `--dir` 并断言新路径出现在 `swagger.json` |
-| 用 `apperr.Internal` 期望 503 | 实际返回 500（无 503 映射分支） | `httputil.NewError(http.StatusServiceUnavailable, ...)` |
+| 用 `apperr.Internal` 表达根不可用 | 客户端收到 500（不可重试），与 503 语义冲突 | `apperr.Unavailable(...)`，由 `KindUnavailable` 映射 503 |
+| 把存储层上报的 `Content-Type` 直接回写 | 内联渲染 `text/html` / `svg`，同源 XSS 面 | 走 `SafeContentType` 白名单 + `nosniff` + 非白名单 attachment |

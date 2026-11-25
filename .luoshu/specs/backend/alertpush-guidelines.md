@@ -42,8 +42,21 @@
 ## 4. 签名媒体访问（`/api/v1/media/signed/*path`）
 
 - **签名密钥隔离**：`URLSigner` 使用独立 32 字节密钥文件 `media_url.key`（权限 `0600`），构造函数保持纯内存创建（`NewEmptyURLSigner()`），密钥加载收敛在 `Start` 阶段。
-- **仅限 `snapshots/` 相对路径**：`URLSigner.Sign` 硬性拦截非 `snapshots/` 前缀的路径（`ErrPathNotAllowed`），防止签名能力被滥用于读取底图、配置或其他目录。
-- **无 Cookie 鉴权的公开端点限流**：`SignedMediaHandler` 挂载于 `public_routes`，必须叠加按 IP 限流中间件（120 req/min，burst 8），验签通过后再委托 `mediafile.Handler` 按四层安全路径防护流式输出字节（严禁绕过 `os.Root`）。
+- **可签名路径只有两种形态**（`isSignablePath`，其余一律 `ErrPathNotAllowed`）：
+  - `snapshots/<相对路径>`：证据快照，委托 `mediafile.Handler.ServeContent` 按四层路径防护流式输出；
+  - `faces/<faceId>`：底库参考图。**必须是单段标识**（正则 `^faces/[0-9A-Za-z_-]{1,64}$`），
+    因此 `faces/../x`、`faces/a/b`、空标识连签名都产生不了；即使手搓 URL，验签阶段也返回 403。
+    `recordings/`、`exports/` 与 `maps/` 仍不可签名。
+- **faces 分支的读取链**：`SignedMediaHandler` 先验 `exp`/`sig`，再 `filestore.SplitKey` 取出
+  faceId，经窄接口 `FaceImageReader.OpenFaceImageByFaceID` 由 `person.Service` 读盘
+  （`alertpush` **不 import `internal/person`**）。响应头与快照侧同口径：`mediafile.SafeContentType`
+  白名单 + `X-Content-Type-Options: nosniff`，非白名单类型加 `Content-Disposition: attachment`。
+  人脸行或对象不存在 → **404**（不是 500）；存储根不可用 → 503。
+- **参考图投递**：`FaceEventData.FaceID` 仅进程内可读（`json:"-"`）；`imageCandidate` 为其携带
+  `faceID`，URL 模式优先签发 `faces/<faceId>`（`size_bytes` 留空，底库照片不经媒体根所以拿不到
+  size），无 faceID 时回落到事件里存的 `gallery_image_path`；`base64`/multipart 载体只服务
+  `scene`/`object`，底库照片只走 URL 载体。载荷中**不得**出现内部 face 主键。
+- **无 Cookie 鉴权的公开端点限流**：`SignedMediaHandler` 挂载于 `public_routes`，必须叠加按 IP 限流中间件（120 req/min，burst 8），验签通过后再分派给快照流或 faces 读取（严禁绕过 `os.Root`）。路由只有 `/media/signed/*path` 一条（Gin catch-all），**不得**为 faces 另开兄弟路由。
 
 ---
 

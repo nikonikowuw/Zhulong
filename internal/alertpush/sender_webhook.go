@@ -310,11 +310,11 @@ func (s *WebhookSender) openMultipartImages(
 	params := s.imageURLParams()
 
 	for _, c := range imageCandidates(ev) {
-		info := newImageInfo(c.role)
+		info := newImageInfo(c.role, candidateSigningPath(c))
 		signed, ok := mintImageURL(
 			ctx,
 			params,
-			c.relPath,
+			candidateSigningPath(c),
 			false,
 		)
 		if ok {
@@ -322,7 +322,9 @@ func (s *WebhookSender) openMultipartImages(
 			info.URLExpiresAt = &signed.expiresAt
 		}
 
-		if s.opts.Media != nil {
+		// A reference face image lives in the faces namespace, which the media
+		// content route refuses to address, so it cannot become a form part.
+		if s.opts.Media != nil && c.faceID == "" {
 			f, objInfo, err := s.opts.Media.OpenContent(ctx, c.relPath)
 			if err == nil {
 				partName := "image_" + c.role

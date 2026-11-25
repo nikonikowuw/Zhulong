@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,7 +46,7 @@ func newFixtureHandler(t *testing.T) (*gin.Engine, string) {
 		"unknown-bytes",
 	)
 
-	svc := NewService(&stubRootProvider{root: root}, recordingInspector(), nil)
+	svc := newFixtureService(t, root, nil)
 	handler := NewHandler(svc)
 
 	router := gin.New()
@@ -131,9 +132,9 @@ func TestHandler_GetEntryReturnsEnvelope(t *testing.T) {
 	}
 
 	var envelope struct {
-		Code    string      `json:"code"`
-		Message string      `json:"message"`
-		Data    *MediaEntry `json:"data"`
+		Code    string              `json:"code"`
+		Message string              `json:"message"`
+		Data    *MediaEntryResponse `json:"data"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil {
 		t.Fatalf("decode envelope: %v", err)
@@ -419,10 +420,11 @@ func TestHandler_ContentTypeByExtension(t *testing.T) {
 	cases := []struct {
 		target      string
 		wantContent string
+		wantInline  bool
 	}{
-		{"/api/v1/media/content/recordings/cam-01/2026-01-01/10-00-00.mp4", "video/mp4"},
-		{"/api/v1/media/content/snapshots/cam-01/2026-01-01/evt-1.jpg", "image/jpeg"},
-		{"/api/v1/media/content/exports/task-1.unknown", "application/octet-stream"},
+		{"/api/v1/media/content/recordings/cam-01/2026-01-01/10-00-00.mp4", "video/mp4", true},
+		{"/api/v1/media/content/snapshots/cam-01/2026-01-01/evt-1.jpg", "image/jpeg", true},
+		{"/api/v1/media/content/exports/task-1.unknown", "application/octet-stream", false},
 	}
 
 	for _, tc := range cases {
@@ -439,9 +441,27 @@ func TestHandler_ContentTypeByExtension(t *testing.T) {
 			if got := recorder.Header().Get("Content-Type"); got != tc.wantContent {
 				t.Errorf("expected Content-Type %q, got %q", tc.wantContent, got)
 			}
-			// Forcing a download would defeat inline preview.
-			if got := recorder.Header().Get("Content-Disposition"); got != "" {
-				t.Errorf("expected no Content-Disposition, got %q", got)
+			// nosniff is unconditional: the declared type must not be second-guessed.
+			if got := recorder.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Errorf("expected X-Content-Type-Options nosniff, got %q", got)
+			}
+			disposition := recorder.Header().Get("Content-Disposition")
+			if tc.wantInline {
+				// Forcing a download would defeat inline preview.
+				if disposition != "" {
+					t.Errorf("expected no Content-Disposition, got %q", disposition)
+				}
+				return
+			}
+			mediaType, params, err := mime.ParseMediaType(disposition)
+			if err != nil {
+				t.Fatalf("parse Content-Disposition %q: %v", disposition, err)
+			}
+			if mediaType != "attachment" {
+				t.Errorf("expected attachment disposition, got %q", mediaType)
+			}
+			if params["filename"] == "" {
+				t.Errorf("expected a filename parameter, got %q", disposition)
 			}
 		})
 	}
@@ -552,8 +572,8 @@ func TestHandler_RootsEndpoint(t *testing.T) {
 	}
 
 	var envelope struct {
-		Code string         `json:"code"`
-		Data *MediaRootInfo `json:"data"`
+		Code string           `json:"code"`
+		Data *MediaRootStatus `json:"data"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil {
 		t.Fatalf("decode envelope: %v", err)
@@ -572,7 +592,7 @@ func TestHandler_RootsEndpoint(t *testing.T) {
 func TestHandler_UnavailableRootIsServiceUnavailable(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	svc := NewService(&stubRootProvider{}, recordingInspector(), nil)
+	svc := NewServiceWithStore(StoreOptions{})
 	handler := NewHandler(svc)
 	router := gin.New()
 	handler.RegisterRoutes(router.Group("/api/v1"))
@@ -584,9 +604,8 @@ func TestHandler_UnavailableRootIsServiceUnavailable(t *testing.T) {
 		nil,
 	)
 
-	// 503 rather than 500: the root is temporarily unusable, and the standard
-	// library's status mapping has no 503 branch, so this asserts the handler
-	// builds the error explicitly instead of deriving it from a Kind.
+	// 503 rather than 500: the root is temporarily unusable, and that is
+	// expressed by apperr.KindUnavailable, which httputil maps to 503.
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503, got %d (%s)", recorder.Code, recorder.Body.String())
 	}
@@ -652,6 +671,7 @@ func TestHandler_ServiceErrorCodesHaveLocalizedMessages(t *testing.T) {
 		"MEDIA_ENTRY_NOT_FOUND",
 		"MEDIA_ENTRY_UNREADABLE",
 		"MEDIA_NOT_A_FILE",
+		"PRESIGN_UNSUPPORTED",
 	}
 	locales := []string{"en", "zh-Hans", "zh-Hant"}
 
@@ -731,7 +751,7 @@ func TestHandler_RequiresSessionCookie(t *testing.T) {
 		handlerFixtureContent,
 	)
 
-	svc := NewService(&stubRootProvider{root: root}, recordingInspector(), nil)
+	svc := newFixtureService(t, root, nil)
 	handler := NewHandler(svc)
 
 	// Mirror the production mounting: RequireAuth guards the group.

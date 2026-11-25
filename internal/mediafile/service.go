@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"strings"
-	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -19,35 +18,20 @@ const defaultPresignTTL = 10 * time.Minute
 //
 // It performs byte transfer and presign resolution only: no decoding, demuxing,
 // remuxing, transcoding, slicing, or directory enumeration happens here.
+//
+// The service is store-backed: the active local/S3 driver is owned and
+// hot-switched by the shared filestore.Manager wired in internal/app, so this
+// type holds no root handle, no mutex and no configuration of its own.
 type Service struct {
 	store        filestore.Store
-	provider     MediaRootProvider
-	inspector    DeviceInspector
 	deliveryMode DeliveryModeProvider
 	presignTTL   time.Duration
 	logger       *zap.Logger
-
-	mu       sync.RWMutex
-	rootPath string
-	localMgr *filestore.Manager
-}
-
-// NewService creates the legacy provider-backed media file service backed by filestore.LocalDriver.
-//
-// The constructor is pure: it opens no files, directories, or sockets.
-func NewService(provider MediaRootProvider, inspector DeviceInspector, logger *zap.Logger) *Service {
-	return NewServiceWithStore(StoreOptions{
-		Provider:  provider,
-		Inspector: inspector,
-		Logger:    logger,
-	})
 }
 
 // StoreOptions configures a Service backed directly by filestore.Store.
 type StoreOptions struct {
 	Store        filestore.Store
-	Provider     MediaRootProvider
-	Inspector    DeviceInspector
 	DeliveryMode DeliveryModeProvider
 	PresignTTL   time.Duration
 	Logger       *zap.Logger
@@ -66,8 +50,6 @@ func NewServiceWithStore(opts StoreOptions) *Service {
 	}
 	return &Service{
 		store:        opts.Store,
-		provider:     opts.Provider,
-		inspector:    opts.Inspector,
 		deliveryMode: opts.DeliveryMode,
 		presignTTL:   ttl,
 		logger:       logger.Named("mediafile.service"),
@@ -75,7 +57,7 @@ func NewServiceWithStore(opts StoreOptions) *Service {
 }
 
 // GetEntry returns metadata for a single media file without opening its byte stream.
-func (s *Service) GetEntry(ctx context.Context, relPath string) (*MediaEntry, error) {
+func (s *Service) GetEntry(ctx context.Context, relPath string) (*MediaEntryResponse, error) {
 	cleanKey, err := filestore.ValidateMediaKey(relPath)
 	if err != nil {
 		return nil, err
@@ -223,16 +205,16 @@ func (s *Service) presignMedia(
 }
 
 // GetRootInfo reports active backend health, device identity, and logical namespace readiness.
-func (s *Service) GetRootInfo(ctx context.Context) (*MediaRootInfo, error) {
+func (s *Service) GetRootInfo(ctx context.Context) (*MediaRootStatus, error) {
 	store, err := s.resolveStore(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	health, healthErr := store.Health(ctx)
-	info := &MediaRootInfo{
+	info := &MediaRootStatus{
 		Available: healthErr == nil && health.Available,
-		Directories: MediaDirectories{
+		Directories: MediaDirectoriesInfo{
 			Recordings: hasNamespaceDir(ctx, store, filestore.NamespaceRecordings),
 			Snapshots:  hasNamespaceDir(ctx, store, filestore.NamespaceSnapshots),
 			Exports:    hasNamespaceDir(ctx, store, filestore.NamespaceExports),
@@ -262,61 +244,19 @@ func (s *Service) isRedirectDelivery(ctx context.Context) bool {
 	return strings.EqualFold(strings.TrimSpace(s.deliveryMode.DeliveryMode(ctx)), "redirect")
 }
 
-func (s *Service) resolveStore(ctx context.Context) (filestore.Store, error) {
-	if s.store != nil {
-		return s.store, nil
+// resolveStore returns the injected store. The media root itself is owned by the
+// shared filestore.Manager (hot-switched through storage config listeners in
+// internal/app), so a missing store is a wiring fault surfaced as 503 rather than
+// a root path this service re-derives per request.
+func (s *Service) resolveStore(_ context.Context) (filestore.Store, error) {
+	if s == nil || s.store == nil {
+		return nil, apperr.Unavailable(
+			"MEDIA_ROOT_UNAVAILABLE",
+			"Media store is not configured",
+			filestore.ErrStoreUnavailable,
+		)
 	}
-	if s.provider == nil {
-		return nil, apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media root is not configured", filestore.ErrStoreUnavailable)
-	}
-
-	rootPath, err := s.provider.MediaRoot(ctx)
-	if err != nil {
-		return nil, apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media root is not configured", err)
-	}
-	if strings.TrimSpace(rootPath) == "" {
-		return nil, apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media root is not configured", filestore.ErrStoreUnavailable)
-	}
-
-	s.mu.RLock()
-	if s.localMgr != nil && s.rootPath == rootPath {
-		mgr := s.localMgr
-		s.mu.RUnlock()
-		return mgr, nil
-	}
-	s.mu.RUnlock()
-
-	return s.syncLocalManager(rootPath)
-}
-
-func (s *Service) syncLocalManager(rootPath string) (filestore.Store, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.localMgr != nil && s.rootPath == rootPath {
-		return s.localMgr, nil
-	}
-
-	var mountInspector filestore.MountInspector
-	if s.inspector != nil {
-		mountInspector = &deviceInspectorMountAdapter{inspector: s.inspector}
-	}
-	localCfg := filestore.LocalConfig{
-		RootDir:   rootPath,
-		Inspector: mountInspector,
-		Logger:    s.logger,
-	}
-
-	if s.localMgr == nil {
-		s.localMgr = filestore.NewManager(filestore.ManagerConfig{
-			Local:  localCfg,
-			Logger: s.logger,
-		})
-	} else if err := s.localMgr.ConfigureLocal(localCfg); err != nil {
-		return nil, err
-	}
-	s.rootPath = rootPath
-	return s.localMgr, nil
+	return s.store, nil
 }
 
 func hasNamespaceDir(ctx context.Context, store filestore.Store, namespace string) bool {
@@ -326,8 +266,8 @@ func hasNamespaceDir(ctx context.Context, store filestore.Store, namespace strin
 	return true
 }
 
-func entryFromObjectInfo(relPath string, info filestore.ObjectInfo) *MediaEntry {
-	return &MediaEntry{
+func entryFromObjectInfo(relPath string, info filestore.ObjectInfo) *MediaEntryResponse {
+	return &MediaEntryResponse{
 		Path:       relPath,
 		Name:       info.Name,
 		SizeBytes:  info.SizeBytes,

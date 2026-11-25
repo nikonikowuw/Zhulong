@@ -19,15 +19,21 @@ import (
 type stubMountInspector struct {
 	inspectCalls atomic.Int64
 	telemetry    MountTelemetry
-	inspectErr   error
-	rootDev      uint64
-	rootErr      error
+	// byPath overrides telemetry per inspected root path, which is how a test
+	// proves each namespace override root carries its own device identity.
+	byPath     map[string]MountTelemetry
+	inspectErr error
+	rootDev    uint64
+	rootErr    error
 }
 
-func (s *stubMountInspector) InspectMount(string) (MountTelemetry, error) {
+func (s *stubMountInspector) InspectMount(rootPath string) (MountTelemetry, error) {
 	s.inspectCalls.Add(1)
 	if s.inspectErr != nil {
 		return MountTelemetry{}, s.inspectErr
+	}
+	if tel, ok := s.byPath[rootPath]; ok {
+		return tel, nil
 	}
 	return s.telemetry, nil
 }

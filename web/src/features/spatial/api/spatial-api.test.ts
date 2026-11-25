@@ -109,7 +109,7 @@ describe('spatialApi', () => {
           firstSeenAt: '2026-10-29T10:00:00Z',
           lastSeenAt: '2026-10-29T10:00:15Z',
           dwellSec: 15,
-          snapshotPath: 'crops/c1.jpg',
+          snapshotPath: 'snapshots/c1.jpg',
           score: 0.95,
           details: '粤B12345',
         },

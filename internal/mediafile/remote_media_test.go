@@ -376,3 +376,122 @@ func TestDeliveryModeProvider_LocalForcesProxy(t *testing.T) {
 		t.Fatalf("expected proxy delivery mode when backend=local, got %q", got)
 	}
 }
+
+// spooledRedirectStore is a redirect-capable store that can report its own
+// spool/primary state, which is what a Manager does while an object uploaded
+// during an outage is still buffered locally.
+type spooledRedirectStore struct {
+	content   []byte
+	inSpool   bool
+	inPrimary bool
+	presigned string
+}
+
+func (s *spooledRedirectStore) Backend() string { return filestore.BackendS3 }
+
+func (s *spooledRedirectStore) Put(context.Context, string, io.Reader, filestore.PutOptions) error {
+	return nil
+}
+
+func (s *spooledRedirectStore) Open(context.Context, string) (filestore.ReadSeekCloser, filestore.ObjectInfo, error) {
+	return readSeekNopCloser{bytes.NewReader(s.content)}, filestore.ObjectInfo{
+		Name:       "evt-1.jpg",
+		SizeBytes:  int64(len(s.content)),
+		ModifiedAt: time.Unix(1700000000, 0).UTC(),
+	}, nil
+}
+
+func (s *spooledRedirectStore) Stat(context.Context, string) (filestore.ObjectInfo, error) {
+	return filestore.ObjectInfo{Name: "evt-1.jpg", SizeBytes: int64(len(s.content))}, nil
+}
+
+func (s *spooledRedirectStore) Delete(context.Context, string) error { return nil }
+
+func (s *spooledRedirectStore) Exists(context.Context, string) (bool, error) { return true, nil }
+
+func (s *spooledRedirectStore) Health(context.Context) (filestore.HealthStatus, error) {
+	return filestore.HealthStatus{Available: true, Backend: filestore.BackendS3}, nil
+}
+
+func (s *spooledRedirectStore) PresignGet(context.Context, string, time.Duration) (string, error) {
+	return s.presigned, nil
+}
+
+func (s *spooledRedirectStore) SupportsPresign() bool { return true }
+
+func (s *spooledRedirectStore) ExistsInSpool(context.Context, string) (bool, error) {
+	return s.inSpool, nil
+}
+
+func (s *spooledRedirectStore) ExistsInPrimary(context.Context, string) (bool, error) {
+	return s.inPrimary, nil
+}
+
+// TestResolveRedirectSkipsObjectsStillInSpool pins the spool boundary: a
+// presigned URL names the remote backend, so handing one out for an object that
+// only exists in the local spool would 404 the receiver. The service must fall
+// back to proxying instead.
+func TestRemote_ResolveRedirectSkipsObjectsStillInSpool(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+
+	cases := []struct {
+		name         string
+		inSpool      bool
+		inPrimary    bool
+		wantRedirect bool
+		wantStatus   int
+	}{
+		{name: "spooled object is proxied", inSpool: true, inPrimary: true, wantRedirect: false, wantStatus: http.StatusOK},
+		{name: "primary object redirects", inSpool: false, inPrimary: true, wantRedirect: true, wantStatus: http.StatusFound},
+		{name: "missing everywhere is proxied for a canonical 404", inSpool: false, inPrimary: false, wantRedirect: false, wantStatus: http.StatusOK},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &spooledRedirectStore{
+				content:   []byte("jpeg-bytes"),
+				inSpool:   tc.inSpool,
+				inPrimary: tc.inPrimary,
+				presigned: "https://s3.example/presigned-object",
+			}
+			svc := NewServiceWithStore(StoreOptions{
+				Store:        store,
+				DeliveryMode: staticDeliveryMode("redirect"),
+			})
+
+			url, shouldRedirect, err := svc.ResolveRedirect(ctx, "snapshots/cam-01/2026-01-01/evt-1.jpg")
+			if err != nil {
+				t.Fatalf("ResolveRedirect: %v", err)
+			}
+			if shouldRedirect != tc.wantRedirect {
+				t.Fatalf("shouldRedirect = %v, want %v (url=%q)", shouldRedirect, tc.wantRedirect, url)
+			}
+			if !tc.wantRedirect && url != "" {
+				t.Fatalf("expected no URL when not redirecting, got %q", url)
+			}
+
+			handler := NewHandler(svc)
+			router := gin.New()
+			handler.RegisterRoutes(router.Group("/api/v1"))
+
+			recorder := doRequest(
+				router,
+				http.MethodGet,
+				"/api/v1/media/content/snapshots/cam-01/2026-01-01/evt-1.jpg",
+				nil,
+			)
+			if recorder.Code != tc.wantStatus {
+				t.Fatalf("expected %d, got %d (%s)", tc.wantStatus, recorder.Code, recorder.Body.String())
+			}
+			if tc.wantRedirect && recorder.Header().Get("Location") != store.presigned {
+				t.Fatalf("expected Location %q, got %q", store.presigned, recorder.Header().Get("Location"))
+			}
+			if tc.wantRedirect {
+				if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
+					t.Fatalf("expected no-store on redirect, got %q", got)
+				}
+			}
+		})
+	}
+}

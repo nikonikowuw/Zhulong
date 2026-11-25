@@ -2,6 +2,8 @@ package record_test
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -225,5 +227,49 @@ func TestAlarmListenerSweeperTimeoutFallback(t *testing.T) {
 	if ev.ImageReady || ev.CropReady {
 		t.Fatalf("expected both ready to be false on sweeper timeout, got ImageReady=%v, CropReady=%v",
 			ev.ImageReady, ev.CropReady)
+	}
+}
+
+// TestAlarmEventJSONOmitsInternalFaceID locks down the boundary between the
+// in-process dispatcher and every webhook it feeds: the internal
+// persons.faces primary key may be carried in memory so a signed gallery URL
+// can be minted, but it must never appear in the serialized payload.
+func TestAlarmEventJSONOmitsInternalFaceID(t *testing.T) {
+	event := record.AlarmEvent{
+		ID:         "evt_1",
+		EventType:  record.EventTypeFaceRecognition,
+		CameraID:   "cam_01",
+		CapturedAt: time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC),
+		ImagePath:  "snapshots/cam_01/2026-11-03/evt_1.jpg",
+		CropPath:   "snapshots/cam_01/2026-11-03/evt_1-crop.jpg",
+		Face: &record.FaceEventData{
+			Matched:          true,
+			PersonName:       "Alice",
+			PersonID:         "person_ext_01",
+			Similarity:       0.93,
+			GalleryImagePath: "faces/alice.jpg",
+			Attributes:       map[string]any{},
+			FaceID:           "face_pk_01",
+		},
+	}
+
+	payload, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal alarm event: %v", err)
+	}
+	body := string(payload)
+
+	for _, forbidden := range []string{"face_id", "FaceID", "internal_face"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("serialized payload must not leak %q: %s", forbidden, body)
+		}
+	}
+	// The internal key must not reach the wire even inside the gallery path;
+	// downstream recipients get a signed URL instead.
+	if strings.Contains(body, "face_pk_01") {
+		t.Fatalf("serialized payload leaked the internal face key: %s", body)
+	}
+	if !strings.Contains(body, "person_ext_01") {
+		t.Fatalf("expected the external business key in the payload: %s", body)
 	}
 }

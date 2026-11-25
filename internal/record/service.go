@@ -940,6 +940,7 @@ func eventFromRecognition(rec *Recognition) AlarmEvent {
 			Box:              unmarshalBox(rec.BoxJSON),
 			GalleryImagePath: rec.GalleryImagePath,
 			Attributes:       unmarshalMapOrDefault(rec.AttributesJSON),
+			FaceID:           rec.MatchedFaceID,
 		},
 	}
 }

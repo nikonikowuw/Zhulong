@@ -23,6 +23,12 @@ type FaceEventData struct {
 	Box              [4]float64     `json:"box"`
 	GalleryImagePath string         `json:"gallery_image_path,omitempty"`
 	Attributes       map[string]any `json:"attributes"`
+
+	// FaceID is the internal persons.faces primary key. It is deliberately
+	// never serialized: it exists only so in-process consumers (the alert
+	// dispatcher) can mint a signed gallery-image URL, and it must not leak
+	// into webhook payloads.
+	FaceID string `json:"-"`
 }
 
 // VehicleEventData holds vehicle & license plate recognition details and dynamic attributes.

@@ -2,12 +2,12 @@ package mediafile
 
 import "time"
 
-// MediaEntry describes a single media file addressed by its relative path.
+// MediaEntryResponse describes a single media file addressed by its relative path.
 //
 // Only fields that a single stat call can produce are exposed. Duration,
 // resolution and codec are intentionally absent: obtaining them requires
 // parsing the container, which the byte-transfer boundary forbids.
-type MediaEntry struct {
+type MediaEntryResponse struct {
 	// Path is the relative path inside the media root, using forward slashes
 	// and no leading slash. This is the same value persisted by the event
 	// domain, so it can round-trip back into the content endpoint.
@@ -20,28 +20,28 @@ type MediaEntry struct {
 	ModifiedAt time.Time `json:"modifiedAt"`
 }
 
-// MediaDirectories reports which of the three media subdirectories exist under
+// MediaDirectoriesInfo reports which of the three media subdirectories exist under
 // the current media root.
-type MediaDirectories struct {
+type MediaDirectoriesInfo struct {
 	Recordings bool `json:"recordings"`
 	Snapshots  bool `json:"snapshots"`
 	Exports    bool `json:"exports"`
 }
 
-// MediaRootInfo describes the availability and identity of the media root.
+// MediaRootStatus describes the availability and identity of the media root.
 //
 // It serves two audiences: the frontend, which uses it to decide whether media
 // can be fetched at all, and operators, who use the device identity to confirm
 // that an external disk is actually mounted instead of silently fallen through
 // to the system root filesystem.
-type MediaRootInfo struct {
-	Available   bool             `json:"available"`
-	MediaRoot   string           `json:"mediaRoot"`
-	DeviceID    uint64           `json:"deviceId"`
-	RootDevice  uint64           `json:"rootDeviceId"`
-	MountPoint  string           `json:"mountPoint"`
-	FSType      string           `json:"fsType"`
-	IsExternal  bool             `json:"isExternal"`
-	IsReadOnly  bool             `json:"isReadOnly"`
-	Directories MediaDirectories `json:"directories"`
+type MediaRootStatus struct {
+	Available   bool                 `json:"available"`
+	MediaRoot   string               `json:"mediaRoot"`
+	DeviceID    uint64               `json:"deviceId"`
+	RootDevice  uint64               `json:"rootDeviceId"`
+	MountPoint  string               `json:"mountPoint"`
+	FSType      string               `json:"fsType"`
+	IsExternal  bool                 `json:"isExternal"`
+	IsReadOnly  bool                 `json:"isReadOnly"`
+	Directories MediaDirectoriesInfo `json:"directories"`
 }

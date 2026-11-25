@@ -1,16 +1,19 @@
 package mediafile
 
 import (
-	"errors"
+	"mime"
 	"net/http"
 	"path"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/httputil"
 )
+
+// octetStream is the fallback Content-Type for any media read whose type is not
+// in the inline allowlist.
+const octetStream = "application/octet-stream"
 
 // Handler serves the media read endpoints.
 type Handler struct {
@@ -50,41 +53,18 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 // @Description  Reports media root availability, device identity, mount point and which media subdirectories exist.
 // @Tags         media
 // @Produce      json
-// @Success      200  {object}  httputil.Response{data=MediaRootInfo}
+// @Success      200  {object}  httputil.Response{data=MediaRootStatus}
+// @Failure      401  {object}  httputil.Response
 // @Failure      500  {object}  httputil.Response
 // @Failure      503  {object}  httputil.Response
 // @Router       /media/roots [get]
 func (h *Handler) GetRoots(c *gin.Context) {
 	info, err := h.service.GetRootInfo(c.Request.Context())
 	if err != nil {
-		writeMediaError(c, err)
+		httputil.WriteError(c, err)
 		return
 	}
 	httputil.Success(c, info)
-}
-
-// writeMediaError renders an error through the shared error pipeline, with a
-// single correction: an unusable media root is a 503, not a 500.
-//
-// httputil.KindToHTTPStatus has no ServiceUnavailable branch, so an
-// apperr.KindInternal error surfaces as 500. The distinction matters here: a
-// media root that is temporarily unavailable (external disk dropped off, volume
-// not mounted yet) is retryable, whereas a 500 tells the client the server is
-// broken. The override is deliberately narrow and keyed on the one code whose
-// status the shared mapper cannot express, so this is not a second, competing
-// status table.
-func writeMediaError(c *gin.Context, err error) {
-	var appErr *apperr.Error
-	if errors.As(err, &appErr) && appErr.Code == "MEDIA_ROOT_UNAVAILABLE" {
-		httputil.WriteError(c, httputil.NewError(
-			http.StatusServiceUnavailable,
-			appErr.Code,
-			appErr.Message,
-			appErr.Err,
-		))
-		return
-	}
-	httputil.WriteError(c, err)
 }
 
 // GetEntry godoc
@@ -93,7 +73,8 @@ func writeMediaError(c *gin.Context, err error) {
 // @Tags         media
 // @Produce      json
 // @Param        path  path      string  true  "Media path relative to the media root, e.g. snapshots/cam-01/2026-10-13/evt-1.jpg"
-// @Success      200  {object}  httputil.Response{data=MediaEntry}
+// @Success      200  {object}  httputil.Response{data=MediaEntryResponse}
+// @Failure      401  {object}  httputil.Response
 // @Failure      404  {object}  httputil.Response
 // @Failure      422  {object}  httputil.Response
 // @Failure      503  {object}  httputil.Response
@@ -101,7 +82,7 @@ func writeMediaError(c *gin.Context, err error) {
 func (h *Handler) GetEntry(c *gin.Context) {
 	entry, err := h.service.GetEntry(c.Request.Context(), relativeMediaPath(c.Param("path")))
 	if err != nil {
-		writeMediaError(c, err)
+		httputil.WriteError(c, err)
 		return
 	}
 	httputil.Success(c, entry)
@@ -116,12 +97,16 @@ func (h *Handler) GetEntry(c *gin.Context) {
 // @Param        Range  header    string  false  "Byte range, e.g. bytes=0-1023"
 // @Success      200  {file}    binary
 // @Success      206  {file}    binary
+// @Success      302  {string}  string  "Redirect to the presigned backend URL"
+// @Header       302  {string}  Location  "Presigned backend URL"
 // @Failure      401  {object}  httputil.Response
 // @Failure      404  {object}  httputil.Response
 // @Failure      416  {string}  string  "Invalid range"
 // @Failure      422  {object}  httputil.Response
+// @Failure      500  {object}  httputil.Response
 // @Failure      503  {object}  httputil.Response
 // @Router       /media/content/{path} [get]
+// @Router       /media/content/{path} [head]
 func (h *Handler) GetContent(c *gin.Context) {
 	h.ServeContent(c, relativeMediaPath(c.Param("path")))
 }
@@ -139,7 +124,7 @@ func (h *Handler) ServeContent(c *gin.Context, relPath string) {
 	if c.Request.Method != http.MethodHead {
 		redirectURL, shouldRedirect, err := h.service.ResolveRedirect(c.Request.Context(), relPath)
 		if err != nil {
-			writeMediaError(c, err)
+			httputil.WriteError(c, err)
 			return
 		}
 		if shouldRedirect && redirectURL != "" {
@@ -151,21 +136,26 @@ func (h *Handler) ServeContent(c *gin.Context, relPath string) {
 
 	reader, info, err := h.service.OpenContent(c.Request.Context(), relPath)
 	if err != nil {
-		writeMediaError(c, err)
+		httputil.WriteError(c, err)
 		return
 	}
 	defer closeReadSeekCloser(reader)
 
-	contentType := contentTypeForPath(info.Name)
-	if contentType == "application/octet-stream" && info.ContentType != "" {
-		contentType = info.ContentType
-	}
+	contentType, inline := SafeContentType(info.Name, info.ContentType)
 	c.Header("Content-Type", contentType)
-	// No Content-Disposition: attachment. It would force a download and defeat
-	// inline preview, which is the entire purpose of this endpoint.
-	//
-	// No Cache-Control either: exports/ is pruned on a TTL, so a long max-age
-	// would hand the browser a cached copy of a file that no longer exists.
+	// nosniff is unconditional: even for an allowlisted image type, a browser
+	// must not second-guess the declared type and execute the bytes.
+	c.Header("X-Content-Type-Options", "nosniff")
+	if !inline {
+		// Everything outside the inline allowlist is a download, never a
+		// document rendered under this origin.
+		c.Header("Content-Disposition", mime.FormatMediaType(
+			"attachment",
+			map[string]string{"filename": info.Name},
+		))
+	}
+	// No Cache-Control: exports/ is pruned on a TTL, so a long max-age would
+	// hand the browser a cached copy of a file that no longer exists.
 	// ServeContent's Last-Modified plus If-Modified-Since is enough for files
 	// that are immutable once written.
 	http.ServeContent(
@@ -193,12 +183,60 @@ func relativeMediaPath(wildcard string) string {
 	return strings.TrimPrefix(wildcard, "/")
 }
 
+// SafeContentType resolves the Content-Type for a media read, and reports
+// whether the type may be rendered inline by the browser.
+//
+// The extension decides first because it is the server's own knowledge: a file
+// stored under exports/ as .mp4 is an mp4 video. Only when the extension is
+// unknown does the store-reported type get a say, and even then it must be one
+// of the four types this endpoint is willing to render. Anything else —
+// text/html, image/svg+xml, application/pdf — becomes an opaque download, so a
+// crafted object cannot be stored once and executed in the operator's browser
+// under this origin. The bool is the allowlist decision, not a guess.
+func SafeContentType(name, provided string) (string, bool) {
+	if byExtension := contentTypeForPath(name); byExtension != octetStream {
+		return byExtension, isInlineContentType(byExtension)
+	}
+
+	normalized := normalizeMediaContentType(provided)
+	if normalized != "" && isInlineContentType(normalized) {
+		return normalized, true
+	}
+
+	return octetStream, false
+}
+
+// inlineContentTypes is the read-only allowlist of types the media endpoint may
+// serve inline. It is deliberately tiny: these are the formats the product
+// writes itself (recordings, snapshots) and every other type has no business
+// being rendered from a media URL.
+var inlineContentTypes = map[string]struct{}{
+	"video/mp4":  {},
+	"image/jpeg": {},
+	"image/png":  {},
+	"image/webp": {},
+}
+
+func isInlineContentType(mediaType string) bool {
+	_, ok := inlineContentTypes[mediaType]
+	return ok
+}
+
+// normalizeMediaContentType strips parameters ("; charset=binary") and casing so
+// a store-reported type is compared as a media type, not a raw header value.
+func normalizeMediaContentType(provided string) string {
+	if idx := strings.IndexByte(provided, ';'); idx >= 0 {
+		provided = provided[:idx]
+	}
+	return strings.ToLower(strings.TrimSpace(provided))
+}
+
 // contentTypeForPath maps a file extension to a deterministic content type.
 //
 // ServeContent would otherwise sniff the extension and fall back to
 // http.DetectContentType, which can label arbitrary bytes as text/html and
-// invite content-type confusion. Returning application/octet-stream for
-// anything unknown keeps the browser from guessing.
+// invite content-type confusion. Returning octetStream for anything unknown
+// keeps the browser from guessing.
 func contentTypeForPath(name string) string {
 	switch strings.ToLower(path.Ext(name)) {
 	case ".mp4":
@@ -207,7 +245,9 @@ func contentTypeForPath(name string) string {
 		return "image/jpeg"
 	case ".png":
 		return "image/png"
+	case ".webp":
+		return "image/webp"
 	default:
-		return "application/octet-stream"
+		return octetStream
 	}
 }

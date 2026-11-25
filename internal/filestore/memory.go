@@ -97,7 +97,7 @@ func (m *MemoryDriver) Put(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.unavailable {
-		return apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media store is unavailable", ErrStoreUnavailable)
+		return apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "Media store is unavailable", ErrStoreUnavailable)
 	}
 
 	prev, exists := m.objects[cleanKey]
@@ -127,7 +127,7 @@ func (m *MemoryDriver) Open(
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.unavailable {
-		return nil, ObjectInfo{}, apperr.Internal(
+		return nil, ObjectInfo{}, apperr.Unavailable(
 			"MEDIA_ROOT_UNAVAILABLE",
 			"Media store is unavailable",
 			ErrStoreUnavailable,
@@ -163,7 +163,7 @@ func (m *MemoryDriver) Stat(ctx context.Context, key string) (ObjectInfo, error)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.unavailable {
-		return ObjectInfo{}, apperr.Internal(
+		return ObjectInfo{}, apperr.Unavailable(
 			"MEDIA_ROOT_UNAVAILABLE",
 			"Media store is unavailable",
 			ErrStoreUnavailable,
@@ -197,7 +197,7 @@ func (m *MemoryDriver) Delete(ctx context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.unavailable {
-		return apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media store is unavailable", ErrStoreUnavailable)
+		return apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "Media store is unavailable", ErrStoreUnavailable)
 	}
 
 	delete(m.objects, cleanKey)
@@ -264,7 +264,7 @@ func (m *MemoryDriver) PresignGet(
 	m.mu.RUnlock()
 
 	if unavailable {
-		return "", apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media store is unavailable", ErrStoreUnavailable)
+		return "", apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "Media store is unavailable", ErrStoreUnavailable)
 	}
 	if strings.TrimSpace(base) == "" {
 		return "", apperr.Invalid(

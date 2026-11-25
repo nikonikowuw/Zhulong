@@ -155,7 +155,7 @@ type LocalFilePutInput struct {
 func PutLocalFile(ctx context.Context, input LocalFilePutInput) error {
 	store := input.Store
 	if store == nil {
-		return apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "Media store is unavailable", ErrStoreUnavailable)
+		return apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "Media store is unavailable", ErrStoreUnavailable)
 	}
 	if importer, ok := store.(LocalFileImporter); ok {
 		return importer.PutFromLocalFile(

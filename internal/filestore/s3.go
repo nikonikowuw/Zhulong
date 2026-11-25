@@ -439,12 +439,12 @@ func mapS3Error(err error, op string) error {
 		return nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return apperr.Internal("MEDIA_ROOT_UNAVAILABLE", "S3 storage request timed out or canceled", err)
+		return apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "S3 storage request timed out or canceled", err)
 	}
 	if isS3NotFound(err) {
 		resp := minio.ToErrorResponse(err)
 		if resp.Code == minio.NoSuchBucket {
-			return apperr.Internal(
+			return apperr.Unavailable(
 				"MEDIA_ROOT_UNAVAILABLE",
 				"Configured S3 bucket is unavailable",
 				errors.Join(ErrStoreUnavailable, err),
@@ -459,7 +459,7 @@ func mapS3Error(err error, op string) error {
 
 	resp := minio.ToErrorResponse(err)
 	if resp.StatusCode == 0 || resp.StatusCode >= http.StatusInternalServerError {
-		return apperr.Internal(
+		return apperr.Unavailable(
 			"MEDIA_ROOT_UNAVAILABLE",
 			"S3 storage endpoint is unavailable",
 			errors.Join(ErrStoreUnavailable, err),

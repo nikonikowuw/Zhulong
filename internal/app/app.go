@@ -489,7 +489,6 @@ type mediaFileParams struct {
 	fx.In
 
 	StorageSvc *storage.Service
-	Inspector  storage.PathInspector
 	FileStore  *filestore.Manager
 	Logger     *zap.Logger
 }
@@ -507,8 +506,6 @@ type mediaFileOut struct {
 func provideMediaFile(p mediaFileParams) mediaFileOut {
 	comp := mediafile.NewMediaFileComponentsWithStore(mediafile.StoreOptions{
 		Store:        p.FileStore,
-		Provider:     mediafile.NewMediaRootProvider(p.StorageSvc),
-		Inspector:    mediafile.NewDeviceInspector(p.Inspector),
 		DeliveryMode: mediafile.NewDeliveryModeProvider(p.StorageSvc),
 		Logger:       p.Logger,
 	})
@@ -1146,12 +1143,16 @@ type alertPushOut struct {
 type alertPushParams struct {
 	fx.In
 
-	DBProvider     database.DBProvider
-	CameraCipher   *camera.LazyCipher
-	CameraManager  *camera.LifecycleManager
-	MediaService   *mediafile.Service
-	MediaHandler   *mediafile.Handler
-	RecordService  *record.Service
+	DBProvider    database.DBProvider
+	CameraCipher  *camera.LazyCipher
+	CameraManager *camera.LifecycleManager
+	MediaService  *mediafile.Service
+	MediaHandler  *mediafile.Handler
+	RecordService *record.Service
+	// PersonService supplies enrolled face photos for signed alert reference
+	// images. It is optional: without it reference images fall back to the
+	// stored gallery path and simply are not delivered.
+	PersonService  *person.Service `optional:"true"`
 	SystemInfo     *systeminfo.IdentityService
 	StatusSnapshot *statusSnapshotAdapter `optional:"true"`
 	// CameraService / AlgorithmService only feed display names into pushed payloads;
@@ -1167,12 +1168,21 @@ func provideAlertPush(p alertPushParams) alertPushOut {
 	if p.StatusSnapshot != nil {
 		hbProvider = p.StatusSnapshot
 	}
+	// Keep the interface nil when the person service is absent: a typed-nil
+	// pointer would satisfy FaceImageReader and panic on first use.
+	var faceImages alertpush.FaceImageReader
+	if p.PersonService != nil {
+		faceImages = p.PersonService
+	}
 	comp := alertpush.NewComponents(alertpush.Options{
 		DBProvider:   p.DBProvider,
 		Cipher:       p.CameraCipher,
 		MediaService: p.MediaService,
 		MediaHandler: p.MediaHandler,
-		DataDir:      p.Config.DataDir,
+		// person.Service satisfies alertpush.FaceImageReader without alertpush
+		// importing the person domain.
+		FaceImages: faceImages,
+		DataDir:    p.Config.DataDir,
 		Config: alertpush.Config{
 			PublicBaseURL:     p.Config.AlertPushPublicBaseURL,
 			SignedURLTTL:      p.Config.AlertPushSignedURLTTL,

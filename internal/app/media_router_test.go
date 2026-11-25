@@ -17,6 +17,7 @@ import (
 
 	"github.com/nikonikowuw/Zhulong/internal/audit"
 	"github.com/nikonikowuw/Zhulong/internal/database"
+	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
 )
@@ -76,28 +77,15 @@ func TestMediaRoutesProduceNoAuditRecords(t *testing.T) {
 		t.Fatalf("write media fixture: %v", err)
 	}
 
-	storageSvc := storage.NewService(storage.ServiceDeps{
-		Repo:      storage.NewRepository(dbStore, zap.NewNop()),
-		Inspector: storage.NewDefaultPathInspector(),
-		Logger:    zap.NewNop(),
+	// The media service is store-backed: the same LocalDriver the shared
+	// filestore.Manager would own, pointed at the fixture root.
+	mediaComp := mediafile.NewMediaFileComponentsWithStore(mediafile.StoreOptions{
+		Store: filestore.NewLocalDriver(filestore.LocalConfig{
+			RootDir: mediaRoot,
+			Logger:  zap.NewNop(),
+		}),
+		Logger: zap.NewNop(),
 	})
-	// Point the single source of truth for the media root at the fixture.
-	cfg := storage.DefaultStorageConfig()
-	cfg.MediaDirectory = mediaRoot
-	if _, err := storageSvc.UpdateConfig(
-		context.Background(),
-		cfg,
-		"tester",
-		"127.0.0.1",
-	); err != nil {
-		t.Fatalf("configure media root: %v", err)
-	}
-
-	mediaComp := mediafile.NewMediaFileComponents(
-		mediafile.NewMediaRootProvider(storageSvc),
-		mediafile.NewDeviceInspector(storage.NewDefaultPathInspector()),
-		zap.NewNop(),
-	)
 
 	// The storage handler is the positive control: it declares audited actions,
 	// so it proves the middleware chain is live in this router.

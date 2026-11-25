@@ -2464,6 +2464,18 @@ const docTemplate = `{
                             "type": "file"
                         }
                     },
+                    "302": {
+                        "description": "Redirect to the presigned backend URL",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "headers": {
+                            "Location": {
+                                "type": "string",
+                                "description": "Presigned backend URL"
+                            }
+                        }
+                    },
                     "401": {
                         "description": "Unauthorized",
                         "schema": {
@@ -2484,6 +2496,99 @@ const docTemplate = `{
                     },
                     "422": {
                         "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    }
+                }
+            },
+            "head": {
+                "description": "Streams the raw bytes of a media file with full RFC 7233 range support. The server performs byte transfer only: no decoding, demuxing, remuxing, transcoding or slicing. The successful response body is a raw byte stream, not the JSON envelope; error responses follow the standard envelope except for 416, which net/http writes as plain text.",
+                "produces": [
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "media"
+                ],
+                "summary": "Stream media file bytes",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Media path relative to the media root",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Byte range, e.g. bytes=0-1023",
+                        "name": "Range",
+                        "in": "header"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "206": {
+                        "description": "Partial Content",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "302": {
+                        "description": "Redirect to the presigned backend URL",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "headers": {
+                            "Location": {
+                                "type": "string",
+                                "description": "Presigned backend URL"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "416": {
+                        "description": "Invalid range",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/httputil.Response"
                         }
@@ -2528,11 +2633,17 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/mediafile.MediaEntry"
+                                            "$ref": "#/definitions/mediafile.MediaEntryResponse"
                                         }
                                     }
                                 }
                             ]
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
                         }
                     },
                     "404": {
@@ -2578,11 +2689,17 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/mediafile.MediaRootInfo"
+                                            "$ref": "#/definitions/mediafile.MediaRootStatus"
                                         }
                                     }
                                 }
                             ]
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
                         }
                     },
                     "500": {
@@ -2602,7 +2719,7 @@ const docTemplate = `{
         },
         "/media/signed/{path}": {
             "get": {
-                "description": "Streams snapshot bytes verified by HMAC signature without cookie authentication.",
+                "description": "Streams snapshot or face-image bytes verified by HMAC signature without cookie authentication. Snapshot paths are relative media paths; face paths are exactly faces/{faceId}.",
                 "produces": [
                     "image/jpeg"
                 ],
@@ -2613,7 +2730,7 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Relative media path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg",
+                        "description": "Signed path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg or faces/01J8Z...",
                         "name": "path",
                         "in": "path",
                         "required": true
@@ -9227,7 +9344,7 @@ const docTemplate = `{
                 }
             }
         },
-        "mediafile.MediaDirectories": {
+        "mediafile.MediaDirectoriesInfo": {
             "type": "object",
             "properties": {
                 "exports": {
@@ -9241,7 +9358,7 @@ const docTemplate = `{
                 }
             }
         },
-        "mediafile.MediaEntry": {
+        "mediafile.MediaEntryResponse": {
             "type": "object",
             "properties": {
                 "modifiedAt": {
@@ -9262,7 +9379,7 @@ const docTemplate = `{
                 }
             }
         },
-        "mediafile.MediaRootInfo": {
+        "mediafile.MediaRootStatus": {
             "type": "object",
             "properties": {
                 "available": {
@@ -9272,7 +9389,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "directories": {
-                    "$ref": "#/definitions/mediafile.MediaDirectories"
+                    "$ref": "#/definitions/mediafile.MediaDirectoriesInfo"
                 },
                 "fsType": {
                     "type": "string"

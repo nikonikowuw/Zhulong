@@ -39,6 +39,16 @@
   - `filestore.ProtectionMarkerStore`：面向 LocalFS 驱动 `.lock` 文件或远端受保护状态契约，仅作用于本地存储清理保护与迁移适配。
 - **内建驱动**：
   1. `LocalDriver`（`internal/filestore/local.go`）：基于 `os.OpenRoot` 作用域根（`RootDir` + `NamespaceRoots`）执行同根目录随机临时文件写入与 `Rename` 原子落盘，并结合 `st_dev` 检测外部磁盘掉盘穿透与系统盘兜底隔离。
+     - **两段式掉盘检测**：建/换根句柄时自采 `st_dev`（`deviceIDOf`）并跑一次 `InspectMount`（读 `/proc/mounts`）
+       判定「挂载点是否已回落到根文件系统」；此后每次 `Open`/`Stat` 只对已打开文件 `fstat` 并与句柄里
+       保存的 `devID` 比对（`(*localRootHandle).verifyDevice`），失配即返回
+       `apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", ..., ErrStoreUnavailable)`（503）。
+       这样盘掉线后 socket 仍在、路径还能打开时，仍能识别出「读到的是系统盘上的同名残留」。
+     - **不可判定边界**：`hasDev == false`（非 Unix / `Sys()` 不是 `*syscall.Stat_t`）或
+       `deviceTelemetryIsReal == false`（非 Linux 的合成遥测）时**直接放行**：宁可不检测，
+       也不能把合法读取判成掉盘。
+     - `NamespaceRoots` 的 override 根（`faces` / `maps` 等）各自持有独立句柄，因此各自比对各自的
+       `st_dev`，不会因为主媒体根在系统盘就误判 override 根。
   2. `S3Driver`（`internal/filestore/s3.go`）：基于 `github.com/minio/minio-go/v7` 实现 S3v4 兼容驱动，支持 Path-Style / Virtual-Hosted-Style、TLS 与 `InsecureSkipVerify`、桶前缀（`prefix`）自动拼接，以及基于 HTTP `Range` 的按需 `ReadSeekCloser`（支持 MP4 进度条拖放且避免整文件读入内存）。
   3. `MemoryDriver`（`internal/filestore/memory.go`）：仅供单元测试/契约测试使用的全内存 `Store`。
 

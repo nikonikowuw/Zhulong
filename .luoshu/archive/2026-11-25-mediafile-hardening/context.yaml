@@ -1,0 +1,27 @@
+version: 1
+change_id: 2026-11-25-mediafile-hardening
+mode: full
+base_commit: d69c2779f514566c1b0a45c82f7723f07af9ef47
+created_at: 2026-11-25T03:53:00.000Z
+specs:
+  - architecture.md
+  - backend/index.md
+  - backend/mediafile-guidelines.md
+  - backend/filestore-guidelines.md
+  - backend/storage-guidelines.md
+  - backend/http-api-guidelines.md
+  - backend/error-handling.md
+  - backend/alertpush-guidelines.md
+  - backend/dependency-injection.md
+  - backend/directory-structure.md
+  - backend/record-guidelines.md
+rules:
+  - data/media-storage-boundary
+  - go-host/code-style
+  - go-host/concurrency-and-errors
+  - go-host/http-contract
+  - go-host/host-lifecycle
+  - go-host/route-auth-boundary
+  - go-host/sensitive-logging
+  - go-host/test-wiring
+new_specs: []

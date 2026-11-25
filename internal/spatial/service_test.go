@@ -190,9 +190,9 @@ func TestService_PositionsAndTrajectory(t *testing.T) {
 			id, camera_id, target_type, score, crop_path,
 			image_path, attributes_json, pts, captured_at
 		) VALUES 
-		('c1', 'cam_a', 'vehicle', 0.80, 'crops/c1.jpg', 'images/c1.jpg', '{"plate_number":"粤B88888"}', 100, ?),
-		('c2', 'cam_a', 'vehicle', 0.95, 'crops/c2.jpg', 'images/c2.jpg', '{"plate_number":"粤B88888"}', 200, ?),
-		('c3', 'cam_b', 'vehicle', 0.88, 'crops/c3.jpg', 'images/c3.jpg', '{"plate_number":"粤B88888"}', 300, ?)
+		('c1', 'cam_a', 'vehicle', 0.80, 'snapshots/c1.jpg', 'images/c1.jpg', '{"plate_number":"粤B88888"}', 100, ?),
+		('c2', 'cam_a', 'vehicle', 0.95, 'snapshots/c2.jpg', 'images/c2.jpg', '{"plate_number":"粤B88888"}', 200, ?),
+		('c3', 'cam_b', 'vehicle', 0.88, 'snapshots/c3.jpg', 'images/c3.jpg', '{"plate_number":"粤B88888"}', 300, ?)
 	`,
 		t1,
 		t2,
@@ -225,7 +225,7 @@ func TestService_PositionsAndTrajectory(t *testing.T) {
 	if node1.DwellSec != 10 {
 		t.Errorf("expected dwellSec 10, got %d", node1.DwellSec)
 	}
-	if node1.Score != 0.95 || node1.SnapshotPath != "crops/c2.jpg" {
+	if node1.Score != 0.95 || node1.SnapshotPath != "snapshots/c2.jpg" {
 		t.Errorf("expected best score 0.95 and c2 crop, got %f, %s", node1.Score, node1.SnapshotPath)
 	}
 
@@ -262,10 +262,10 @@ func TestService_PositionsAndTrajectory(t *testing.T) {
 			id, camera_id, algorithm_id, pts, person_id,
 			person_name, matched, similarity, face_image_path, image_path, captured_at
 		) VALUES 
-		('r1', 'cam_a', 'algo_face', 1000, 'p_007', '张三', 1, 0.85, 'faces/r1.jpg', 'images/r1.jpg', ?),
-		('r2', 'cam_a', 'algo_face', 2000, 'p_007', '张三', 1, 0.92, 'faces/r2.jpg', 'images/r2.jpg', ?),
-		('r3', 'cam_c', 'algo_face', 3000, 'p_007', '张三', 1, 0.89, 'faces/r3.jpg', 'images/r3.jpg', ?),
-		('r4', 'cam_b', 'algo_face', 4000, 'p_007', '张三', 0, 0.99, 'faces/r4.jpg', 'images/r4.jpg', ?)
+		('r1', 'cam_a', 'algo_face', 1000, 'p_007', '张三', 1, 0.85, 'snapshots/r1.jpg', 'images/r1.jpg', ?),
+		('r2', 'cam_a', 'algo_face', 2000, 'p_007', '张三', 1, 0.92, 'snapshots/r2.jpg', 'images/r2.jpg', ?),
+		('r3', 'cam_c', 'algo_face', 3000, 'p_007', '张三', 1, 0.89, 'snapshots/r3.jpg', 'images/r3.jpg', ?),
+		('r4', 'cam_b', 'algo_face', 4000, 'p_007', '张三', 0, 0.99, 'snapshots/r4.jpg', 'images/r4.jpg', ?)
 	`,
 		pTime1,
 		pTime2,
@@ -294,7 +294,7 @@ func TestService_PositionsAndTrajectory(t *testing.T) {
 	if personTraj.Nodes[0].CameraID != "cam_a" || personTraj.Nodes[0].DwellSec != 15 {
 		t.Errorf("unexpected person node 1: %+v", personTraj.Nodes[0])
 	}
-	if personTraj.Nodes[0].Details != "张三" || personTraj.Nodes[0].SnapshotPath != "faces/r2.jpg" {
+	if personTraj.Nodes[0].Details != "张三" || personTraj.Nodes[0].SnapshotPath != "snapshots/r2.jpg" {
 		t.Errorf("unexpected person node 1 details or snapshot: %+v", personTraj.Nodes[0])
 	}
 	if personTraj.Nodes[1].CameraID != "cam_c" {
