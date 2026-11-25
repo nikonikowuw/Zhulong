@@ -2,6 +2,7 @@ package alertpush
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -16,13 +17,10 @@ type Options struct {
 	Cipher       Cipher
 	MediaService *mediafile.Service
 	MediaHandler *mediafile.Handler
-	// FaceImages serves enrolled face photos for signed reference-image URLs.
-	// It is an interface rather than *person.Service so alertpush stays unaware
-	// of the person domain.
-	FaceImages FaceImageReader
-	DataDir    string
-	Config     Config
-	Logger     *zap.Logger
+	GalleryMedia MediaReader
+	DataDir      string
+	Config       Config
+	Logger       *zap.Logger
 }
 
 // Components bundles the initialized singletons of the alertpush domain.
@@ -65,22 +63,31 @@ func NewComponents(opts Options) Components {
 	signer := NewEmptyURLSigner()
 	store := NewStore(opts.DBProvider, opts.Cipher)
 	dispatcher := NewDispatcher(DispatcherOptions{
-		Store:  store,
-		Signer: signer,
-		Media:  opts.MediaService,
-		Config: opts.Config,
-		Logger: logger,
+		Store:        store,
+		Signer:       signer,
+		Media:        opts.MediaService,
+		GalleryMedia: opts.GalleryMedia,
+		Config:       opts.Config,
+		Logger:       logger,
 	})
 	service := NewService(ServiceOptions{
-		Store:      store,
-		Dispatcher: dispatcher,
-		Signer:     signer,
-		Media:      opts.MediaService,
-		Config:     opts.Config,
-		Logger:     logger,
+		Store:        store,
+		Dispatcher:   dispatcher,
+		Signer:       signer,
+		Media:        opts.MediaService,
+		GalleryMedia: opts.GalleryMedia,
+		Config:       opts.Config,
+		Logger:       logger,
 	})
 	handler := NewHandler(service, store, logger)
-	signedMediaHandler := NewSignedMediaHandler(signer, opts.MediaHandler, opts.FaceImages, logger)
+	signedMediaHandler := NewSignedMediaHandlerWithOptions(SignedMediaHandlerOptions{
+		Signer:       signer,
+		MediaHandler: opts.MediaHandler,
+		GalleryMedia: opts.GalleryMedia,
+		RatePerMin:   opts.Config.SignedMediaRateLimitPerMin,
+		RateBurst:    opts.Config.SignedMediaRateLimitBurst,
+		Logger:       logger,
+	})
 
 	lifecycle := &alertPushLifecycleImpl{
 		signer:     signer,
@@ -102,10 +109,12 @@ func NewComponents(opts Options) Components {
 }
 
 func (l *alertPushLifecycleImpl) Start(ctx context.Context) error {
+	var signerErr error
 	if l.signer != nil && l.dataDir != "" {
 		if err := initSignerFromDataDir(l.signer, l.dataDir); err != nil {
+			signerErr = err
 			l.logger.Warn(
-				"failed to load or create media signing key, signed URL feature may fail",
+				"failed to load or create media signing key, signed URL feature degraded",
 				zap.Error(err),
 			)
 		}
@@ -114,6 +123,9 @@ func (l *alertPushLifecycleImpl) Start(ctx context.Context) error {
 		if err := l.dispatcher.Start(ctx); err != nil {
 			return err
 		}
+	}
+	if signerErr != nil {
+		return fmt.Errorf("init media signing key: %w", signerErr)
 	}
 	l.logger.Info("alertpush dispatcher started")
 	return nil

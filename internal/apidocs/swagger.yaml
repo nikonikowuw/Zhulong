@@ -32,6 +32,45 @@ definitions:
       similarity:
         type: number
     type: object
+  aitypes.FaceStructureItem:
+    properties:
+      attributes:
+        additionalProperties: {}
+        description: Attributes 是挂在该张人脸自身上的属性（性别 / 年龄段）；见 FaceSubItem.Attributes。
+        type: object
+      box:
+        items:
+          type: number
+        type: array
+      candidates:
+        items:
+          $ref: '#/definitions/aitypes.FaceCandidate'
+        type: array
+      is_fused:
+        type: boolean
+      landmarks:
+        items:
+          items:
+            format: float64
+            type: number
+          type: array
+        type: array
+      matched:
+        type: boolean
+      matched_face_id:
+        type: string
+      person_id:
+        type: string
+      person_index:
+        description: -1 for isolated face; >= 0 for associated person
+        type: integer
+      person_name:
+        type: string
+      quality:
+        type: number
+      similarity:
+        type: number
+    type: object
   aitypes.FaceSubItem:
     properties:
       attributes:
@@ -209,6 +248,8 @@ definitions:
         type: string
       secretSet:
         type: boolean
+      signingSecretSet:
+        type: boolean
       status:
         $ref: '#/definitions/alertpush.AlertDestinationStatus'
     type: object
@@ -220,6 +261,8 @@ definitions:
         type: object
       password:
         type: string
+      signingSecret:
+        type: string
       token:
         type: string
       username:
@@ -227,16 +270,26 @@ definitions:
     type: object
   alertpush.AlertDestinationStatus:
     properties:
+      consecutiveFailures:
+        type: integer
       dropped:
         type: integer
+      lastAttemptAt:
+        type: string
       lastError:
+        type: string
+      lastFailureAt:
         type: string
       lastSuccessAt:
         type: string
+      queueCapacity:
+        type: integer
       queued:
         type: integer
       state:
         type: string
+      totalDispatched:
+        type: integer
     type: object
   alertpush.CreateAlertDestinationRequest:
     properties:
@@ -289,6 +342,8 @@ definitions:
     type: object
   alertpush.UpdateAlertDestinationRequest:
     properties:
+      channelType:
+        type: string
       config:
         $ref: '#/definitions/alertpush.AlertDestinationConfigInfo'
       eventsEnabled:
@@ -364,6 +419,10 @@ definitions:
       detections:
         items:
           $ref: '#/definitions/aitypes.DetectionItem'
+        type: array
+      faces:
+        items:
+          $ref: '#/definitions/aitypes.FaceStructureItem'
         type: array
       height:
         type: integer
@@ -3012,6 +3071,10 @@ paths:
                 data:
                   $ref: '#/definitions/alertpush.AlertDestinationListResponse'
               type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/httputil.Response'
         "500":
           description: Internal Server Error
           schema:
@@ -3042,6 +3105,14 @@ paths:
                 data:
                   $ref: '#/definitions/alertpush.AlertDestinationResponse'
               type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/httputil.Response'
         "409":
           description: Conflict
           schema:
@@ -3071,6 +3142,10 @@ paths:
       responses:
         "200":
           description: OK
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "401":
+          description: Unauthorized
           schema:
             $ref: '#/definitions/httputil.Response'
         "404":
@@ -3112,6 +3187,14 @@ paths:
                 data:
                   $ref: '#/definitions/alertpush.AlertDestinationResponse'
               type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/httputil.Response'
         "404":
           description: Not Found
           schema:
@@ -3152,8 +3235,16 @@ paths:
                 data:
                   $ref: '#/definitions/alertpush.AlertDestinationResponse'
               type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/httputil.Response'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "500":
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/httputil.Response'
       summary: Disable alert destination
@@ -3180,8 +3271,16 @@ paths:
                 data:
                   $ref: '#/definitions/alertpush.AlertDestinationResponse'
               type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/httputil.Response'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "500":
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/httputil.Response'
       summary: Enable alert destination
@@ -3211,8 +3310,28 @@ paths:
                 data:
                   $ref: '#/definitions/alertpush.TestAlertDestinationResponse'
               type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/httputil.Response'
         "422":
           description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "500":
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/httputil.Response'
       summary: Test alert destination connectivity
@@ -4696,11 +4815,13 @@ paths:
       - media
   /media/signed/{path}:
     get:
-      description: Streams snapshot or face-image bytes verified by HMAC signature
-        without cookie authentication. Snapshot paths are relative media paths; face
-        paths are exactly faces/{faceId}.
+      description: Streams snapshot or face gallery reference bytes verified by HMAC
+        signature without cookie authentication. Supports RFC 7233 range requests,
+        HEAD probes, and HTTP 302 redirects to presigned object URLs when remote redirect
+        delivery is enabled.
       parameters:
-      - description: Signed path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg or faces/01J8Z...
+      - description: Relative media path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg
+          or faces/person_face.jpg
         in: path
         name: path
         required: true
@@ -4716,19 +4837,122 @@ paths:
         name: sig
         required: true
         type: string
+      - description: Byte range, e.g. bytes=0-1023
+        in: header
+        name: Range
+        type: string
       produces:
       - image/jpeg
+      - image/png
+      - image/webp
+      - application/octet-stream
       responses:
         "200":
           description: OK
           schema:
             type: file
+        "206":
+          description: Partial Content
+          schema:
+            type: file
+        "302":
+          description: Redirect to presigned object URL
+          schema:
+            type: string
         "403":
           description: Forbidden
           schema:
             $ref: '#/definitions/httputil.Response'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "416":
+          description: Invalid range
+          schema:
+            type: string
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/httputil.Response'
+      summary: Serve signed media content
+      tags:
+      - media
+    head:
+      description: Streams snapshot or face gallery reference bytes verified by HMAC
+        signature without cookie authentication. Supports RFC 7233 range requests,
+        HEAD probes, and HTTP 302 redirects to presigned object URLs when remote redirect
+        delivery is enabled.
+      parameters:
+      - description: Relative media path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg
+          or faces/person_face.jpg
+        in: path
+        name: path
+        required: true
+        type: string
+      - description: Expiration Unix timestamp
+        format: int64
+        in: query
+        name: exp
+        required: true
+        type: integer
+      - description: Base64URL HMAC signature
+        in: query
+        name: sig
+        required: true
+        type: string
+      - description: Byte range, e.g. bytes=0-1023
+        in: header
+        name: Range
+        type: string
+      produces:
+      - image/jpeg
+      - image/png
+      - image/webp
+      - application/octet-stream
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "206":
+          description: Partial Content
+          schema:
+            type: file
+        "302":
+          description: Redirect to presigned object URL
+          schema:
+            type: string
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "416":
+          description: Invalid range
+          schema:
+            type: string
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "503":
+          description: Service Unavailable
           schema:
             $ref: '#/definitions/httputil.Response'
       summary: Serve signed media content

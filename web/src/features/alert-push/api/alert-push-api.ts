@@ -40,12 +40,18 @@ export const destinationStatusSchema = z
       state:
         raw.state === 'connected' || raw.state === 'running'
           ? 'running'
-          : raw.state === 'failed' || raw.state === 'degraded'
-            ? 'degraded'
-            : raw.state === 'disabled'
-              ? 'disabled'
-              : 'idle',
-      lastAttemptAt: raw.lastAttemptAt ?? raw.lastSuccessAt ?? undefined,
+          : raw.state === 'connecting'
+            ? 'connecting'
+            : raw.state === 'failed' || raw.state === 'degraded'
+              ? 'degraded'
+              : raw.state === 'disabled'
+                ? 'disabled'
+                : 'idle',
+      lastAttemptAt:
+        raw.lastAttemptAt ??
+        raw.lastSuccessAt ??
+        raw.lastFailureAt ??
+        undefined,
       lastSuccessAt: raw.lastSuccessAt ?? undefined,
       lastFailureAt: raw.lastFailureAt ?? undefined,
       lastFailureReason: raw.lastFailureReason || raw.lastError || undefined,
@@ -71,6 +77,7 @@ export const webhookConfigSchema = z.object({
     .transform((v) => v ?? undefined),
   authType: z.enum(['none', 'bearer', 'basic']).default('none'),
   timeoutSeconds: z.number().optional(),
+  tlsSkipVerify: z.boolean().default(false),
   heartbeatIntervalSeconds: z.number().optional(),
 })
 
@@ -100,6 +107,7 @@ const baseDestinationSchema = {
   imageMode: z.enum(['url', 'multipart', 'base64']),
   filter: destinationFilterSchema,
   secretSet: z.boolean().default(false),
+  signingSecretSet: z.boolean().default(false),
   headerNames: z.array(z.string()).optional(),
   status: destinationStatusSchema,
 }
@@ -172,7 +180,10 @@ export const alertPushApi = {
   },
 
   async delete(id: string): Promise<void> {
-    await apiClient.delete<unknown>(`/alert-destinations/${id}`)
+    const resp = await apiClient.delete<unknown>(`/alert-destinations/${id}`)
+    z.object({
+      code: z.literal('OK'),
+    }).parse(resp.data)
   },
 
   async enable(id: string): Promise<AlertDestination> {

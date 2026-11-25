@@ -7,6 +7,7 @@ export interface WebhookConfig {
   heartbeatUrl?: string
   authType: AuthType
   timeoutSeconds?: number
+  tlsSkipVerify?: boolean
   heartbeatIntervalSeconds?: number
 }
 
@@ -35,6 +36,7 @@ export interface DestinationSecret {
   token?: string
   username?: string
   password?: string
+  signingSecret?: string
   headers?: Record<string, string>
 }
 
@@ -45,10 +47,10 @@ export interface DestinationStatus {
   lastFailureReason?: string
   consecutiveFailures: number
   totalDispatched: number
-  dropped?: number
+  dropped: number
   queueLength: number
   queueCapacity: number
-  state: 'idle' | 'running' | 'degraded' | 'disabled'
+  state: 'idle' | 'connecting' | 'running' | 'degraded' | 'disabled'
 }
 
 export interface WebhookAlertDestination {
@@ -62,6 +64,7 @@ export interface WebhookAlertDestination {
   config: WebhookConfig
   filter: DestinationFilter
   secretSet: boolean
+  signingSecretSet?: boolean
   headerNames?: string[]
   status: DestinationStatus
 }
@@ -77,6 +80,7 @@ export interface MQTTAlertDestination {
   config: MQTTConfig
   filter: DestinationFilter
   secretSet: boolean
+  signingSecretSet?: boolean
   headerNames?: string[]
   status: DestinationStatus
 }

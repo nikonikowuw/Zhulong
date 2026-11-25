@@ -1,12 +1,12 @@
 package alertpush
 
 import (
-	"context"
 	"errors"
 	"mime"
 	"net/http"
-	"strconv"
+	"path"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -15,24 +15,30 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/httpmiddleware"
 	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/logsafe"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
 )
 
-// FaceImageReader opens a stored face image by its internal key.
-//
-// It is declared here, as the narrowest interface this package needs, so
-// alertpush never imports internal/person: the domain that owns face templates
-// keeps owning them, and the dispatcher-facing read is the only capability the
-// signed-media route requires.
-type FaceImageReader interface {
-	OpenFaceImageByFaceID(ctx context.Context, faceID string) (filestore.ReadSeekCloser, filestore.ObjectInfo, error)
+const (
+	DefaultSignedMediaRateLimitPerMin = 120
+	DefaultSignedMediaRateLimitBurst  = 8
+)
+
+// SignedMediaHandlerOptions configures SignedMediaHandler construction.
+type SignedMediaHandlerOptions struct {
+	Signer       *URLSigner
+	MediaHandler *mediafile.Handler
+	GalleryMedia MediaReader
+	RatePerMin   int
+	RateBurst    int
+	Logger       *zap.Logger
 }
 
 // SignedMediaHandler serves unauthenticated but signature-verified media requests.
 type SignedMediaHandler struct {
 	signer       *URLSigner
 	mediaHandler *mediafile.Handler
-	faceReader   FaceImageReader
+	galleryMedia MediaReader
 	rateLimiter  *httpmiddleware.IPRateLimiter
 	logger       *zap.Logger
 }
@@ -41,21 +47,62 @@ type SignedMediaHandler struct {
 func NewSignedMediaHandler(
 	signer *URLSigner,
 	mediaHandler *mediafile.Handler,
-	faceReader FaceImageReader,
 	logger *zap.Logger,
 ) *SignedMediaHandler {
+	return NewSignedMediaHandlerWithGallery(
+		signer,
+		mediaHandler,
+		nil,
+		logger,
+	)
+}
+
+// NewSignedMediaHandlerWithGallery constructs a SignedMediaHandler that can also stream
+// HMAC-verified face gallery reference photos without exposing faces/ on /media/content/*.
+func NewSignedMediaHandlerWithGallery(
+	signer *URLSigner,
+	mediaHandler *mediafile.Handler,
+	galleryMedia MediaReader,
+	logger *zap.Logger,
+) *SignedMediaHandler {
+	return NewSignedMediaHandlerWithOptions(SignedMediaHandlerOptions{
+		Signer:       signer,
+		MediaHandler: mediaHandler,
+		GalleryMedia: galleryMedia,
+		Logger:       logger,
+	})
+}
+
+// NewSignedMediaHandlerWithOptions constructs a SignedMediaHandler with configurable rate limits.
+func NewSignedMediaHandlerWithOptions(opts SignedMediaHandlerOptions) *SignedMediaHandler {
+	logger := opts.Logger
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	// Limit per IP: 120 req/min, burst 8
+	perMin := opts.RatePerMin
+	if perMin <= 0 {
+		perMin = DefaultSignedMediaRateLimitPerMin
+	}
+	burst := opts.RateBurst
+	if burst <= 0 {
+		burst = DefaultSignedMediaRateLimitBurst
+	}
+	processPerMin := max(perMin*4, perMin)
+	processMaxInFlight := max(burst*4, 32)
 	limiter := httpmiddleware.NewIPRateLimiter(httpmiddleware.RateLimitConfig{
-		PerMinute: 120,
-		Burst:     8,
+		PerMinute:                perMin,
+		Burst:                    burst,
+		ProcessRequestsPerMinute: processPerMin,
+		ProcessMaxInFlight:       processMaxInFlight,
+		PerIPCode:                CodeMediaURLRateLimited,
+		BudgetExhaustedCode:      CodeMediaURLRateLimited,
+		ConcurrencyLimitCode:     CodeMediaURLRateLimited,
+		LogScope:                 "signed media",
 	})
 	return &SignedMediaHandler{
-		signer:       signer,
-		mediaHandler: mediaHandler,
-		faceReader:   faceReader,
+		signer:       opts.Signer,
+		mediaHandler: opts.MediaHandler,
+		galleryMedia: opts.GalleryMedia,
 		rateLimiter:  limiter,
 		logger:       logger.Named("alertpush.signed_media"),
 	}
@@ -64,28 +111,75 @@ func NewSignedMediaHandler(
 // RegisterRoutes registers the public signed media endpoint.
 func (h *SignedMediaHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	group := rg.Group("/media")
-	group.Use(httpmiddleware.RateLimit(h.rateLimiter, h.logger))
+	group.Use(h.perIPRateLimitMiddleware())
 	{
 		group.GET("/signed/*path", h.ServeSignedMedia)
 		group.HEAD("/signed/*path", h.ServeSignedMedia)
 	}
 }
 
-// ServeSignedMedia handles signature verification and then delegates to the
-// snapshots stream or the faces reader.
+// perIPRateLimitMiddleware throttles each client IP before signature verification so
+// unauthenticated invalid-signature floods are isolated to the caller's own bucket
+// and never exhaust the process-wide media budget reserved for verified requests.
+func (h *SignedMediaHandler) perIPRateLimitMiddleware() gin.HandlerFunc {
+	if h.rateLimiter == nil {
+		return func(c *gin.Context) { c.Next() }
+	}
+	msg := h.rateLimiter.LogScope() + " request rejected by rate limit"
+	return func(c *gin.Context) {
+		key := c.ClientIP()
+		if ok, code := h.rateLimiter.AllowIP(key); !ok {
+			h.logger.Warn(
+				msg,
+				zap.String("route", c.FullPath()),
+				zap.String("reason", code),
+				zap.String("clientIp", logsafe.IP(key)),
+				zap.String("requestId", httpmiddleware.GetRequestID(c)),
+			)
+			httputil.WriteError(c, apperr.RateLimited(code, "Signed media rate limit exceeded", nil))
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+// ServeSignedMedia handles signature verification and delegates byte streaming to mediafile
+// (for snapshots) or the isolated gallery reader (for faces).
 //
 // @Summary      Serve signed media content
-// @Description  Streams snapshot or face-image bytes verified by HMAC signature without cookie authentication. Snapshot paths are relative media paths; face paths are exactly faces/{faceId}.
+// @Description  Streams snapshot or face gallery reference bytes verified by HMAC signature without cookie authentication. Supports RFC 7233 range requests, HEAD probes, and HTTP 302 redirects to presigned object URLs when remote redirect delivery is enabled.
 // @Tags         media
-// @Produce      image/jpeg
-// @Param        path  path      string  true  "Signed path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg or faces/01J8Z..."
-// @Param        exp   query     int64   true  "Expiration Unix timestamp"
-// @Param        sig   query     string  true  "Base64URL HMAC signature"
-// @Success      200   {file}    binary
-// @Failure      403   {object}  httputil.Response
-// @Failure      404   {object}  httputil.Response
+// @Produce      image/jpeg,image/png,image/webp,application/octet-stream
+// @Param        path   path      string  true   "Relative media path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg or faces/person_face.jpg"
+// @Param        exp    query     int64   true   "Expiration Unix timestamp"
+// @Param        sig    query     string  true   "Base64URL HMAC signature"
+// @Param        Range  header    string  false  "Byte range, e.g. bytes=0-1023"
+// @Success      200    {file}    binary
+// @Success      206    {file}    binary
+// @Success      302    {string}  string  "Redirect to presigned object URL"
+// @Failure      403    {object}  httputil.Response
+// @Failure      404    {object}  httputil.Response
+// @Failure      416    {string}  string  "Invalid range"
+// @Failure      429    {object}  httputil.Response
+// @Failure      500    {object}  httputil.Response
+// @Failure      503    {object}  httputil.Response
 // @Router       /media/signed/{path} [get]
+// @Router       /media/signed/{path} [head]
 func (h *SignedMediaHandler) ServeSignedMedia(c *gin.Context) {
+	if h.signer == nil || !h.signer.IsConfigured() {
+		httputil.WriteError(
+			c,
+			httputil.NewError(
+				http.StatusServiceUnavailable,
+				CodeMediaSignerUnavailable,
+				"Signed media signer unavailable",
+				ErrSignerNotConfigured,
+			),
+		)
+		return
+	}
+
 	relPath := strings.TrimPrefix(c.Param("path"), "/")
 	expStr := c.Query("exp")
 	sig := c.Query("sig")
@@ -98,21 +192,20 @@ func (h *SignedMediaHandler) ServeSignedMedia(c *gin.Context) {
 		return
 	}
 
-	exp, err := strconv.ParseInt(expStr, 10, 64)
+	normPath, expTime, err := h.signer.VerifyWithExpiry(relPath, expStr, sig)
 	if err != nil {
-		httputil.WriteError(
-			c,
-			apperr.PermissionDenied(CodeMediaURLInvalid, "Invalid expiration format", err),
-		)
-		return
-	}
-
-	if h.signer == nil {
-		httputil.WriteError(c, apperr.Internal("INTERNAL_ERROR", "URL signer unavailable", nil))
-		return
-	}
-
-	if err := h.signer.Verify(relPath, exp, sig); err != nil {
+		if errors.Is(err, ErrSignerNotConfigured) {
+			httputil.WriteError(
+				c,
+				httputil.NewError(
+					http.StatusServiceUnavailable,
+					CodeMediaSignerUnavailable,
+					"Signed media signer unavailable",
+					err,
+				),
+			)
+			return
+		}
 		if errors.Is(err, ErrURLExpired) {
 			httputil.WriteError(
 				c,
@@ -127,8 +220,24 @@ func (h *SignedMediaHandler) ServeSignedMedia(c *gin.Context) {
 		return
 	}
 
-	if strings.HasPrefix(relPath, filestore.NamespaceFaces+"/") {
-		h.serveFaceImage(c, relPath)
+	if h.rateLimiter != nil {
+		if ok, code := h.rateLimiter.AcquireProcess(); !ok {
+			h.logger.Warn(
+				h.rateLimiter.LogScope()+" request rejected by rate limit",
+				zap.String("route", c.FullPath()),
+				zap.String("reason", code),
+				zap.String("clientIp", logsafe.IP(c.ClientIP())),
+				zap.String("requestId", httpmiddleware.GetRequestID(c)),
+			)
+			httputil.WriteError(c, apperr.RateLimited(code, "Signed media rate limit exceeded", nil))
+			return
+		}
+		defer h.rateLimiter.ReleaseProcess(0)
+	}
+
+	remaining := max(time.Until(expTime), time.Second)
+	if isAllowedFaceSignedPath(normPath) {
+		h.serveGalleryMedia(c, normPath, remaining)
 		return
 	}
 
@@ -137,58 +246,79 @@ func (h *SignedMediaHandler) ServeSignedMedia(c *gin.Context) {
 		return
 	}
 
-	h.mediaHandler.ServeContent(c, relPath)
+	h.mediaHandler.ServeContentWithMaxRedirectTTL(c, normPath, remaining)
 }
 
-// serveFaceImage streams a verified face image.
-//
-// The signature already pins the exact path, so this function only re-derives
-// the identifier and hands it to the reader; it never touches the filesystem by
-// path. Content typing goes through mediafile.SafeContentType for the same
-// reason the snapshot route does: an enrolled photo is an attachment unless it
-// is one of the four renderable image/video types, and nosniff is unconditional.
-func (h *SignedMediaHandler) serveFaceImage(c *gin.Context, relPath string) {
-	namespace, faceID := filestore.SplitKey(relPath)
-	if namespace != filestore.NamespaceFaces || faceID == "" || strings.Contains(faceID, "/") {
-		httputil.WriteError(
-			c,
-			apperr.PermissionDenied(CodeMediaURLInvalid, "Signed media URL signature is invalid", nil),
-		)
+func (h *SignedMediaHandler) serveGalleryMedia(c *gin.Context, relPath string, maxTTL time.Duration) {
+	if h.galleryMedia == nil {
+		httputil.WriteError(c, apperr.Internal("INTERNAL_ERROR", "Gallery media reader unavailable", nil))
 		return
 	}
 
-	if h.faceReader == nil {
-		httputil.WriteError(c, apperr.Internal("INTERNAL_ERROR", "Face image service unavailable", nil))
-		return
+	ctx := c.Request.Context()
+	if c.Request.Method != http.MethodHead {
+		if presigner, ok := h.galleryMedia.(MediaPresigner); ok {
+			redirectURL, handled, err := presigner.PresignMediaURL(ctx, relPath, maxTTL)
+			if err != nil {
+				writeSignedGalleryError(c, err)
+				return
+			}
+			if handled && redirectURL != "" {
+				c.Header("Cache-Control", "no-store")
+				c.Redirect(http.StatusFound, redirectURL)
+				return
+			}
+		}
 	}
 
-	reader, info, err := h.faceReader.OpenFaceImageByFaceID(c.Request.Context(), faceID)
+	reader, info, err := h.galleryMedia.OpenContent(ctx, relPath)
 	if err != nil {
-		httputil.WriteError(c, err)
+		writeSignedGalleryError(c, err)
 		return
 	}
 	defer func() {
 		if closeErr := reader.Close(); closeErr != nil {
-			h.logger.Warn("failed to close face image reader", zap.Error(closeErr))
+			h.logger.Debug("close signed gallery media stream", zap.Error(closeErr))
 		}
 	}()
 
-	contentType, inline := mediafile.SafeContentType(info.Name, info.ContentType)
+	name := info.Name
+	if name == "" {
+		name = path.Base(relPath)
+	}
+	contentType, inline := mediafile.SafeContentType(name, info.ContentType)
 	c.Header("Content-Type", contentType)
 	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "no-store")
 	if !inline {
 		c.Header("Content-Disposition", mime.FormatMediaType(
 			"attachment",
-			map[string]string{"filename": info.Name},
+			map[string]string{"filename": name},
 		))
 	}
-	// No Cache-Control: a deleted face must stop resolving immediately, and the
-	// signed URL itself carries its own expiry.
 	http.ServeContent(
 		c.Writer,
 		c.Request,
-		info.Name,
+		name,
 		info.ModifiedAt,
 		reader,
 	)
+}
+
+func writeSignedGalleryError(c *gin.Context, err error) {
+	if filestore.IsNotFound(err) || errors.Is(err, filestore.ErrNotAFile) {
+		httputil.WriteError(
+			c,
+			apperr.NotFound("MEDIA_ENTRY_NOT_FOUND", "Media entry not found", err),
+		)
+		return
+	}
+	if errors.Is(err, filestore.ErrStoreUnavailable) {
+		httputil.WriteError(
+			c,
+			apperr.Unavailable("MEDIA_ROOT_UNAVAILABLE", "Media store is unavailable", err),
+		)
+		return
+	}
+	httputil.WriteError(c, err)
 }

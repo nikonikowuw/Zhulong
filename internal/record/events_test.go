@@ -2,8 +2,6 @@ package record_test
 
 import (
 	"context"
-	"encoding/json"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -230,46 +228,62 @@ func TestAlarmListenerSweeperTimeoutFallback(t *testing.T) {
 	}
 }
 
-// TestAlarmEventJSONOmitsInternalFaceID locks down the boundary between the
-// in-process dispatcher and every webhook it feeds: the internal
-// persons.faces primary key may be carried in memory so a signed gallery URL
-// can be minted, but it must never appear in the serialized payload.
-func TestAlarmEventJSONOmitsInternalFaceID(t *testing.T) {
-	event := record.AlarmEvent{
-		ID:         "evt_1",
-		EventType:  record.EventTypeFaceRecognition,
-		CameraID:   "cam_01",
-		CapturedAt: time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC),
-		ImagePath:  "snapshots/cam_01/2026-11-03/evt_1.jpg",
-		CropPath:   "snapshots/cam_01/2026-11-03/evt_1-crop.jpg",
-		Face: &record.FaceEventData{
-			Matched:          true,
-			PersonName:       "Alice",
-			PersonID:         "person_ext_01",
-			Similarity:       0.93,
-			GalleryImagePath: "faces/alice.jpg",
-			Attributes:       map[string]any{},
-			FaceID:           "face_pk_01",
+func TestAlarmListenerFallbackClearsPathsWhenSnapshotEnqueueRejected(t *testing.T) {
+	store, _, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	svc := record.NewService(store, zap.NewNop())
+	collector := &recordAlarmCollector{}
+	svc.SetAlarmListener(collector)
+	// 刻意不调用 svc.Start(ctx)，使 s.accepting == false，触发 dispatchOrEnqueueEvent 的降级分支。
+
+	snapshots := record.NewSnapshotStore(
+		&fakeSnapshotProvider{},
+		&fakeMediaRoot{root: t.TempDir()},
+		&fakeGate{allow: true},
+		85,
+		zap.NewNop(),
+	)
+	// 停止 SnapshotStore，使 Available() 为 true 但 Enqueue() 返回 false。
+	snapshots.Stop()
+	svc.SetSnapshotStore(snapshots)
+
+	res := aitypes.InferenceResult{
+		CameraID:    "cam_01",
+		AlgorithmID: "algo_01",
+		PTS:         4000,
+		Timestamp:   time.Date(2026, 11, 3, 13, 0, 0, 0, time.UTC),
+		TaskType:    aitypes.TaskTypeDetection,
+		Detections: []aitypes.DetectionItem{
+			{Box: [4]float64{0.1, 0.2, 0.3, 0.4}, Label: "no_helmet_alarm", Score: 0.95},
 		},
 	}
 
-	payload, err := json.Marshal(event)
-	if err != nil {
-		t.Fatalf("marshal alarm event: %v", err)
+	if err := svc.ProcessInferenceResult(ctx, res); err != nil {
+		t.Fatalf("ProcessInferenceResult: %v", err)
 	}
-	body := string(payload)
 
-	for _, forbidden := range []string{"face_id", "FaceID", "internal_face"} {
-		if strings.Contains(body, forbidden) {
-			t.Fatalf("serialized payload must not leak %q: %s", forbidden, body)
-		}
+	if collector.count() != 1 {
+		t.Fatalf("expected 1 alarm event, got %d", collector.count())
 	}
-	// The internal key must not reach the wire even inside the gallery path;
-	// downstream recipients get a signed URL instead.
-	if strings.Contains(body, "face_pk_01") {
-		t.Fatalf("serialized payload leaked the internal face key: %s", body)
+	ev := collector.get(0)
+	if ev.ImageReady || ev.CropReady || ev.ImagePath != "" || ev.CropPath != "" {
+		t.Fatalf("expected event without evidence on fallback rejection, got %+v", ev)
 	}
-	if !strings.Contains(body, "person_ext_01") {
-		t.Fatalf("expected the external business key in the payload: %s", body)
+
+	persisted, err := store.GetAlarmByID(ctx, ev.ID)
+	if err != nil {
+		t.Fatalf("GetAlarmByID(%q): %v", ev.ID, err)
+	}
+	if persisted == nil {
+		t.Fatalf("expected persisted alarm row %q", ev.ID)
+	}
+	if persisted.ImagePath != "" || persisted.CropPath != "" {
+		t.Fatalf(
+			"expected snapshot paths cleared in DB when fallback enqueue rejected, got image=%q crop=%q",
+			persisted.ImagePath,
+			persisted.CropPath,
+		)
 	}
 }

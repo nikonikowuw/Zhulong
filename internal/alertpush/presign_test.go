@@ -5,10 +5,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nikonikowuw/Zhulong/internal/mediafile"
 	"github.com/nikonikowuw/Zhulong/internal/record"
 	"go.uber.org/zap"
 )
@@ -51,7 +56,9 @@ func TestWebhookSender_UsesPresignerWithHMACFallback(t *testing.T) {
 	}
 
 	media := &stubPresigningMediaReader{
-		fakeMediaService: &fakeMediaService{files: map[string][]byte{}},
+		fakeMediaService: &fakeMediaService{files: map[string][]byte{
+			"snapshots/cam-01/2026-11-22/evt_crop.jpg": []byte("local-crop-bytes"),
+		}},
 		presigned: map[string]string{
 			"snapshots/cam-01/2026-11-22/evt.jpg": "https://minio.local:9000/zhulong/snapshots/cam-01/2026-11-22/evt.jpg?X-Amz-Signature=abc",
 		},
@@ -66,6 +73,7 @@ func TestWebhookSender_UsesPresignerWithHMACFallback(t *testing.T) {
 		SignedURLTTL:      10 * time.Minute,
 		Signer:            signer,
 		Media:             media,
+		AllowLoopback:     true,
 		Logger:            zap.NewNop(),
 	})
 	if err != nil {
@@ -91,15 +99,15 @@ func TestWebhookSender_UsesPresignerWithHMACFallback(t *testing.T) {
 		t.Fatalf("Send failed: %v", err)
 	}
 
-	if len(received.Images) != 2 {
+	if received.Images == nil || received.Images.Scene == nil || received.Images.Object == nil {
 		t.Fatalf("expected scene and object images, got %+v", received.Images)
 	}
-	scene, object := received.Images[0], received.Images[1]
-	if scene.URL == nil || *scene.URL != media.presigned[ev.ImagePath] {
-		t.Fatalf("expected presigned scene URL, got %v", scene.URL)
+	scene, object := received.Images.Scene, received.Images.Object
+	if scene.URL != media.presigned[ev.ImagePath] {
+		t.Fatalf("expected presigned scene URL, got %q", scene.URL)
 	}
-	if object.URL == nil || !strings.HasPrefix(*object.URL, "https://edge.local/api/v1/media/signed/") {
-		t.Fatalf("expected HMAC fallback for unpresigned object URL, got %v", object.URL)
+	if !strings.HasPrefix(object.URL, "https://edge.local/api/v1/media/signed/") {
+		t.Fatalf("expected HMAC fallback for unpresigned object URL, got %q", object.URL)
 	}
 }
 
@@ -125,10 +133,10 @@ func TestResolveImageURLs(t *testing.T) {
 		params    imageURLParams
 		event     record.AlarmEvent
 		wantRoles []string
-		check     func(t *testing.T, images []ImageInfo)
+		check     func(t *testing.T, images *EventImages)
 	}{
 		{
-			name: "fixed order with local sizes",
+			name: "all three roles with local sizes",
 			params: imageURLParams{
 				PublicBaseURL: "https://edge.local", Signer: signer, TTL: time.Minute,
 				Media: &fakeMediaService{files: map[string][]byte{
@@ -137,31 +145,36 @@ func TestResolveImageURLs(t *testing.T) {
 			},
 			event:     faceEvent,
 			wantRoles: []string{ImageRoleScene, ImageRoleObject, ImageRoleReference},
-			check: func(t *testing.T, images []ImageInfo) {
-				if *images[0].SizeBytes != 2048 || *images[1].SizeBytes != 64 {
-					t.Fatalf("sizes = %v %v", *images[0].SizeBytes, *images[1].SizeBytes)
+			check: func(t *testing.T, images *EventImages) {
+				if *images.Scene.SizeBytes != 2048 || *images.Object.SizeBytes != 64 {
+					t.Fatalf("sizes = %v %v", *images.Scene.SizeBytes, *images.Object.SizeBytes)
 				}
-				for _, img := range images {
-					if img.URL == nil || !strings.HasPrefix(*img.URL, "https://edge.local/api/v1/media/signed/") {
-						t.Fatalf("url = %v", img.URL)
+				for _, img := range []*ImageInfo{images.Scene, images.Object, images.Reference} {
+					if !strings.HasPrefix(img.URL, "https://edge.local/api/v1/media/signed/") {
+						t.Fatalf("url = %q", img.URL)
 					}
-					if img.URLExpiresAt == nil || !payloadTimePattern.MatchString(*img.URLExpiresAt) {
-						t.Fatalf("url_expires_at = %v", img.URLExpiresAt)
+					if !payloadTimePattern.MatchString(img.ExpiresAt) {
+						t.Fatalf("expires_at = %q", img.ExpiresAt)
 					}
-					if img.MIME != imageMIMEJPEG || img.Part != nil || img.Base64 != nil {
+					if img.MIME != imageMIMEJPEG || img.Part != "" || img.Base64 != "" {
 						t.Fatalf("image = %+v", img)
 					}
 				}
 			},
 		},
 		{
-			name:      "no signer and no presigner omits every image",
+			name:      "no signer and no presigner returns nil",
 			params:    imageURLParams{PublicBaseURL: "https://edge.local", TTL: time.Minute},
 			event:     faceEvent,
 			wantRoles: []string{},
+			check: func(t *testing.T, images *EventImages) {
+				if images != nil {
+					t.Fatalf("images = %+v, want nil", images)
+				}
+			},
 		},
 		{
-			name: "presigned scene keeps null size, unready crop omitted",
+			name: "presigned scene omits size, unready crop omitted",
 			params: imageURLParams{
 				PublicBaseURL: "https://edge.local", Signer: signer, TTL: time.Minute,
 				Media: &stubPresigningMediaReader{
@@ -174,9 +187,9 @@ func TestResolveImageURLs(t *testing.T) {
 				CropPath: cropPath, CropReady: false,
 			},
 			wantRoles: []string{ImageRoleScene},
-			check: func(t *testing.T, images []ImageInfo) {
-				if *images[0].URL != "https://minio.local/evt.jpg?sig=1" || images[0].SizeBytes != nil {
-					t.Fatalf("scene = %+v", images[0])
+			check: func(t *testing.T, images *EventImages) {
+				if images.Scene.URL != "https://minio.local/evt.jpg?sig=1" || images.Scene.SizeBytes != nil {
+					t.Fatalf("scene = %+v", images.Scene)
 				}
 			},
 		},
@@ -185,10 +198,7 @@ func TestResolveImageURLs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			images := resolveImageURLs(context.Background(), tt.params, tt.event)
-			roles := make([]string, 0, len(images))
-			for _, img := range images {
-				roles = append(roles, img.Role)
-			}
+			roles := imageRolesPresent(images)
 			if strings.Join(roles, ",") != strings.Join(tt.wantRoles, ",") {
 				t.Fatalf("roles = %v, want %v", roles, tt.wantRoles)
 			}
@@ -196,5 +206,93 @@ func TestResolveImageURLs(t *testing.T) {
 				tt.check(t, images)
 			}
 		})
+	}
+}
+
+type statterOnlyMediaReader struct {
+	*countingMediaReader
+	statCalls atomic.Int32
+	sizes     map[string]int64
+}
+
+func (s *statterOnlyMediaReader) GetEntry(_ context.Context, relPath string) (*mediafile.MediaEntryResponse, error) {
+	s.statCalls.Add(1)
+	sz, ok := s.sizes[relPath]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return &mediafile.MediaEntryResponse{Path: relPath, SizeBytes: sz}, nil
+}
+
+func TestResolveImageURLs_MediaStatterMissingFileUnmatchedFaceAndTTLSync(t *testing.T) {
+	t.Parallel()
+	signer, err := NewURLSigner(make([]byte, 32))
+	if err != nil {
+		t.Fatalf("NewURLSigner: %v", err)
+	}
+
+	const (
+		scenePath   = "snapshots/cam-01/2026-11-25/present.jpg"
+		missingPath = "snapshots/cam-01/2026-11-25/missing.jpg"
+	)
+
+	reader := &statterOnlyMediaReader{
+		countingMediaReader: &countingMediaReader{files: map[string][]byte{scenePath: []byte("abc")}},
+		sizes:               map[string]int64{scenePath: 4096},
+	}
+
+	ev := record.AlarmEvent{
+		ID:         "face-unmatched-missing-crop",
+		EventType:  record.EventTypeFaceRecognition,
+		CameraID:   "cam-01",
+		ImagePath:  scenePath,
+		ImageReady: true,
+		CropPath:   missingPath,
+		CropReady:  true,
+		Face: &record.FaceEventData{
+			Matched:          false, // Unmatched face must NOT attach GalleryImagePath.
+			GalleryImagePath: "alice.jpg",
+		},
+	}
+
+	// Pass TTL=0 to also verify zero-TTL fallback and exp == expires_at exact sync.
+	images := resolveImageURLs(context.Background(), imageURLParams{
+		PublicBaseURL: "https://edge.local",
+		Signer:        signer,
+		Media:         reader,
+		TTL:           0,
+	}, ev)
+	if images == nil || images.Scene == nil {
+		t.Fatalf("expected scene image, got %+v", images)
+	}
+	if images.Object != nil {
+		t.Fatalf("confirmed missing local crop must not mint 404 URL, got %+v", images.Object)
+	}
+	if images.Reference != nil {
+		t.Fatalf("unmatched face must not attach reference image, got %+v", images.Reference)
+	}
+	if reader.opens.Load() != 0 {
+		t.Fatalf("MediaStatter should avoid OpenContent, got opens=%d", reader.opens.Load())
+	}
+	if reader.statCalls.Load() != 2 {
+		t.Fatalf("expected 2 GetEntry calls, got %d", reader.statCalls.Load())
+	}
+	if images.Scene.SizeBytes == nil || *images.Scene.SizeBytes != 4096 {
+		t.Fatalf("scene size = %v, want 4096", images.Scene.SizeBytes)
+	}
+
+	parsed, err := url.Parse(images.Scene.URL)
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	expUnix, err := strconv.ParseInt(parsed.Query().Get("exp"), 10, 64)
+	if err != nil {
+		t.Fatalf("parse exp: %v", err)
+	}
+	if got := formatPayloadTime(time.Unix(expUnix, 0).UTC()); got != images.Scene.ExpiresAt {
+		t.Fatalf("exp (%s) != expires_at (%s)", got, images.Scene.ExpiresAt)
+	}
+	if expUnix <= time.Now().Unix()+3000 {
+		t.Fatalf("zero TTL should fall back to default (~1h), got exp=%d", expUnix)
 	}
 }

@@ -1061,7 +1061,7 @@ var apiTokenModule = fx.Module("apitoken",
 	fx.Provide(provideAPIToken),
 )
 
-// --- OpenAPI Module ---
+// --- Shared Status Snapshot Module ---
 
 type statusSnapshotParams struct {
 	fx.In
@@ -1095,6 +1095,12 @@ func provideStatusSnapshotAdapter(p statusSnapshotParams) *statusSnapshotAdapter
 	}
 }
 
+var statusSnapshotModule = fx.Module("status-snapshot",
+	fx.Provide(provideStatusSnapshotAdapter),
+)
+
+// --- OpenAPI Module ---
+
 type openAPIOut struct {
 	fx.Out
 
@@ -1122,7 +1128,7 @@ func provideOpenAPI(p openAPIParams) openAPIOut {
 }
 
 var openAPIModule = fx.Module("openapi",
-	fx.Provide(provideStatusSnapshotAdapter, provideOpenAPI),
+	fx.Provide(provideOpenAPI),
 )
 
 // --- AlertPush Module ---
@@ -1143,16 +1149,14 @@ type alertPushOut struct {
 type alertPushParams struct {
 	fx.In
 
-	DBProvider    database.DBProvider
-	CameraCipher  *camera.LazyCipher
-	CameraManager *camera.LifecycleManager
-	MediaService  *mediafile.Service
-	MediaHandler  *mediafile.Handler
-	RecordService *record.Service
-	// PersonService supplies enrolled face photos for signed alert reference
-	// images. It is optional: without it reference images fall back to the
-	// stored gallery path and simply are not delivered.
-	PersonService  *person.Service `optional:"true"`
+	DBProvider     database.DBProvider
+	CameraCipher   *camera.LazyCipher
+	CameraManager  *camera.LifecycleManager
+	MediaService   *mediafile.Service
+	MediaHandler   *mediafile.Handler
+	FileStore      *filestore.Manager `optional:"true"`
+	StorageSvc     *storage.Service   `optional:"true"`
+	RecordService  *record.Service
 	SystemInfo     *systeminfo.IdentityService
 	StatusSnapshot *statusSnapshotAdapter `optional:"true"`
 	// CameraService / AlgorithmService only feed display names into pushed payloads;
@@ -1168,33 +1172,44 @@ func provideAlertPush(p alertPushParams) alertPushOut {
 	if p.StatusSnapshot != nil {
 		hbProvider = p.StatusSnapshot
 	}
-	// Keep the interface nil when the person service is absent: a typed-nil
-	// pointer would satisfy FaceImageReader and panic on first use.
-	var faceImages alertpush.FaceImageReader
-	if p.PersonService != nil {
-		faceImages = p.PersonService
+	var galleryMedia alertpush.MediaReader
+	if p.FileStore != nil {
+		var deliveryMode mediafile.DeliveryModeProvider
+		if p.StorageSvc != nil {
+			deliveryMode = mediafile.NewDeliveryModeProvider(p.StorageSvc)
+		}
+		galleryMedia = newAlertGalleryMediaAdapter(
+			p.FileStore,
+			deliveryMode,
+			p.Config.AlertPushSignedURLTTL,
+		)
 	}
 	comp := alertpush.NewComponents(alertpush.Options{
 		DBProvider:   p.DBProvider,
 		Cipher:       p.CameraCipher,
 		MediaService: p.MediaService,
 		MediaHandler: p.MediaHandler,
-		// person.Service satisfies alertpush.FaceImageReader without alertpush
-		// importing the person domain.
-		FaceImages: faceImages,
-		DataDir:    p.Config.DataDir,
+		GalleryMedia: galleryMedia,
+		DataDir:      p.Config.DataDir,
 		Config: alertpush.Config{
-			PublicBaseURL:     p.Config.AlertPushPublicBaseURL,
-			SignedURLTTL:      p.Config.AlertPushSignedURLTTL,
-			DeviceID:          p.SystemInfo,
-			HeartbeatSnapshot: hbProvider,
-			Source:            newAlertSourceResolver(p.CameraService, p.AlgorithmService, p.Logger),
+			PublicBaseURL:              p.Config.AlertPushPublicBaseURL,
+			SignedURLTTL:               p.Config.AlertPushSignedURLTTL,
+			SignedMediaRateLimitPerMin: p.Config.AlertPushSignedMediaRateLimitPerMin,
+			SignedMediaRateLimitBurst:  p.Config.AlertPushSignedMediaRateLimitBurst,
+			DeviceID:                   p.SystemInfo,
+			HeartbeatSnapshot:          hbProvider,
+			Source:                     newAlertSourceResolver(p.CameraService, p.AlgorithmService, p.Logger),
 		},
 		Logger: p.Logger,
 	})
 
 	p.CameraManager.AddEncryptedDataProbe(comp.Store)
 	p.RecordService.SetAlarmListener(comp.Dispatcher)
+	if p.SystemInfo != nil {
+		p.SystemInfo.AddChangeListener(func(string) {
+			comp.Dispatcher.RequestReload()
+		})
+	}
 
 	return alertPushOut{
 		Store:             comp.Store,
@@ -1266,6 +1281,7 @@ var Module = fx.Options(
 	recordModule,
 	spatialModule,
 	apiTokenModule,
+	statusSnapshotModule,
 	openAPIModule,
 	alertPushModule,
 	httpModule,

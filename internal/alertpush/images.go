@@ -2,24 +2,34 @@ package alertpush
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path"
 	"strings"
 	"time"
 
+	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/mediafile"
 	"github.com/nikonikowuw/Zhulong/internal/record"
 )
 
+const (
+	imageMIMEPNG        = "image/png"
+	imageMIMEWEBP       = "image/webp"
+	defaultSignedURLTTL = 1 * time.Hour
+)
+
+// MediaStatter optionally exposes metadata lookup without opening a full byte stream
+// (e.g. mediafile.Service.GetEntry uses Stat / S3 HEAD instead of GetObject).
+type MediaStatter interface {
+	GetEntry(ctx context.Context, relPath string) (*mediafile.MediaEntryResponse, error)
+}
+
 // imageCandidate is one evidence image an event may carry, before any carrier is chosen.
-//
-// faceID is set for the reference image when the event carries an enrolled face:
-// the gallery path points at a file inside the faces namespace that the media
-// content route deliberately refuses to address, so the candidate is signed from
-// the face key instead. relPath stays as the fallback for events whose gallery
-// path predates that key.
 type imageCandidate struct {
 	role    string
 	relPath string
-	faceID  string
 }
 
 // imageURLParams bundles what is needed to mint an image URL for one event.
@@ -27,6 +37,7 @@ type imageURLParams struct {
 	PublicBaseURL string
 	Signer        *URLSigner
 	Media         MediaReader
+	GalleryMedia  MediaReader
 	TTL           time.Duration
 }
 
@@ -49,69 +60,96 @@ func imageCandidates(ev record.AlarmEvent) []imageCandidate {
 		out = append(out, imageCandidate{role: ImageRoleObject, relPath: ev.CropPath})
 	}
 	isFace := ev.EventType == record.EventTypeFaceRecognition
-	if isFace && ev.Face != nil && (ev.Face.FaceID != "" || ev.Face.GalleryImagePath != "") {
-		out = append(out, imageCandidate{
-			role:    ImageRoleReference,
-			relPath: ev.Face.GalleryImagePath,
-			faceID:  ev.Face.FaceID,
-		})
+	if isFace && ev.Face != nil && ev.Face.Matched && ev.Face.GalleryImagePath != "" {
+		if normRef, ok := normalizeGalleryRelPath(ev.Face.GalleryImagePath); ok {
+			out = append(out, imageCandidate{role: ImageRoleReference, relPath: normRef})
+		}
 	}
 	return out
 }
 
-// candidateSigningPath is the path whose signature admits the candidate.
-//
-// The reference image prefers faces/<faceId>: that is the only addressable form
-// for a gallery photo, and it resolves through the face store rather than a
-// stored relative path that may be stale.
-func candidateSigningPath(c imageCandidate) string {
-	if c.faceID != "" {
-		return "faces/" + c.faceID
+// normalizeGalleryRelPath converts person_faces.image_path (bare filename in production,
+// or faces/<file> / snapshots/<...> in legacy fixtures) into a validated logical key.
+func normalizeGalleryRelPath(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
 	}
-	return c.relPath
+	norm := normalizeRelativePath(trimmed)
+	if norm == "" {
+		return "", false
+	}
+	if isAllowedSnapshotSignedPath(norm) {
+		return norm, true
+	}
+	if isAllowedFaceSignedPath(norm) {
+		return norm, true
+	}
+	if !strings.Contains(norm, "/") {
+		candidate := filestore.NamespaceFaces + "/" + norm
+		if isAllowedFaceSignedPath(candidate) {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+// mediaReaderForPath routes faces/ keys to the dedicated gallery reader when configured,
+// keeping /media/content/* isolated from enrolled face photos while letting unit tests
+// stub a single MediaReader.
+func mediaReaderForPath(media, galleryMedia MediaReader, relPath string) MediaReader {
+	if isAllowedFaceSignedPath(normalizeRelativePath(relPath)) && galleryMedia != nil {
+		return galleryMedia
+	}
+	return media
 }
 
 // resolveImageURLs implements the url image mode: every candidate that can be signed or
-// presigned becomes an ImageInfo; the rest are omitted.
-func resolveImageURLs(ctx context.Context, p imageURLParams, ev record.AlarmEvent) []ImageInfo {
-	images := []ImageInfo{}
+// presigned populates its role on EventImages; returns nil when none are deliverable.
+func resolveImageURLs(ctx context.Context, p imageURLParams, ev record.AlarmEvent) *EventImages {
+	images := &EventImages{}
 	for _, c := range imageCandidates(ev) {
-		signingPath := candidateSigningPath(c)
-		if signingPath == "" {
-			continue
-		}
 		signed, ok := mintImageURL(
 			ctx,
 			p,
-			signingPath,
-			// A face image is read through the face store, not the media content
-			// route, so its size is unknown here and is left absent.
-			c.faceID == "",
+			c.relPath,
+			true,
 		)
 		if !ok {
 			continue
 		}
-		info := newImageInfo(c.role, signingPath)
-		info.URL = &signed.url
-		info.URLExpiresAt = &signed.expiresAt
+		info := newImageInfo(c.relPath)
+		info.URL = signed.url
+		info.ExpiresAt = signed.expiresAt
 		info.SizeBytes = signed.sizeBytes
-		images = append(images, info)
+		images.set(c.role, info)
+	}
+	if images.Empty() {
+		return nil
 	}
 	return images
 }
 
 // mintImageURL resolves a presigned object-store URL first and falls back to an HMAC
-// signed host URL. withSize opens the local file only to read its size.
+// signed host URL. withSize inspects metadata (via MediaStatter when available) and
+// omits minting a broken URL if the media object is confirmed missing.
 func mintImageURL(
 	ctx context.Context,
 	p imageURLParams,
 	relPath string,
 	withSize bool,
 ) (signedImageURL, bool) {
-	expiresAt := formatPayloadTime(time.Now().Add(p.TTL))
+	ttl := p.TTL
+	if ttl <= 0 {
+		ttl = defaultSignedURLTTL
+	}
+	expTime := time.Now().UTC().Add(ttl).Truncate(time.Second)
+	expiresAt := formatPayloadTime(expTime)
+	exp := expTime.Unix()
+	reader := mediaReaderForPath(p.Media, p.GalleryMedia, relPath)
 
-	if presigner, ok := p.Media.(MediaPresigner); ok {
-		urlStr, handled, err := presigner.PresignMediaURL(ctx, relPath, p.TTL)
+	if presigner, ok := reader.(MediaPresigner); ok {
+		urlStr, handled, err := presigner.PresignMediaURL(ctx, relPath, ttl)
 		if err == nil && handled && urlStr != "" {
 			return signedImageURL{url: urlStr, expiresAt: expiresAt}, true
 		}
@@ -120,55 +158,104 @@ func mintImageURL(
 	if p.Signer == nil || strings.TrimSpace(p.PublicBaseURL) == "" {
 		return signedImageURL{}, false
 	}
-	urlStr, err := generateSignedURL(
+
+	var sizeBytes *int64
+	if withSize && reader != nil {
+		size, exists := statImageSize(ctx, reader, relPath)
+		if !exists {
+			return signedImageURL{}, false
+		}
+		sizeBytes = size
+	}
+
+	urlStr, err := generateSignedURLAt(
 		p.PublicBaseURL,
 		p.Signer,
 		relPath,
-		p.TTL,
+		exp,
 	)
 	if err != nil || urlStr == "" {
 		return signedImageURL{}, false
 	}
 
-	out := signedImageURL{url: urlStr, expiresAt: expiresAt}
-	if withSize {
-		out.sizeBytes = statImageSize(ctx, p.Media, relPath)
-	}
-	return out, true
+	return signedImageURL{
+		url:       urlStr,
+		expiresAt: expiresAt,
+		sizeBytes: sizeBytes,
+	}, true
 }
 
-// statImageSize reads an image's byte size through the media reader and closes it at once.
-func statImageSize(ctx context.Context, media MediaReader, relPath string) *int64 {
-	if media == nil {
-		return nil
+func isMediaMissingErr(err error) bool {
+	if err == nil {
+		return false
 	}
+	if filestore.IsNotFound(err) ||
+		errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, filestore.ErrNotAFile) {
+		return true
+	}
+	var appErr *apperr.Error
+	return errors.As(err, &appErr) && appErr.Kind == apperr.KindNotFound
+}
+
+// statImageSize resolves an image's byte size without downloading object bodies whenever
+// the reader implements MediaStatter (e.g. mediafile.Service.GetEntry). Returns exists=false
+// only when the backing object is confirmed absent so callers avoid minting 404 URLs.
+func statImageSize(ctx context.Context, media MediaReader, relPath string) (*int64, bool) {
+	if media == nil {
+		return nil, true
+	}
+	if statter, ok := media.(MediaStatter); ok {
+		entry, err := statter.GetEntry(ctx, relPath)
+		if err != nil {
+			if isMediaMissingErr(err) {
+				return nil, false
+			}
+			return nil, true
+		}
+		if entry != nil {
+			size := entry.SizeBytes
+			return &size, true
+		}
+		return nil, true
+	}
+
 	f, info, err := media.OpenContent(ctx, relPath)
 	if err != nil {
-		return nil
+		if isMediaMissingErr(err) {
+			return nil, false
+		}
+		return nil, true
 	}
 	if closeErr := f.Close(); closeErr != nil {
-		return nil
+		return nil, true
 	}
 	size := info.SizeBytes
-	return &size
+	return &size, true
 }
 
-func newImageInfo(role, name string) ImageInfo {
-	return ImageInfo{Role: role, MIME: imageMIMEForName(name)}
+func newImageInfo(relPath string) *ImageInfo {
+	return &ImageInfo{MIME: imageMIMEForPath(relPath)}
 }
 
-// imageMIMEForName derives the image MIME from the signed path's extension.
-//
-// The signed URL never ends in a query-independent filename for faces, so the
-// extension is the face key; callers therefore get the declared JPEG default
-// unless the stored object clearly says png or webp.
-func imageMIMEForName(name string) string {
-	switch strings.ToLower(path.Ext(name)) {
+func imageMIMEForPath(relPath string) string {
+	switch strings.ToLower(path.Ext(relPath)) {
 	case ".png":
-		return "image/png"
+		return imageMIMEPNG
 	case ".webp":
-		return "image/webp"
+		return imageMIMEWEBP
 	default:
 		return imageMIMEJPEG
+	}
+}
+
+func imageExtForMIME(mime string) string {
+	switch mime {
+	case imageMIMEPNG:
+		return ".png"
+	case imageMIMEWEBP:
+		return ".webp"
+	default:
+		return ".jpg"
 	}
 }

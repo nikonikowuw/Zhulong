@@ -44,6 +44,12 @@ const docTemplate = `{
                             ]
                         }
                     },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -92,6 +98,18 @@ const docTemplate = `{
                                     }
                                 }
                             ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
                         }
                     },
                     "409": {
@@ -158,8 +176,38 @@ const docTemplate = `{
                             ]
                         }
                     },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
                     "422": {
                         "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/httputil.Response"
                         }
@@ -217,6 +265,18 @@ const docTemplate = `{
                             ]
                         }
                     },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -264,6 +324,12 @@ const docTemplate = `{
                 "responses": {
                     "200": {
                         "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
                         "schema": {
                             "$ref": "#/definitions/httputil.Response"
                         }
@@ -321,8 +387,20 @@ const docTemplate = `{
                             ]
                         }
                     },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/httputil.Response"
                         }
@@ -368,8 +446,20 @@ const docTemplate = `{
                             ]
                         }
                     },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/httputil.Response"
                         }
@@ -2719,9 +2809,12 @@ const docTemplate = `{
         },
         "/media/signed/{path}": {
             "get": {
-                "description": "Streams snapshot or face-image bytes verified by HMAC signature without cookie authentication. Snapshot paths are relative media paths; face paths are exactly faces/{faceId}.",
+                "description": "Streams snapshot or face gallery reference bytes verified by HMAC signature without cookie authentication. Supports RFC 7233 range requests, HEAD probes, and HTTP 302 redirects to presigned object URLs when remote redirect delivery is enabled.",
                 "produces": [
-                    "image/jpeg"
+                    "image/jpeg",
+                    "image/png",
+                    "image/webp",
+                    "application/octet-stream"
                 ],
                 "tags": [
                     "media"
@@ -2730,7 +2823,7 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Signed path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg or faces/01J8Z...",
+                        "description": "Relative media path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg or faces/person_face.jpg",
                         "name": "path",
                         "in": "path",
                         "required": true
@@ -2749,6 +2842,12 @@ const docTemplate = `{
                         "name": "sig",
                         "in": "query",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Byte range, e.g. bytes=0-1023",
+                        "name": "Range",
+                        "in": "header"
                     }
                 ],
                 "responses": {
@@ -2756,6 +2855,18 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "type": "file"
+                        }
+                    },
+                    "206": {
+                        "description": "Partial Content",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "302": {
+                        "description": "Redirect to presigned object URL",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     "403": {
@@ -2766,6 +2877,129 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "416": {
+                        "description": "Invalid range",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    }
+                }
+            },
+            "head": {
+                "description": "Streams snapshot or face gallery reference bytes verified by HMAC signature without cookie authentication. Supports RFC 7233 range requests, HEAD probes, and HTTP 302 redirects to presigned object URLs when remote redirect delivery is enabled.",
+                "produces": [
+                    "image/jpeg",
+                    "image/png",
+                    "image/webp",
+                    "application/octet-stream"
+                ],
+                "tags": [
+                    "media"
+                ],
+                "summary": "Serve signed media content",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Relative media path, e.g. snapshots/cam_01/2026-11-03/01J8Z.jpg or faces/person_face.jpg",
+                        "name": "path",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "format": "int64",
+                        "description": "Expiration Unix timestamp",
+                        "name": "exp",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Base64URL HMAC signature",
+                        "name": "sig",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Byte range, e.g. bytes=0-1023",
+                        "name": "Range",
+                        "in": "header"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "206": {
+                        "description": "Partial Content",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "302": {
+                        "description": "Redirect to presigned object URL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "416": {
+                        "description": "Invalid range",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/httputil.Response"
                         }
@@ -7394,6 +7628,63 @@ const docTemplate = `{
                 }
             }
         },
+        "aitypes.FaceStructureItem": {
+            "type": "object",
+            "properties": {
+                "attributes": {
+                    "description": "Attributes 是挂在该张人脸自身上的属性（性别 / 年龄段）；见 FaceSubItem.Attributes。",
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "box": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                },
+                "candidates": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/aitypes.FaceCandidate"
+                    }
+                },
+                "is_fused": {
+                    "type": "boolean"
+                },
+                "landmarks": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "number",
+                            "format": "float64"
+                        }
+                    }
+                },
+                "matched": {
+                    "type": "boolean"
+                },
+                "matched_face_id": {
+                    "type": "string"
+                },
+                "person_id": {
+                    "type": "string"
+                },
+                "person_index": {
+                    "description": "-1 for isolated face; \u003e= 0 for associated person",
+                    "type": "integer"
+                },
+                "person_name": {
+                    "type": "string"
+                },
+                "quality": {
+                    "type": "number"
+                },
+                "similarity": {
+                    "type": "number"
+                }
+            }
+        },
         "aitypes.FaceSubItem": {
             "type": "object",
             "properties": {
@@ -7654,6 +7945,9 @@ const docTemplate = `{
                 "secretSet": {
                     "type": "boolean"
                 },
+                "signingSecretSet": {
+                    "type": "boolean"
+                },
                 "status": {
                     "$ref": "#/definitions/alertpush.AlertDestinationStatus"
                 }
@@ -7671,6 +7965,9 @@ const docTemplate = `{
                 "password": {
                     "type": "string"
                 },
+                "signingSecret": {
+                    "type": "string"
+                },
                 "token": {
                     "type": "string"
                 },
@@ -7682,20 +7979,35 @@ const docTemplate = `{
         "alertpush.AlertDestinationStatus": {
             "type": "object",
             "properties": {
+                "consecutiveFailures": {
+                    "type": "integer"
+                },
                 "dropped": {
                     "type": "integer"
+                },
+                "lastAttemptAt": {
+                    "type": "string"
                 },
                 "lastError": {
                     "type": "string"
                 },
+                "lastFailureAt": {
+                    "type": "string"
+                },
                 "lastSuccessAt": {
                     "type": "string"
+                },
+                "queueCapacity": {
+                    "type": "integer"
                 },
                 "queued": {
                     "type": "integer"
                 },
                 "state": {
                     "type": "string"
+                },
+                "totalDispatched": {
+                    "type": "integer"
                 }
             }
         },
@@ -7776,6 +8088,9 @@ const docTemplate = `{
         "alertpush.UpdateAlertDestinationRequest": {
             "type": "object",
             "properties": {
+                "channelType": {
+                    "type": "string"
+                },
                 "config": {
                     "$ref": "#/definitions/alertpush.AlertDestinationConfigInfo"
                 },
@@ -7890,6 +8205,12 @@ const docTemplate = `{
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/aitypes.DetectionItem"
+                    }
+                },
+                "faces": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/aitypes.FaceStructureItem"
                     }
                 },
                 "height": {

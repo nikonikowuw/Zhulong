@@ -1213,41 +1213,6 @@ func (s *Service) OpenFaceImage(
 	return rc, info, nil
 }
 
-// OpenFaceImageByFaceID resolves a face template by its internal key alone,
-// without requiring the caller to know which person owns it.
-//
-// It exists for consumers that hold a face key but not a person id — the alert
-// dispatcher mints a signed gallery-image URL from a stored recognition event,
-// and the join back to persons would add a query without adding a permission
-// check: the face row is the authority on which object to read.
-//
-// The caller owns the returned file and must close it.
-func (s *Service) OpenFaceImageByFaceID(
-	ctx context.Context,
-	faceID string,
-) (filestore.ReadSeekCloser, filestore.ObjectInfo, error) {
-	faceID = strings.TrimSpace(faceID)
-	if faceID == "" {
-		return nil, filestore.ObjectInfo{}, apperr.NotFound("FACE_NOT_FOUND", "Face not found", nil)
-	}
-
-	face, err := s.store.GetFace(ctx, faceID)
-	if err != nil {
-		return nil, filestore.ObjectInfo{}, faceLookupError(err, "Failed to load face")
-	}
-
-	key, err := s.faceObjectKey(face.ImagePath)
-	if err != nil {
-		return nil, filestore.ObjectInfo{}, err
-	}
-
-	rc, info, err := s.fileStore.Open(ctx, key)
-	if err != nil {
-		return nil, filestore.ObjectInfo{}, mapFaceOpenError(err)
-	}
-	return rc, info, nil
-}
-
 func mapFaceOpenError(err error) error {
 	if filestore.IsNotFound(err) || errors.Is(err, filestore.ErrNotAFile) {
 		return apperr.NotFound("IMAGE_NOT_FOUND", "Face image file not found on disk", err)
