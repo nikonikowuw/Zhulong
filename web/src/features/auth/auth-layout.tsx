@@ -102,7 +102,7 @@ export function AuthLayout({ children }: AuthLayoutProps): ReactElement {
       />
 
       {/* Minimal top toolbar */}
-      <header className='relative z-10 flex w-full items-center justify-between border-b border-border/20 bg-background/70 px-6 py-4 backdrop-blur-sm'>
+      <header className='relative z-10 flex w-full items-center justify-between px-6 py-4'>
         <div className='flex items-center gap-2.5'>
           {/* 品牌名已经以文本形式朗读，logo 只是装饰，避免读屏重复播报。 */}
           <ZhulongLogo
@@ -129,7 +129,7 @@ export function AuthLayout({ children }: AuthLayoutProps): ReactElement {
       </main>
 
       {/* Bottom status bar. 状态来自 /health，不再硬编码 "NODE-01: ONLINE"。 */}
-      <footer className='relative z-10 flex flex-col items-center justify-between gap-1.5 border-t border-border/20 bg-background/80 px-6 py-3 text-xs text-muted-foreground backdrop-blur-sm sm:flex-row sm:gap-4'>
+      <footer className='relative z-10 flex flex-col items-center justify-between gap-1.5 px-6 py-3 text-xs text-muted-foreground sm:flex-row sm:gap-4'>
         <div className='flex min-w-0 items-center gap-2'>
           <span className='relative flex size-2 shrink-0'>
             <span

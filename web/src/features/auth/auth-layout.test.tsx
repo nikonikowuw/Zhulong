@@ -83,5 +83,15 @@ describe('AuthLayout', () => {
       expect(terrain).not.toBeNull()
       expect(terrain?.dataset.ready).toBe('true')
     })
+
+    // 顶栏与页脚透明融入背景画，不出现裁断画面的实底横条或分割线
+    const header = root.querySelector('header')
+    const footer = root.querySelector('footer')
+    expect(header).not.toBeNull()
+    expect(footer).not.toBeNull()
+    expect(getComputedStyle(header!).backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(getComputedStyle(header!).borderBottomWidth).toBe('0px')
+    expect(getComputedStyle(footer!).backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(getComputedStyle(footer!).borderTopWidth).toBe('0px')
   })
 })
