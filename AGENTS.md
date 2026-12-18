@@ -37,6 +37,7 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 
   推理/视觉后端是编译期开关，只作用于 `libZhulongAlgoRuntime`；宿主 `Zhulong` 不链它们，
   所以没有「宿主 rknn 版 / rga 版」之分。快捷目标不重建前端，发版前先 `make frontend-build`。
+
 - 收工前过 `make check`（前端 format/lint/type-check/test + pkg-drift-check + native-test + pkg-test + api-docs + go-check）。
 - 算法包/SDK 相关：`make sdk-install BUNDLE_RUNTIME=1`（前缀）、`make sdk-dist`（分发 tarball）、
   `make sdk-clean-check`（干净容器里从零构建内置算法包 + 脚手架 round-trip）、
@@ -104,13 +105,3 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 - 业务路径无 `panic`；不用 `_ = fn()` 吞错；不把 `context.Context` 存进结构体字段；
   无全局可变业务状态（通过构造函数注入）。
 - 动手前从[规格索引](.luoshu/specs/index.md)阅读对应领域，按改动路径加载[规则](.luoshu/rules/)。
-
-## 洛书工作流
-
-- Explore：`luoshu context build --stage explore --path <拟改文件>` 查规格与触发规则，用 `luoshu changes list` 排查重复变更。
-- Propose：创建或选择洛书变更，挂载规格与规则，写明范围、任务依赖和静态验收契约，经评审后再实施。
-- Apply：先用 `luoshu changes validate <id>` 验证结构，然后按依赖顺序推进并逐项增量验证。
-- Verify：在独立上下文对照 `verify.md` 和 `base_commit` 的完整差异，仅写验证报告。产品完整检查仍走 `make check`；未验证通过的命令不登记为洛书自动门禁。
-- Archive：Verify 通过后，先评审需更新的规格与规则，再归档。多条变更并存时，显式指定 ID，不自动选择或启动规划条目。
-
-旧 Trellis 规格、任务、草案和日志只保留供历史追溯，不是现行入口。迁移范围、例外和回滚见变更 `2026-11-22-replace-trellis-with-luoshu` 的迁移台账；归档后按同一变更 ID 查找。
