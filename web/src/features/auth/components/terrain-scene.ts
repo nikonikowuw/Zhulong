@@ -14,20 +14,23 @@ import {
   WebGLRenderer,
 } from 'three'
 import {
-  buildAtmosphereMoteData,
-  buildParticleFieldData,
-  buildRidgeLineData,
+  buildSpatialGridData,
+  buildTopologyGraphData,
   clampPixelRatio,
-  MOTE_FRAGMENT_SHADER,
-  MOTE_VERTEX_SHADER,
-  PARTICLE_FRAGMENT_SHADER,
-  PARTICLE_VERTEX_SHADER,
+  GRID_CROSS_FRAGMENT_SHADER,
+  GRID_CROSS_VERTEX_SHADER,
+  GRID_FRAGMENT_SHADER,
+  GRID_VERTEX_SHADER,
+  NODE_FRAGMENT_SHADER,
+  NODE_VERTEX_SHADER,
+  PULSE_FRAGMENT_SHADER,
+  PULSE_VERTEX_SHADER,
   resolveIsDarkMode,
-  RIDGE_FRAGMENT_SHADER,
-  RIDGE_VERTEX_SHADER,
   STATIC_POSE_TIME,
-  TERRAIN_PALETTES,
-  type TerrainPalette,
+  TOPOLOGY_PALETTES,
+  TRACE_FRAGMENT_SHADER,
+  TRACE_VERTEX_SHADER,
+  type TopologyPalette,
 } from './terrain-config'
 
 interface TerrainSceneOptions {
@@ -40,32 +43,34 @@ interface TerrainSceneHandle {
 }
 
 const CAMERA_BASE_X = 0
-const CAMERA_BASE_Y = 4.8
-const CAMERA_BASE_Z = 14.5
-const CAMERA_TARGET_Y = 0.7
-const CAMERA_TARGET_Z = -5.0
+const CAMERA_BASE_Y = 4.4
+const CAMERA_BASE_Z = 15.2
+const CAMERA_TARGET_Y = 0.1
+const CAMERA_TARGET_Z = -4.2
 
 interface PaletteTargets {
-  valley: Color
-  mid: Color
-  crest: Color
+  grid: Color
+  traceBase: Color
+  traceActive: Color
+  nodeCore: Color
   signal: Color
-  mote: Color
-  lineOpacity: number
-  particleOpacity: number
-  moteOpacity: number
+  gridOpacity: number
+  traceOpacity: number
+  nodeOpacity: number
+  pulseOpacity: number
 }
 
-function createPaletteTargets(palette: TerrainPalette): PaletteTargets {
+function createPaletteTargets(palette: TopologyPalette): PaletteTargets {
   return {
-    valley: new Color(palette.valley),
-    mid: new Color(palette.mid),
-    crest: new Color(palette.crest),
+    grid: new Color(palette.grid),
+    traceBase: new Color(palette.traceBase),
+    traceActive: new Color(palette.traceActive),
+    nodeCore: new Color(palette.nodeCore),
     signal: new Color(palette.signal),
-    mote: new Color(palette.mote),
-    lineOpacity: palette.lineOpacity,
-    particleOpacity: palette.particleOpacity,
-    moteOpacity: palette.moteOpacity,
+    gridOpacity: palette.gridOpacity,
+    traceOpacity: palette.traceOpacity,
+    nodeOpacity: palette.nodeOpacity,
+    pulseOpacity: palette.pulseOpacity,
   }
 }
 
@@ -82,7 +87,7 @@ function createRendererSafely(): WebGLRenderer | null {
 }
 
 /**
- * 在指定容器内挂载原生 Three.js 流动地形场景。
+ * 在指定容器内挂载原生 Three.js 边缘算力与视频流拓扑场景。
  * 负责 WebGL 上下文兜底、深浅主题平滑过渡、reduced-motion 降级、后台节流与完整显存回收。
  */
 export function mountTerrainScene(
@@ -117,17 +122,17 @@ export function mountTerrainScene(
   const currentPointer = new Vector2(0, 0)
 
   const palettes = {
-    light: createPaletteTargets(TERRAIN_PALETTES.light),
-    dark: createPaletteTargets(TERRAIN_PALETTES.dark),
+    light: createPaletteTargets(TOPOLOGY_PALETTES.light),
+    dark: createPaletteTargets(TOPOLOGY_PALETTES.dark),
   }
 
   const activePalette = isDarkMode ? palettes.dark : palettes.light
   const uniformColors = {
-    valley: activePalette.valley.clone(),
-    mid: activePalette.mid.clone(),
-    crest: activePalette.crest.clone(),
+    grid: activePalette.grid.clone(),
+    traceBase: activePalette.traceBase.clone(),
+    traceActive: activePalette.traceActive.clone(),
+    nodeCore: activePalette.nodeCore.clone(),
     signal: activePalette.signal.clone(),
-    mote: activePalette.mote.clone(),
   }
 
   const canvas = renderer.domElement
@@ -143,7 +148,7 @@ export function mountTerrainScene(
   const initialWidth = Math.max(container.clientWidth, 1)
   const initialHeight = Math.max(container.clientHeight, 1)
   const camera = new PerspectiveCamera(
-    44,
+    42,
     initialWidth / initialHeight,
     0.1,
     100
@@ -151,100 +156,151 @@ export function mountTerrainScene(
   camera.position.set(CAMERA_BASE_X, CAMERA_BASE_Y, CAMERA_BASE_Z)
   camera.lookAt(0, CAMERA_TARGET_Y, CAMERA_TARGET_Z)
 
-  const ridgeData = buildRidgeLineData()
-  const ridgeGeometry = new BufferGeometry()
-  ridgeGeometry.setAttribute(
-    'position',
-    new BufferAttribute(ridgeData.positions, 3)
-  )
-  ridgeGeometry.setAttribute('aUv', new BufferAttribute(ridgeData.uvs, 2))
-
-  const ridgeUniforms = {
-    uTime: { value: elapsed },
-    uPointer: { value: currentPointer },
-    uValleyColor: { value: uniformColors.valley },
-    uMidColor: { value: uniformColors.mid },
-    uCrestColor: { value: uniformColors.crest },
-    uSignalColor: { value: uniformColors.signal },
-    uOpacity: { value: activePalette.lineOpacity },
-  }
-
-  const ridgeMaterial = new ShaderMaterial({
-    vertexShader: RIDGE_VERTEX_SHADER,
-    fragmentShader: RIDGE_FRAGMENT_SHADER,
-    uniforms: ridgeUniforms,
-    transparent: true,
-    depthWrite: false,
-    blending: NormalBlending,
-  })
-  const ridgeMesh = new LineSegments(ridgeGeometry, ridgeMaterial)
-  ridgeMesh.frustumCulled = false
-  scene.add(ridgeMesh)
-
-  const particleData = buildParticleFieldData()
-  const particleGeometry = new BufferGeometry()
-  particleGeometry.setAttribute(
-    'position',
-    new BufferAttribute(particleData.positions, 3)
-  )
-  particleGeometry.setAttribute('aUv', new BufferAttribute(particleData.uvs, 2))
-  particleGeometry.setAttribute(
-    'aSeed',
-    new BufferAttribute(particleData.seeds, 3)
-  )
-
   const initialDpr = clampPixelRatio(window.devicePixelRatio || 1)
-  const particleUniforms = {
-    uTime: { value: elapsed },
-    uPixelRatio: { value: initialDpr },
-    uPointer: { value: currentPointer },
-    uValleyColor: { value: uniformColors.valley },
-    uMidColor: { value: uniformColors.mid },
-    uCrestColor: { value: uniformColors.crest },
-    uSignalColor: { value: uniformColors.signal },
-    uOpacity: { value: activePalette.particleOpacity },
-  }
 
-  const particleMaterial = new ShaderMaterial({
-    vertexShader: PARTICLE_VERTEX_SHADER,
-    fragmentShader: PARTICLE_FRAGMENT_SHADER,
-    uniforms: particleUniforms,
-    transparent: true,
-    depthWrite: false,
-    blending: NormalBlending,
-  })
-  const particlePoints = new Points(particleGeometry, particleMaterial)
-  particlePoints.frustumCulled = false
-  scene.add(particlePoints)
-
-  const moteData = buildAtmosphereMoteData()
-  const moteGeometry = new BufferGeometry()
-  moteGeometry.setAttribute(
+  // 1) 稀疏透视参考网格与交点
+  const gridData = buildSpatialGridData()
+  const gridGeometry = new BufferGeometry()
+  gridGeometry.setAttribute(
     'position',
-    new BufferAttribute(moteData.positions, 3)
+    new BufferAttribute(gridData.positions, 3)
   )
-  moteGeometry.setAttribute('aSeed', new BufferAttribute(moteData.seeds, 3))
+  gridGeometry.setAttribute('aUv', new BufferAttribute(gridData.uvs, 2))
 
-  const moteUniforms = {
-    uTime: { value: elapsed },
-    uPixelRatio: { value: initialDpr },
-    uPointer: { value: currentPointer },
-    uMoteColor: { value: uniformColors.mote },
-    uSignalColor: { value: uniformColors.signal },
-    uOpacity: { value: activePalette.moteOpacity },
+  const gridUniforms = {
+    uGridColor: { value: uniformColors.grid },
+    uOpacity: { value: activePalette.gridOpacity },
   }
-
-  const moteMaterial = new ShaderMaterial({
-    vertexShader: MOTE_VERTEX_SHADER,
-    fragmentShader: MOTE_FRAGMENT_SHADER,
-    uniforms: moteUniforms,
+  const gridMaterial = new ShaderMaterial({
+    vertexShader: GRID_VERTEX_SHADER,
+    fragmentShader: GRID_FRAGMENT_SHADER,
+    uniforms: gridUniforms,
     transparent: true,
     depthWrite: false,
     blending: NormalBlending,
   })
-  const motePoints = new Points(moteGeometry, moteMaterial)
-  motePoints.frustumCulled = false
-  scene.add(motePoints)
+  const gridLines = new LineSegments(gridGeometry, gridMaterial)
+  gridLines.frustumCulled = false
+  scene.add(gridLines)
+
+  const gridCrossGeometry = new BufferGeometry()
+  gridCrossGeometry.setAttribute(
+    'position',
+    new BufferAttribute(gridData.crossPositions, 3)
+  )
+  const gridCrossUniforms = {
+    uPixelRatio: { value: initialDpr },
+    uGridColor: { value: uniformColors.grid },
+    uOpacity: { value: activePalette.gridOpacity },
+  }
+  const gridCrossMaterial = new ShaderMaterial({
+    vertexShader: GRID_CROSS_VERTEX_SHADER,
+    fragmentShader: GRID_CROSS_FRAGMENT_SHADER,
+    uniforms: gridCrossUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: NormalBlending,
+  })
+  const gridCrossPoints = new Points(gridCrossGeometry, gridCrossMaterial)
+  gridCrossPoints.frustumCulled = false
+  scene.add(gridCrossPoints)
+
+  // 2) 边缘算力与视频流汇聚拓扑
+  const graphData = buildTopologyGraphData()
+
+  const traceGeometry = new BufferGeometry()
+  traceGeometry.setAttribute(
+    'position',
+    new BufferAttribute(graphData.tracePositions, 3)
+  )
+  traceGeometry.setAttribute(
+    'aProgress',
+    new BufferAttribute(graphData.traceProgress, 1)
+  )
+  traceGeometry.setAttribute(
+    'aMeta',
+    new BufferAttribute(graphData.traceMeta, 3)
+  )
+  const traceUniforms = {
+    uTime: { value: elapsed },
+    uTraceBase: { value: uniformColors.traceBase },
+    uTraceActive: { value: uniformColors.traceActive },
+    uSignalColor: { value: uniformColors.signal },
+    uOpacity: { value: activePalette.traceOpacity },
+  }
+  const traceMaterial = new ShaderMaterial({
+    vertexShader: TRACE_VERTEX_SHADER,
+    fragmentShader: TRACE_FRAGMENT_SHADER,
+    uniforms: traceUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: NormalBlending,
+  })
+  const traceLines = new LineSegments(traceGeometry, traceMaterial)
+  traceLines.frustumCulled = false
+  scene.add(traceLines)
+
+  // 3) 拓扑节点（精密环形 + 内核）
+  const nodeGeometry = new BufferGeometry()
+  nodeGeometry.setAttribute(
+    'position',
+    new BufferAttribute(graphData.nodePositions, 3)
+  )
+  nodeGeometry.setAttribute('aMeta', new BufferAttribute(graphData.nodeMeta, 3))
+  const nodeUniforms = {
+    uTime: { value: elapsed },
+    uPixelRatio: { value: initialDpr },
+    uTraceActive: { value: uniformColors.traceActive },
+    uNodeCore: { value: uniformColors.nodeCore },
+    uSignalColor: { value: uniformColors.signal },
+    uOpacity: { value: activePalette.nodeOpacity },
+  }
+  const nodeMaterial = new ShaderMaterial({
+    vertexShader: NODE_VERTEX_SHADER,
+    fragmentShader: NODE_FRAGMENT_SHADER,
+    uniforms: nodeUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: NormalBlending,
+  })
+  const nodePoints = new Points(nodeGeometry, nodeMaterial)
+  nodePoints.frustumCulled = false
+  scene.add(nodePoints)
+
+  // 4) 沿折角总线流动的视频帧与推理脉冲包
+  const pulseCount = graphData.pulseMeta.length / 4
+  const pulseAnchorPositions = new Float32Array(pulseCount * 3)
+  const pulseGeometry = new BufferGeometry()
+  pulseGeometry.setAttribute(
+    'position',
+    new BufferAttribute(pulseAnchorPositions, 3)
+  )
+  pulseGeometry.setAttribute('aP0', new BufferAttribute(graphData.pulseP0, 3))
+  pulseGeometry.setAttribute('aP1', new BufferAttribute(graphData.pulseP1, 3))
+  pulseGeometry.setAttribute('aP2', new BufferAttribute(graphData.pulseP2, 3))
+  pulseGeometry.setAttribute(
+    'aMeta',
+    new BufferAttribute(graphData.pulseMeta, 4)
+  )
+  const pulseUniforms = {
+    uTime: { value: elapsed },
+    uPixelRatio: { value: initialDpr },
+    uTraceActive: { value: uniformColors.traceActive },
+    uNodeCore: { value: uniformColors.nodeCore },
+    uSignalColor: { value: uniformColors.signal },
+    uOpacity: { value: activePalette.pulseOpacity },
+  }
+  const pulseMaterial = new ShaderMaterial({
+    vertexShader: PULSE_VERTEX_SHADER,
+    fragmentShader: PULSE_FRAGMENT_SHADER,
+    uniforms: pulseUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: NormalBlending,
+  })
+  const pulsePoints = new Points(pulseGeometry, pulseMaterial)
+  pulsePoints.frustumCulled = false
+  scene.add(pulsePoints)
 
   const syncSize = () => {
     if (disposed) {
@@ -256,27 +312,30 @@ export function mountTerrainScene(
     const dpr = clampPixelRatio(window.devicePixelRatio || 1)
 
     camera.aspect = aspect
-    camera.fov = aspect < 1 ? 44 + Math.min(1, (1 - aspect) / 0.55) * 10 : 44
+    camera.fov = aspect < 1 ? 42 + Math.min(1, (1 - aspect) / 0.55) * 10 : 42
     camera.updateProjectionMatrix()
 
     renderer.setPixelRatio(dpr)
     renderer.setSize(width, height, false)
 
-    particleUniforms.uPixelRatio.value = dpr
-    moteUniforms.uPixelRatio.value = dpr
+    gridCrossUniforms.uPixelRatio.value = dpr
+    nodeUniforms.uPixelRatio.value = dpr
+    pulseUniforms.uPixelRatio.value = dpr
   }
 
   const applyTargetPalette = (snap: boolean) => {
     const target = isDarkMode ? palettes.dark : palettes.light
     if (snap) {
-      uniformColors.valley.copy(target.valley)
-      uniformColors.mid.copy(target.mid)
-      uniformColors.crest.copy(target.crest)
+      uniformColors.grid.copy(target.grid)
+      uniformColors.traceBase.copy(target.traceBase)
+      uniformColors.traceActive.copy(target.traceActive)
+      uniformColors.nodeCore.copy(target.nodeCore)
       uniformColors.signal.copy(target.signal)
-      uniformColors.mote.copy(target.mote)
-      ridgeUniforms.uOpacity.value = target.lineOpacity
-      particleUniforms.uOpacity.value = target.particleOpacity
-      moteUniforms.uOpacity.value = target.moteOpacity
+      gridUniforms.uOpacity.value = target.gridOpacity
+      gridCrossUniforms.uOpacity.value = target.gridOpacity
+      traceUniforms.uOpacity.value = target.traceOpacity
+      nodeUniforms.uOpacity.value = target.nodeOpacity
+      pulseUniforms.uOpacity.value = target.pulseOpacity
     }
   }
 
@@ -285,19 +344,19 @@ export function mountTerrainScene(
       return
     }
     camera.position.set(
-      CAMERA_BASE_X + currentPointer.x * 1.1,
-      CAMERA_BASE_Y - currentPointer.y * 0.42,
+      CAMERA_BASE_X + currentPointer.x * 0.95,
+      CAMERA_BASE_Y - currentPointer.y * 0.36,
       CAMERA_BASE_Z
     )
     camera.lookAt(
-      currentPointer.x * 0.32,
-      CAMERA_TARGET_Y - currentPointer.y * 0.18,
+      currentPointer.x * 0.28,
+      CAMERA_TARGET_Y - currentPointer.y * 0.16,
       CAMERA_TARGET_Z
     )
 
-    ridgeUniforms.uTime.value = elapsed
-    particleUniforms.uTime.value = elapsed
-    moteUniforms.uTime.value = elapsed
+    traceUniforms.uTime.value = elapsed
+    nodeUniforms.uTime.value = elapsed
+    pulseUniforms.uTime.value = elapsed
 
     renderer.render(scene, camera)
 
@@ -330,17 +389,21 @@ export function mountTerrainScene(
 
     const colorBlend = Math.min(1, dt * 5.5)
     const target = isDarkMode ? palettes.dark : palettes.light
-    uniformColors.valley.lerp(target.valley, colorBlend)
-    uniformColors.mid.lerp(target.mid, colorBlend)
-    uniformColors.crest.lerp(target.crest, colorBlend)
+    uniformColors.grid.lerp(target.grid, colorBlend)
+    uniformColors.traceBase.lerp(target.traceBase, colorBlend)
+    uniformColors.traceActive.lerp(target.traceActive, colorBlend)
+    uniformColors.nodeCore.lerp(target.nodeCore, colorBlend)
     uniformColors.signal.lerp(target.signal, colorBlend)
-    uniformColors.mote.lerp(target.mote, colorBlend)
-    ridgeUniforms.uOpacity.value +=
-      (target.lineOpacity - ridgeUniforms.uOpacity.value) * colorBlend
-    particleUniforms.uOpacity.value +=
-      (target.particleOpacity - particleUniforms.uOpacity.value) * colorBlend
-    moteUniforms.uOpacity.value +=
-      (target.moteOpacity - moteUniforms.uOpacity.value) * colorBlend
+
+    gridUniforms.uOpacity.value +=
+      (target.gridOpacity - gridUniforms.uOpacity.value) * colorBlend
+    gridCrossUniforms.uOpacity.value = gridUniforms.uOpacity.value
+    traceUniforms.uOpacity.value +=
+      (target.traceOpacity - traceUniforms.uOpacity.value) * colorBlend
+    nodeUniforms.uOpacity.value +=
+      (target.nodeOpacity - nodeUniforms.uOpacity.value) * colorBlend
+    pulseUniforms.uOpacity.value +=
+      (target.pulseOpacity - pulseUniforms.uOpacity.value) * colorBlend
 
     drawFrame()
     rafId = requestAnimationFrame(stepAnimation)
@@ -475,12 +538,16 @@ export function mountTerrainScene(
       reducedMotionQuery?.removeEventListener('change', onReducedMotionChange)
       colorSchemeQuery?.removeEventListener('change', onThemeChange)
 
-      ridgeGeometry.dispose()
-      ridgeMaterial.dispose()
-      particleGeometry.dispose()
-      particleMaterial.dispose()
-      moteGeometry.dispose()
-      moteMaterial.dispose()
+      gridGeometry.dispose()
+      gridMaterial.dispose()
+      gridCrossGeometry.dispose()
+      gridCrossMaterial.dispose()
+      traceGeometry.dispose()
+      traceMaterial.dispose()
+      nodeGeometry.dispose()
+      nodeMaterial.dispose()
+      pulseGeometry.dispose()
+      pulseMaterial.dispose()
       renderer.dispose()
 
       if (canvas.parentElement === container) {

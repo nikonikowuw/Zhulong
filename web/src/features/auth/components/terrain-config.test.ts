@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildAtmosphereMoteData,
-  buildParticleFieldData,
-  buildRidgeLineData,
+  buildSpatialGridData,
+  buildTopologyGraphData,
   clampPixelRatio,
   resolveIsDarkMode,
-  TERRAIN_PALETTES,
+  TOPOLOGY_PALETTES,
 } from './terrain-config'
 
 describe('terrain-config', () => {
@@ -27,41 +26,51 @@ describe('terrain-config', () => {
     expect(resolveIsDarkMode(lightEl)).toBe(false)
   })
 
-  it('buildRidgeLineData 输出确定性、有限且尺寸匹配的线段缓冲', () => {
-    const first = buildRidgeLineData(6, 4, 20, -10, 5)
-    const second = buildRidgeLineData(6, 4, 20, -10, 5)
+  it('buildSpatialGridData 输出确定性、有限且尺寸匹配的透视网格缓冲', () => {
+    const first = buildSpatialGridData(4, 3, 2)
+    const second = buildSpatialGridData(4, 3, 2)
 
-    // 4 行 × 6 段 × 2 端点 = 48 顶点
-    expect(first.positions.length).toBe(48 * 3)
-    expect(first.uvs.length).toBe(48 * 2)
+    // (4+1 + 3+1) 条线 × 2 段 × 2 端点 = 36 顶点
+    expect(first.positions.length).toBe(36 * 3)
+    expect(first.uvs.length).toBe(36 * 2)
     expect(first.positions).toEqual(second.positions)
     expect(first.positions.every((v) => Number.isFinite(v))).toBe(true)
-  })
-
-  it('buildParticleFieldData 生成带确定性扰动与归一化 UV 的粒子坐标', () => {
-    const first = buildParticleFieldData(5, 4, 20, -10, 5)
-    const second = buildParticleFieldData(5, 4, 20, -10, 5)
-
-    expect(first.positions.length).toBe(20 * 3)
-    expect(first.seeds.length).toBe(20 * 3)
-    expect(first.uvs.length).toBe(20 * 2)
-    expect(first.positions).toEqual(second.positions)
     expect(first.uvs.every((v) => v >= 0 && v <= 1)).toBe(true)
+    expect(first.crossPositions.length).toBeGreaterThan(0)
   })
 
-  it('buildAtmosphereMoteData 生成确定数量且坐标有限的微尘粒子', () => {
-    const motes = buildAtmosphereMoteData(32)
-    expect(motes.positions.length).toBe(32 * 3)
-    expect(motes.seeds.length).toBe(32 * 3)
-    expect(motes.positions.every((v) => Number.isFinite(v))).toBe(true)
+  it('buildTopologyGraphData 生成三层边缘算力节点、折角总线与脉冲包缓冲', () => {
+    const first = buildTopologyGraphData()
+    const second = buildTopologyGraphData()
+
+    expect(first.nodePositions.length).toBe(34 * 3)
+    expect(first.nodeMeta.length).toBe(34 * 3)
+    expect(first.tracePositions).toEqual(second.tracePositions)
+    expect(first.traceProgress.every((v) => v >= 0 && v <= 1)).toBe(true)
+
+    const traceVertexCount = first.tracePositions.length / 3
+    expect(traceVertexCount % 4).toBe(0)
+    expect(first.traceProgress.length).toBe(traceVertexCount)
+    expect(first.traceMeta.length).toBe(traceVertexCount * 3)
+
+    const pulseCount = first.pulseMeta.length / 4
+    expect(pulseCount).toBe((traceVertexCount / 4) * 2)
+    expect(first.pulseP0.length).toBe(pulseCount * 3)
+    expect(first.pulseP1.length).toBe(pulseCount * 3)
+    expect(first.pulseP2.length).toBe(pulseCount * 3)
+    expect(first.pulseP0.every((v) => Number.isFinite(v))).toBe(true)
   })
 
   it('深浅两套色板透明度保持在有效区间', () => {
-    for (const palette of [TERRAIN_PALETTES.light, TERRAIN_PALETTES.dark]) {
-      expect(palette.lineOpacity).toBeGreaterThan(0)
-      expect(palette.lineOpacity).toBeLessThanOrEqual(1)
-      expect(palette.particleOpacity).toBeGreaterThan(0)
-      expect(palette.particleOpacity).toBeLessThanOrEqual(1)
+    for (const palette of [TOPOLOGY_PALETTES.light, TOPOLOGY_PALETTES.dark]) {
+      expect(palette.gridOpacity).toBeGreaterThan(0)
+      expect(palette.gridOpacity).toBeLessThanOrEqual(1)
+      expect(palette.traceOpacity).toBeGreaterThan(0)
+      expect(palette.traceOpacity).toBeLessThanOrEqual(1)
+      expect(palette.nodeOpacity).toBeGreaterThan(0)
+      expect(palette.nodeOpacity).toBeLessThanOrEqual(1)
+      expect(palette.pulseOpacity).toBeGreaterThan(0)
+      expect(palette.pulseOpacity).toBeLessThanOrEqual(1)
     }
   })
 })
