@@ -22,12 +22,13 @@
   2. 健康状态置为 `StatusError`，上报严重告警；
   3. **严禁向该目录写入任何视频**，杜绝 4K 视频填满 eMMC 系统根分区导致设备变砖。
 
-### 1.3 路径热切换与不迁移 (Hot-Switching Without Migration)
+### 1.3 路径热切换与存储后端解耦 (Pluggable Hot-Switching)
 
-- 用户修改存储路径并保存成功后，运行时媒体根切换至新路径；后续新媒体写入新目录。
-- 抓拍等记录中的媒体路径采用媒体根内相对路径；媒体服务解析时以当前 `MediaDirectory` 为根。
-- **当前实现不维护旧媒体根列表**：热切换后，旧路径上的历史文件不再通过媒体文件服务可见，也不会被当前清理器继续遍历。这是已知限制，不得把“旧路径仍可回放或自动清理”当作已实现契约。
-- 禁止后台执行 TB 级跨盘搬迁；若未来需要旧盘回放或排空，必须先定义旧根登记、设备掉线、防穿透、并发关闭和生命周期清理等契约，再实现并补充回归测试。
+- **存储后端可插拔**：系统支持本地文件存储（`local`）与兼容 S3 / MinIO 的对象存储（`s3`），由 `internal/filestore` 统一抽象。
+- 用户修改存储路径或后端配置并保存成功后，`filestore.Manager` 热切换活动驱动；新写入路由至新存储。
+- **历史本地媒体回落保障**：当从本地存储切换至远端对象存储时，`Manager` 保留旧本地媒体根作为只读回落存储（`OpenFallbackContent`），确保切换前已生成的本地录像与抓拍仍可正常预览回放。
+- **可选后台迁移任务**：系统提供显式的 `POST /system/storage/migrate` 端点，基于 `asyncjob` 异步作业框架将本地媒体资产受控单向同步至对象存储；禁止隐式自动后台触发 TB 级全量跨盘搬迁。
+- 更多详尽规范与生命周期契约见 [统一可插拔文件存储规范](./filestore-guidelines.md)。
 
 ### 1.4 媒体路径形态校验与底库文件直传契约
 
@@ -35,7 +36,7 @@
    - `POST /api/v1/persons/{id}/faces` 严格采用 `multipart/form-data` 直传，**不接受任何客户端路径字符串**；
    - 服务端经魔数嗅探后将图片落盘至配置的底库目录（默认 `<data.directory>/faces`）；
    - 数据库仅持久化服务端生成的**相对文件名** `{person_id}_{face_id}.ext`，读取时动态拼装；
-   - **读取与删除一律经 `os.Root`**：`Service.OpenFaceImage` / `removeFaceFile` 把库里的相对名交给 `os.OpenRoot(<facesDir>)` 解析，不再「先判前缀、再拼路径打开」—— 后者留给底库目录里一个符号链接就足以穿到目录外，而 `os.Root` 连绝对符号链接目标一起拒。历史行的绝对路径先做包含性判断，再收敛成相对名交给 root，绝不用拼装出的绝对路径直接 `open`；
+   - **读取与删除一律经 `os.Root`**：`Service.OpenFaceImage` / `removeFaceFile` 把库里的相对名交给 `fileStore.Open`（Local 驱动内部 `os.OpenRoot(<facesDir>)`）解析，不再「先判前缀、再拼路径打开」—— 后者留给底库目录里一个符号链接就足以穿到目录外，而 `os.Root` 连绝对符号链接目标一起拒。历史行的绝对路径先做包含性判断，再收敛成相对名交给 root，绝不用拼装出的绝对路径直接 `open`；
    - **登记前置校验**：配置项 `[person].require_person_id_for_face_enrollment` 打开时（对外上报部署），未绑定 `person_id` 的人员**拒绝登记人脸**（`409 PERSON_ID_REQUIRED_FOR_ENROLLMENT`），因为无业务键的底照永远产不出可上报的记录；
    - 响应中回传该相对文件名（`Face.imagePath`），前端仅作展示，不得将其作为路径输入回传。
 2. **路径形态防御性收敛规则**：
@@ -69,9 +70,12 @@
    - 每删除一个 unit 后检查止点；达到即退出。
    - `manual` 在健康盘（usage ≤ low）上不得先删一批未过期文件：Phase 2 进入前的预检查必须直接返回。
 3. **记录组粒度**：快照按 `{dir}/{基名前缀}` 聚组（主图、`_crop`、`_face` 与 sidecar），整组原子删除；只有全部媒体文件都已删除或原本不存在时，才把前缀 ID 交给 DB 级联。组内任一文件删除失败时保留 DB 行并记 warn。
-4. **铁律保护**：告警抓拍的图片旁必须有 `.lock` 保护标记；带有 AI 告警事件标记、或带有 `.lock` / `_locked` 保护标记的高价值证据录像与抓拍，**严禁自动 TTL 或水位清理删除**。历史 alarm 图必须在升级时补锁；storage 另通过可选 `EvidenceGuard` 按 alarm ID 失败关闭保护。
+4. **正常阶段保护与 Phase 3 应急兜底**：告警抓拍的图片旁必须有 `.lock` 保护标记；Phase 1/2 中带有 `.lock` / `_locked` 标记或通过 `EvidenceGuard` 命中的高价值证据**严禁删除**。历史 alarm 图必须在升级时补锁；`EvidenceGuard` 出错时失败关闭。
+   - **Phase 3（仅 `emergency` 应急且 Phase 2 已 `candidates_exhausted`）**：为避免无人值守边缘设备卡死在停写状态，按 mtime 由远及近淘汰**确实属于 `alarms` 表**的自动告警快照（连同 `.lock` sidecar），并在每条告警淘汰后立即释放不再被任何存活告警引用的独占 `evt-*.mp4` 事件录像片段（及剩余孤立 `evt-*.mp4`），达到止点即退出。
+   - **人工永久豁免**：文件名含 `_locked` 的文件、以及非 `alarms` 表的 `.lock` 抓拍在 Phase 3 仍跳过；`emergencyReserveInfeasible`（阈值配置错误）时绝不进入 Phase 3。
+   - **并发与故障关闭**：`ReferencedClipIDs` 出错时失败关闭并跳过对应片段删除，不得误删共享片段；`AlarmClipIDs` 出错时仅跳过本批即时联动删片段，后续兜底扫描仍会通过 `ReferencedClipIDs` 保护存活告警引用的片段。
    - ⚠️ **事件录像命名约束**：事件录像片段使用 `recordings/{camera_id}/{YYYY-MM-DD}/evt-{clip_id}.mp4`（`evt-` 用连字符而**禁止** `_`）。`cleaner.go` 的 `mediaPrefix` 以第一个 `_` 之前的字符串分组，`evt_` 会把同一目录所有片段归入同一清理组，导致一把 `.lock` 锁住整天片段。
-5. **无法回收时**：候选耗尽仍无法达到止点，必须记录 `stop_reason=candidates_exhausted` 与审计；emergency 下保持熔断是正确行为，不能假装恢复。
+5. **无法回收时**：Phase 3 耗尽后仍无法达到止点，必须记录 `stop_reason=candidates_exhausted` 与审计；emergency 下保持熔断是正确行为，不能假装恢复。
 
 ### 2.3 批次步进流控与礼貌避让 (Throttled Batch Deletion)
 
@@ -82,7 +86,8 @@
 
 ### 2.4 库表行的保留清理（不在本引擎内）
 
-- 本引擎**只删文件**。告警图片由 `.lock`/`EvidenceGuard` 保护；告警行也不由自动 pruner 删除。
+- 本引擎**只删文件**。Phase 1/2 中告警图片由 `.lock`/`EvidenceGuard` 保护；告警行也不由自动 pruner 删除。
+- Phase 3 应急兜底淘汰了自动告警快照及其独占 `evt-*.mp4` 后，由 app 层通过独立的 `SetAfterEmergencyAlarmPrune` 回调调用 `record.Store.DeleteAlarmsByIDs` 删除对应 `alarms` 行并清理 `event_clips` 行（不混入 `deleteRecordsByIDs`），同时强制写 `WARN` 日志与系统审计（含数量、字节、淘汰截止时间）。
 - `recognitions` / `captures` 普通行由 `internal/record.RetentionPruner` 处理：
   - TTL 巡检只在超过配置保留期且所有快照引用（全幅、裁剪/人脸图）均不存在时删除行；
   - 容量提前淘汰的快照由 app 层把已删除 ID 写入 `pending_snapshot_deletes` outbox，再由 record 按主键批量删除；成功后清 pending，失败/重启后由巡检重试。若 enqueue 失败，app 可退化为直接按主键删除并记录 error，TTL 巡检是最后兜底。不得用「未过期全表扫描 + os.Stat」代替，否则会误删「记录已建、图还没写完」的新抓拍。

@@ -17,7 +17,7 @@
   scripts/audio_drill.py --base-url http://192.168.19.71:8000 \\
       --plain-camera soak01 --audio-camera soak13 --audio-camera2 soak14 \\
       --latm-camera latm1 --broken-camera broken1 \\
-      --json .trellis/tasks/11-03-dual-track-soak/research/board-rollback-drill.json
+      --json .trellis/tasks/archive/2026-11/11-03-dual-track-soak/research/board-rollback-drill.json
 
 缺哪台相机就跳过哪条用例（报告里标 skipped），这样现场只有一台真机时也能跑
 「无音频」与「接管」两条。

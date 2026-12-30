@@ -1,6 +1,6 @@
 # 陌生人疑似人员档案与跨摄像头轨迹
 
-来源：`.trellis/tasks/11-12-stranger-cluster-trajectory/task.json` 与其 `prd.md`，原文见 [source-prd.md](./source-prd.md)。原状态 `planning`，优先级 `P2`，创建日期 `2026-11-12`，创建人及经办人 `nikoniko`。本次仅登记规划，未启动实现。
+来源：`.trellis/tasks/11-12-stranger-cluster-trajectory/task.json` 与其 `prd.md`，原文见 [prd.md](./prd.md)。原状态 `planning`，优先级 `P2`，创建日期 `2026-11-12`，创建人及经办人 `nikoniko`。本次仅登记规划，未启动实现。
 
 ## 背景与目标
 

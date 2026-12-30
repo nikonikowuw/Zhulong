@@ -85,7 +85,7 @@ flowchart TB
 
 三层之间由**跨层防爆门契约**约束：CGO 只经 `engine.h` 交互且绝不传 Go 指针、
 C++ 异常绝不穿越 C ABI、包视图仅在同步回调期间有效。完整契约见
-[洛书架构地图](.luoshu/specs/architecture.md)。
+[架构地图](.trellis/spec/architecture.md)。
 
 ## 快速开始
 
@@ -195,14 +195,13 @@ native/
   src/                C++17 引擎实现
   sdk/ profiles/ scripts/ tests/
 web/                  React 19 SPA（pnpm）
-.luoshu/              现行规格、路径规则、开发变更与验证契约
-.trellis/             旧规格、任务与日志，仅供历史追溯
+.trellis/             规格、任务工作流与历史日志
 ```
 
 ## 开发
 
-**规范先行。** 从[洛书规格索引](.luoshu/specs/index.md)进入对应领域，动手前用
-`luoshu context build --stage explore --path <拟改文件>` 查看命中规则。
+**规范先行。** 从[规格索引](.trellis/spec/index.md)进入对应领域，动手前用
+`python3 ./.trellis/scripts/get_context.py --mode packages` 查看包与分层。
 
 ```bash
 make check           # 完整门禁：前端 lint/type-check/test + native-test + api-docs + go-check
@@ -218,8 +217,9 @@ make native-test     # CTest 套件（无需摄像头/网络，使用合成 fixt
 - 改完 C++ 必须 `make native-build` —— Air 只监听 Go/TOML。
 - **媒体目录软链部署约束**：若在 `mediaDir` 下使用符号链接部署，**链接目标必须使用相对路径**（`os.Root` 会严格拒绝绝对路径目标的符号链接，即使绝对路径最终落在根内亦会被拦截并返回 `422 MEDIA_PATH_ESCAPE`）。
 
-工作用洛书追踪：`luoshu changes list` 查看规划和在途变更，流程详见 [AGENTS.md](AGENTS.md#洛书工作流)。
-`make check` 仍是仓库完整检查，洛书自动门禁以[项目配置](.luoshu/config.yaml)为准。
+工作用 Trellis 追踪：`python3 ./.trellis/scripts/task.py list` 查看规划和在途任务，流程详见
+[Trellis 工作流](.trellis/workflow.md)。
+`make check` 仍是仓库完整检查。
 
 ## 路线图
 

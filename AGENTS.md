@@ -6,7 +6,7 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 并经一套 C ABI 静态链接 C++17 原生引擎。交付模型（「方案 A」）是一个可执行文件，运行时零 Node.js 依赖。
 
 - 前置依赖与功能边界：`README.md`
-- 开发流程、任务与规范导航：[洛书工作流](.luoshu/config.yaml)、[规格索引](.luoshu/specs/index.md)
+- 开发流程、任务与规范导航：[Trellis 工作流](.trellis/workflow.md)、[规格索引](.trellis/spec/index.md)
 
 ## 命令
 
@@ -46,7 +46,7 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 
 ## 架构边界速查
 
-只有下面这些是「写错就出事」的；完整拓扑与跨层契约看 [洛书架构地图](.luoshu/specs/architecture.md)与各领域规格。
+只有下面这些是「写错就出事」的；完整拓扑与跨层契约看 [架构地图](.trellis/spec/architecture.md)与各领域规格。
 
 **Go 宿主（`internal/app`，Uber Fx）**
 
@@ -64,7 +64,7 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
   按 `Accept-Language` 选本地化文案、且只在服务端记录 cause；code 与文案在 `internal/httputil/locale.go`。
 - 未匹配的 `/api/*` 与 `/swagger/*` 返回 JSON 错误信封，其余未匹配 GET/HEAD 回退到内嵌 SPA。
 - `internal/httpmiddleware` 必须与业务无关。
-- **不直接收发 GORM Model。** 请求/响应类型名按位置取后缀：`*Request` / `*Response`（顶层载荷）/ `*Info`（嵌套投影）/ `*Status`（状态载荷）；**类型名不用 `*DTO`**。详见 [Go 宿主与 HTTP](.luoshu/specs/backend/http-api-guidelines.md)。
+- **不直接收发 GORM Model。** 请求/响应类型名按位置取后缀：`*Request` / `*Response`（顶层载荷）/ `*Info`（嵌套投影）/ `*Status`（状态载荷）；**类型名不用 `*DTO`**。详见 [Go 宿主与 HTTP](.trellis/spec/backend/http-api-guidelines.md)。
 
 **持久化**
 
@@ -104,4 +104,4 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 - 前端测试跑在**真实无头浏览器**里，不是 JSDOM —— 不要写只在 JSDOM 下成立的假设。
 - 业务路径无 `panic`；不用 `_ = fn()` 吞错；不把 `context.Context` 存进结构体字段；
   无全局可变业务状态（通过构造函数注入）。
-- 动手前从[规格索引](.luoshu/specs/index.md)阅读对应领域，按改动路径加载[规则](.luoshu/rules/)。
+- 动手前从[规格索引](.trellis/spec/index.md)阅读对应领域，按改动路径加载对应 `spec/<package>/index.md` 的 Pre-Development Checklist。

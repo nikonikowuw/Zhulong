@@ -1,6 +1,6 @@
 # 人脸识别轨迹级跨帧融合与身份投票
 
-来源：`.trellis/tasks/11-15-face-track-fusion-identity/task.json` 与其 `prd.md`，原文见 [source-prd.md](./source-prd.md)。原状态 `planning`，优先级 `P2`，创建日期 `2026-11-15`，创建人及经办人 `nikoniko`。本次仅登记规划，未启动实现。
+来源：`.trellis/tasks/11-15-face-track-fusion-identity/task.json` 与其 `prd.md`，原文见 [prd.md](./prd.md)。原状态 `planning`，优先级 `P2`，创建日期 `2026-11-15`，创建人及经办人 `nikoniko`。本次仅登记规划，未启动实现。
 
 ## 背景与目标
 
