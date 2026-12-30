@@ -209,6 +209,15 @@ type CleanupSummary struct {
 	// removed. It is internal transport to the record reconciler and must never
 	// be serialized into the manual-cleanup API response.
 	DeletedSnapshotIDs []string `json:"-"`
+
+	// Emergency Phase 3 alarm eviction telemetry. These fields stay internal to
+	// avoid changing the public manual-cleanup API payload; audit logs and
+	// record/recording reconciliation consume them instead.
+	DeletedAlarmIDs     []string   `json:"-"`
+	DeletedAlarmClipIDs []string   `json:"-"`
+	DeletedAlarmFiles   int        `json:"-"`
+	DeletedAlarmBytes   int64      `json:"-"`
+	EvictedAlarmUpTo    *time.Time `json:"-"`
 }
 
 // StartMigrationRequest is the optional payload for POST /api/v1/system/storage/migrate.

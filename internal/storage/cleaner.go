@@ -52,11 +52,22 @@ const (
 )
 
 // EvidenceGuard reports whether a snapshot ID belongs to a high-value alarm
-// record that must never be deleted by automatic capacity eviction.
+// record that must never be deleted by normal TTL or watermark eviction.
 //
 // It is deliberately a function type rather than a dependency on the record
 // domain: storage only knows "this ID is protected", not why.
 type EvidenceGuard func(ctx context.Context, ids []string) (map[string]bool, error)
+
+// EmergencyAlarmHelper supplies read-only alarm/clip relationships for Phase 3
+// emergency eviction when normal media is already exhausted. Errors fail closed
+// so shared clips are never deleted by mistake.
+type EmergencyAlarmHelper interface {
+	// AlarmClipIDs maps alarm IDs to their optional event_clips.id.
+	AlarmClipIDs(ctx context.Context, alarmIDs []string) (map[string]string, error)
+	// ReferencedClipIDs reports which clip IDs are still referenced by any
+	// alarm outside excludedAlarmIDs.
+	ReferencedClipIDs(ctx context.Context, clipIDs []string, excludedAlarmIDs map[string]bool) (map[string]bool, error)
+}
 
 const (
 	defaultPruneBatchSize  = 25
@@ -95,7 +106,7 @@ type pruneUnit struct {
 }
 
 // pruneScope is the shared context of a single prune cycle. Phase 1 does not
-// consult stopWhen; Phase 2 does.
+// consult stopWhen; Phase 2 and Phase 3 do.
 type pruneScope struct {
 	mediaDir      string
 	cfg           *StorageConfig
@@ -103,17 +114,25 @@ type pruneScope struct {
 	trigger       PruneTrigger
 	stopWhen      func(*FSStats) bool
 	evidenceGuard EvidenceGuard
+	alarmHelper   EmergencyAlarmHelper
 }
 
 // pruneOutcome is the aggregate result of deleting one phase.
 type pruneOutcome struct {
-	deleted            int
-	freed              int64
-	protectedFiles     int
-	protectedBytes     int64
-	deletedSnapshotIDs []string
-	stopped            bool
-	canceled           bool
+	deleted             int
+	freed               int64
+	protectedFiles      int
+	protectedBytes      int64
+	deletedSnapshotIDs  []string
+	deletedAlarmIDs     []string
+	deletedAlarmClipIDs []string
+	deletedAlarmFiles   int
+	deletedAlarmBytes   int64
+	evictedAlarmUpTo    *time.Time
+	skippedUnits        []pruneUnit
+	probeFailed         bool
+	stopped             bool
+	canceled            bool
 }
 
 // CleanerEngine coordinates watermark hysteresis pruning and throttled file deletion.
@@ -129,6 +148,7 @@ type CleanerEngine struct {
 
 	guardMu       sync.RWMutex
 	evidenceGuard EvidenceGuard
+	alarmHelper   EmergencyAlarmHelper
 
 	// fileRemover is an optional hook for testing.
 	fileRemover func(path string) error
@@ -211,13 +231,35 @@ func (c *CleanerEngine) currentEvidenceGuard() EvidenceGuard {
 	return c.evidenceGuard
 }
 
+// SetEmergencyAlarmHelper installs the optional read-only alarm/clip lookup
+// used by Phase 3 emergency eviction.
+func (c *CleanerEngine) SetEmergencyAlarmHelper(helper EmergencyAlarmHelper) {
+	if c == nil {
+		return
+	}
+	c.guardMu.Lock()
+	c.alarmHelper = helper
+	c.guardMu.Unlock()
+}
+
+func (c *CleanerEngine) currentEmergencyAlarmHelper() EmergencyAlarmHelper {
+	if c == nil {
+		return nil
+	}
+	c.guardMu.RLock()
+	defer c.guardMu.RUnlock()
+
+	return c.alarmHelper
+}
+
 // RunPrune executes a prune cycle based on the configured watermarks and
 // retention policies.
 //
 // Phase 1 (TTL-expired exports/recordings/snapshots) always runs to completion;
-// Phase 2 (unexpired recordings/snapshots) only runs while its stop predicate is
-// not satisfied. This keeps "TTL is a ceiling" and "don't over-delete under
-// pressure" from contradicting each other.
+// Phase 2 (unexpired recordings/snapshots) runs while its stop predicate is not
+// satisfied; Phase 3 only runs during emergency pressure after Phase 2 exhausts
+// all normal candidates, evicting the oldest non-_locked alarms and their
+// exclusive event clips until space recovers.
 func (c *CleanerEngine) RunPrune(
 	ctx context.Context,
 	mediaDir string,
@@ -282,6 +324,7 @@ func (c *CleanerEngine) RunPrune(
 		trigger:       trigger,
 		stopWhen:      c.stopPredicate(cfg, stats.TotalBytes, trigger),
 		evidenceGuard: c.currentEvidenceGuard(),
+		alarmHelper:   c.currentEmergencyAlarmHelper(),
 	}
 
 	// Phase 1: all expired media, regardless of capacity stop.
@@ -301,16 +344,46 @@ func (c *CleanerEngine) RunPrune(
 		summary.StopReason = PruneStopContextCanceled
 	}
 
+	var skippedUnits []pruneUnit
+	skippedUnits = append(skippedUnits, phase1Outcome.skippedUnits...)
+	phase2ProbeFailed := false
+
 	if summary.StopReason == "" {
 		phase2 := make([]pruneUnit, 0, len(recordingUnexpired)+len(snapshotUnexpired))
 		phase2 = append(phase2, recordingUnexpired...)
 		phase2 = append(phase2, snapshotUnexpired...)
 		outcome, stopReason := c.runPhase2(ctx, scope, phase2)
 		summary.mergeOutcome(outcome)
+		skippedUnits = append(skippedUnits, outcome.skippedUnits...)
+		phase2ProbeFailed = outcome.probeFailed
 		summary.StopReason = stopReason
 	}
 
+	if trigger == PruneTriggerEmergency &&
+		summary.StopReason == PruneStopCandidatesExhausted &&
+		!phase2ProbeFailed &&
+		ctx.Err() == nil &&
+		!emergencyReserveInfeasible(scope.cfg, scope.totalBytes) {
+		phase3Outcome, phase3Stop := c.runPhase3(ctx, scope, skippedUnits)
+		summary.mergeOutcome(phase3Outcome)
+		summary.StopReason = phase3Stop
+	}
+
 	summary.finish(startTime, PruneStatusCompleted)
+
+	if summary.DeletedAlarmFiles > 0 || len(summary.DeletedAlarmIDs) > 0 {
+		fields := []zap.Field{
+			zap.Int("deleted_alarms", len(summary.DeletedAlarmIDs)),
+			zap.Int("deleted_alarm_clips", len(summary.DeletedAlarmClipIDs)),
+			zap.Int("deleted_alarm_files", summary.DeletedAlarmFiles),
+			zap.Int64("freed_alarm_bytes", summary.DeletedAlarmBytes),
+			zap.String("stop_reason", string(summary.StopReason)),
+		}
+		if summary.EvictedAlarmUpTo != nil {
+			fields = append(fields, zap.Time("evicted_up_to", *summary.EvictedAlarmUpTo))
+		}
+		c.logger.Warn("emergency alarm eviction completed", fields...)
+	}
 
 	c.logger.Info("finished storage cleanup cycle",
 		zap.String("reason", string(trigger)),
@@ -402,7 +475,9 @@ func (c *CleanerEngine) deleteUnits(
 				zap.Error(err),
 			)
 			// A failed probe is not "target reached": keep the stop reason at
-			// candidates_exhausted so the service backs off instead of resetting.
+			// candidates_exhausted so the service backs off instead of resetting,
+			// and record probeFailed so Phase 3 does not evict alarms early.
+			outcome.probeFailed = true
 			return outcome
 		}
 		if reached {
@@ -434,41 +509,16 @@ func (c *CleanerEngine) deleteUnits(
 			if unit.kind != unitExport && (isMarkedProtected || c.unitProtected(unit)) {
 				outcome.protectedFiles += len(unit.files)
 				outcome.protectedBytes += unit.size
+				outcome.skippedUnits = append(outcome.skippedUnits, unit)
 				continue
 			}
 			if len(unit.files) == 0 {
 				continue
 			}
 
-			allGone := true
-			for _, file := range unit.files {
-				err := c.fileRemover(file.path)
-				switch {
-				case err == nil:
-					outcome.deleted++
-					outcome.freed += file.size
-				case os.IsNotExist(err):
-					// Already gone; the unit can still be safely removed from the DB.
-				default:
-					allGone = false
-					c.logger.Warn("failed to delete storage candidate file",
-						zap.String("path", file.path),
-						zap.Error(err),
-					)
-				}
-			}
-
-			// Best effort: drop an empty parent directory. Siblings normally keep
-			// it alive, so the error is deliberately discarded.
-			dirs := make(map[string]struct{}, len(unit.files))
-			for _, file := range unit.files {
-				dirs[filepath.Dir(file.path)] = struct{}{}
-			}
-			for dir := range dirs {
-				if err := os.Remove(dir); err != nil {
-					// Intentionally ignore best-effort empty parent directory removal.
-				}
-			}
+			deleted, freed, allGone := c.removeUnitFiles(unit, false)
+			outcome.deleted += deleted
+			outcome.freed += freed
 
 			if allGone && unit.kind == unitSnapshot {
 				outcome.deletedSnapshotIDs = appendUnique(outcome.deletedSnapshotIDs, unit.id)
@@ -482,6 +532,7 @@ func (c *CleanerEngine) deleteUnits(
 				c.logger.Warn("capacity stop probe failed after deleting a unit",
 					zap.Error(err),
 				)
+				outcome.probeFailed = true
 				return outcome
 			}
 			if reached {
@@ -650,12 +701,326 @@ func (c *CleanerEngine) collectGroupedUnits(
 	return sortUnitsOldestFirst(expired), sortUnitsOldestFirst(unexpired)
 }
 
+func (c *CleanerEngine) removeUnitFiles(unit pruneUnit, removeLock bool) (deleted int, freed int64, allGone bool) {
+	allGone = true
+	dirs := make(map[string]struct{}, len(unit.files))
+	for _, file := range unit.files {
+		err := c.fileRemover(file.path)
+		switch {
+		case err == nil:
+			deleted++
+			freed += file.size
+		case os.IsNotExist(err):
+			// Already gone; the unit can still be safely removed from the DB.
+		default:
+			allGone = false
+			c.logger.Warn("failed to delete storage candidate file",
+				zap.String("path", file.path),
+				zap.Error(err),
+			)
+		}
+		if removeLock && (err == nil || os.IsNotExist(err)) {
+			c.removeLockSidecar(file.path + lockMarkerSuffix)
+			if strings.HasSuffix(file.path, ".part") {
+				c.removeLockSidecar(strings.TrimSuffix(file.path, ".part") + lockMarkerSuffix)
+			}
+		}
+		dirs[filepath.Dir(file.path)] = struct{}{}
+	}
+
+	// Best effort: drop an empty parent directory. Siblings normally keep
+	// it alive, so the error is deliberately discarded.
+	for dir := range dirs {
+		if err := os.Remove(dir); err != nil {
+			// Intentionally ignore best-effort empty parent directory removal.
+		}
+	}
+	return deleted, freed, allGone
+}
+
+func (c *CleanerEngine) removeLockSidecar(lockPath string) {
+	if lockErr := c.fileRemover(lockPath); lockErr != nil && !os.IsNotExist(lockErr) {
+		c.logger.Warn("failed to delete lock sidecar",
+			zap.String("path", lockPath),
+			zap.Error(lockErr),
+		)
+	}
+}
+
+// runPhase3 runs only under emergency pressure after Phase 2 exhausted normal
+// candidates. It evicts the oldest alarm snapshots (and immediately releases
+// any event clip that becomes exclusively owned by evicted alarms), skipping
+// anything carrying the manual "_locked" marker.
+func (c *CleanerEngine) runPhase3(
+	ctx context.Context,
+	scope pruneScope,
+	skipped []pruneUnit,
+) (pruneOutcome, PruneStopReason) {
+	var outcome pruneOutcome
+	if len(skipped) == 0 {
+		return outcome, PruneStopCandidatesExhausted
+	}
+
+	reached, err := c.stopReached(scope)
+	if err != nil {
+		c.logger.Warn("capacity stop probe failed before emergency alarm eviction", zap.Error(err))
+		return outcome, PruneStopCandidatesExhausted
+	}
+	if reached {
+		outcome.stopped = true
+		return outcome, PruneStopTargetReached
+	}
+
+	alarmSnapshots := make([]pruneUnit, 0)
+	clipRecordings := make([]pruneUnit, 0)
+	clipUnits := make(map[string]pruneUnit)
+	for _, unit := range skipped {
+		if len(unit.files) == 0 || isManuallyLocked(unit) {
+			continue
+		}
+		switch unit.kind {
+		case unitSnapshot:
+			alarmSnapshots = append(alarmSnapshots, unit)
+		case unitRecording:
+			if strings.HasPrefix(unit.id, "evt-") && len(unit.id) > len("evt-") {
+				clipRecordings = append(clipRecordings, unit)
+				clipID := strings.TrimPrefix(unit.id, "evt-")
+				clipUnits[clipID] = unit
+			}
+		}
+	}
+	sortUnitsOldestFirst(alarmSnapshots)
+	sortUnitsOldestFirst(clipRecordings)
+
+	deletedAlarmSet := make(map[string]bool)
+	handledClips := make(map[string]bool)
+	batchSize := c.batchSize
+	if batchSize <= 0 {
+		batchSize = defaultPruneBatchSize
+	}
+
+	if scope.evidenceGuard != nil {
+		for start := 0; start < len(alarmSnapshots); start += batchSize {
+			if ctx.Err() != nil {
+				outcome.canceled = true
+				return outcome, PruneStopContextCanceled
+			}
+			end := min(start+batchSize, len(alarmSnapshots))
+			batch := alarmSnapshots[start:end]
+
+			ids := make([]string, 0, len(batch))
+			for _, unit := range batch {
+				ids = appendUnique(ids, unit.id)
+			}
+			confirmedAlarms, guardErr := scope.evidenceGuard(ctx, ids)
+			if guardErr != nil {
+				c.logger.Error("emergency alarm eviction: evidence guard failed; stopping snapshot eviction",
+					zap.Error(guardErr),
+				)
+				break
+			}
+
+			var batchAlarmIDs []string
+			for _, id := range ids {
+				if confirmedAlarms[id] {
+					batchAlarmIDs = append(batchAlarmIDs, id)
+				}
+			}
+
+			var alarmClips map[string]string
+			if scope.alarmHelper != nil && len(batchAlarmIDs) > 0 {
+				var lookupErr error
+				alarmClips, lookupErr = scope.alarmHelper.AlarmClipIDs(ctx, batchAlarmIDs)
+				if lookupErr != nil {
+					c.logger.Warn("emergency alarm eviction: clip lookup failed; skipping inline clip delete (fallback sweep still guards references)",
+						zap.Error(lookupErr),
+					)
+				}
+			}
+
+			for _, unit := range batch {
+				if ctx.Err() != nil {
+					outcome.canceled = true
+					return outcome, PruneStopContextCanceled
+				}
+				// Only evict units confirmed to belong to alarms; non-alarm
+				// snapshots locked by an operator stay untouched.
+				if !confirmedAlarms[unit.id] {
+					continue
+				}
+
+				deleted, freed, allGone := c.removeUnitFiles(unit, true)
+				outcome.deleted += deleted
+				outcome.freed += freed
+				outcome.deletedAlarmFiles += deleted
+				outcome.deletedAlarmBytes += freed
+				if allGone {
+					outcome.deletedAlarmIDs = appendUnique(outcome.deletedAlarmIDs, unit.id)
+					deletedAlarmSet[unit.id] = true
+					ts := unit.oldest.UTC()
+					if outcome.evictedAlarmUpTo == nil || ts.After(*outcome.evictedAlarmUpTo) {
+						outcome.evictedAlarmUpTo = &ts
+					}
+				}
+
+				// If this alarm owned an event clip exclusively (after
+				// excluding alarms already evicted this cycle), drop the clip
+				// immediately so one multi-MB mp4 can recover the disk before
+				// evicting hundreds more alarm snapshots.
+				if allGone && scope.alarmHelper != nil && alarmClips != nil {
+					if clipID := alarmClips[unit.id]; clipID != "" && !handledClips[clipID] {
+						if clipUnit, ok := clipUnits[clipID]; ok {
+							if c.tryEvictUnreferencedClip(ctx, scope, clipID, clipUnit, deletedAlarmSet, &outcome) {
+								handledClips[clipID] = true
+							}
+						}
+					}
+				}
+
+				reached, probeErr := c.stopReached(scope)
+				if probeErr != nil {
+					c.logger.Warn("capacity stop probe failed after evicting an alarm unit", zap.Error(probeErr))
+					return outcome, PruneStopCandidatesExhausted
+				}
+				if reached {
+					outcome.stopped = true
+					return outcome, PruneStopTargetReached
+				}
+			}
+
+			if c.batchSleep > 0 {
+				timer := time.NewTimer(c.batchSleep)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					outcome.canceled = true
+					return outcome, PruneStopContextCanceled
+				}
+			}
+		}
+	}
+
+	// Fallback sweep for locked evt-* clips that are no longer referenced by
+	// any surviving alarm (for example, orphan alarm clips).
+	if scope.alarmHelper != nil && len(clipRecordings) > 0 {
+		for start := 0; start < len(clipRecordings); start += batchSize {
+			if ctx.Err() != nil {
+				outcome.canceled = true
+				return outcome, PruneStopContextCanceled
+			}
+			end := min(start+batchSize, len(clipRecordings))
+			batch := clipRecordings[start:end]
+
+			clipIDs := make([]string, 0, len(batch))
+			for _, unit := range batch {
+				clipID := strings.TrimPrefix(unit.id, "evt-")
+				if !handledClips[clipID] {
+					clipIDs = appendUnique(clipIDs, clipID)
+				}
+			}
+			if len(clipIDs) == 0 {
+				continue
+			}
+
+			referenced, refErr := scope.alarmHelper.ReferencedClipIDs(ctx, clipIDs, deletedAlarmSet)
+			if refErr != nil {
+				c.logger.Error("emergency alarm eviction: clip reference guard failed; protecting remaining clips",
+					zap.Error(refErr),
+				)
+				break
+			}
+
+			for _, unit := range batch {
+				if ctx.Err() != nil {
+					outcome.canceled = true
+					return outcome, PruneStopContextCanceled
+				}
+				clipID := strings.TrimPrefix(unit.id, "evt-")
+				if handledClips[clipID] || referenced[clipID] {
+					continue
+				}
+				deleted, freed, allGone := c.removeUnitFiles(unit, true)
+				outcome.deleted += deleted
+				outcome.freed += freed
+				outcome.deletedAlarmFiles += deleted
+				outcome.deletedAlarmBytes += freed
+				if allGone {
+					outcome.deletedAlarmClipIDs = appendUnique(outcome.deletedAlarmClipIDs, clipID)
+					handledClips[clipID] = true
+				}
+
+				reached, probeErr := c.stopReached(scope)
+				if probeErr != nil {
+					c.logger.Warn("capacity stop probe failed after evicting an orphan alarm clip", zap.Error(probeErr))
+					return outcome, PruneStopCandidatesExhausted
+				}
+				if reached {
+					outcome.stopped = true
+					return outcome, PruneStopTargetReached
+				}
+			}
+		}
+	}
+
+	return outcome, PruneStopCandidatesExhausted
+}
+
+func (c *CleanerEngine) tryEvictUnreferencedClip(
+	ctx context.Context,
+	scope pruneScope,
+	clipID string,
+	clipUnit pruneUnit,
+	deletedAlarmSet map[string]bool,
+	outcome *pruneOutcome,
+) bool {
+	referenced, err := scope.alarmHelper.ReferencedClipIDs(ctx, []string{clipID}, deletedAlarmSet)
+	if err != nil {
+		c.logger.Warn("emergency alarm eviction: clip reference check failed; keeping clip",
+			zap.String("clip_id", clipID),
+			zap.Error(err),
+		)
+		return false
+	}
+	if referenced[clipID] {
+		return false
+	}
+
+	deleted, freed, allGone := c.removeUnitFiles(clipUnit, true)
+	outcome.deleted += deleted
+	outcome.freed += freed
+	outcome.deletedAlarmFiles += deleted
+	outcome.deletedAlarmBytes += freed
+	if allGone {
+		outcome.deletedAlarmClipIDs = appendUnique(outcome.deletedAlarmClipIDs, clipID)
+		return true
+	}
+	return false
+}
+
+func isManuallyLocked(unit pruneUnit) bool {
+	for _, file := range unit.files {
+		if strings.Contains(filepath.Base(file.path), lockedNameInfix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *CleanupSummary) mergeOutcome(outcome pruneOutcome) {
 	s.DeletedFiles += outcome.deleted
 	s.FreedBytes += outcome.freed
 	s.ProtectedFiles += outcome.protectedFiles
 	s.ProtectedBytes += outcome.protectedBytes
 	s.DeletedSnapshotIDs = append(s.DeletedSnapshotIDs, outcome.deletedSnapshotIDs...)
+	s.DeletedAlarmIDs = append(s.DeletedAlarmIDs, outcome.deletedAlarmIDs...)
+	s.DeletedAlarmClipIDs = append(s.DeletedAlarmClipIDs, outcome.deletedAlarmClipIDs...)
+	s.DeletedAlarmFiles += outcome.deletedAlarmFiles
+	s.DeletedAlarmBytes += outcome.deletedAlarmBytes
+	if outcome.evictedAlarmUpTo != nil && (s.EvictedAlarmUpTo == nil || outcome.evictedAlarmUpTo.After(*s.EvictedAlarmUpTo)) {
+		ts := *outcome.evictedAlarmUpTo
+		s.EvictedAlarmUpTo = &ts
+	}
 }
 
 // finish stamps the cycle outcome, duration, and completion time.

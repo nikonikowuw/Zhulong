@@ -960,6 +960,37 @@ func provideRecord(p recordParams) recordOut {
 	p.Storage.SetEvidenceGuard(func(ctx context.Context, ids []string) (map[string]bool, error) {
 		return comp.Store.ExistingAlarmIDs(ctx, ids)
 	})
+	p.Storage.SetEmergencyAlarmHelper(comp.Store)
+	reconcileClipRows := reconcileEmergencyDeletedClips(p.DBProvider, p.Logger)
+	p.Storage.SetAfterEmergencyAlarmPrune(func(ctx context.Context, alarmIDs []string, clipIDs []string) {
+		alarmDeleteFailed := false
+		if len(alarmIDs) > 0 {
+			deleted, err := comp.Store.DeleteAlarmsByIDs(ctx, alarmIDs)
+			if err != nil {
+				alarmDeleteFailed = true
+				p.Logger.Error("delete emergency-evicted alarms failed",
+					zap.Error(err),
+					zap.Strings("deleted_alarm_ids", alarmIDs),
+				)
+			} else if deleted > 0 {
+				p.Logger.Warn("deleted emergency-evicted alarm records",
+					zap.Int64("deleted_rows", deleted),
+					zap.Int("requested_ids", len(alarmIDs)),
+				)
+			}
+		}
+		if alarmDeleteFailed {
+			return
+		}
+		if len(clipIDs) > 0 {
+			if err := reconcileClipRows(ctx, clipIDs); err != nil {
+				p.Logger.Error("reconcile emergency-evicted event clips failed",
+					zap.Error(err),
+					zap.Strings("deleted_clip_ids", clipIDs),
+				)
+			}
+		}
+	})
 
 	// 抓拍落盘组件：把 StreamHub（抓拍源）与 storage（媒体根 + 写入门闸）接进
 	// record 域。两者都是窄接口，record 不认识 camera / storage 的内部类型。

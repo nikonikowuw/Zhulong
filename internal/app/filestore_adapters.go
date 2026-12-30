@@ -319,9 +319,26 @@ func normalizeObjectKeys(defaultNamespace string, rawPaths ...string) []string {
 	return keys
 }
 
+const clipReconcileBatchSize = 200
+
 func reconcileRemoteDeletedClips(
 	dbProvider database.DBProvider,
 	logger *zap.Logger,
+) storage.RemoteClipReconciler {
+	return reconcileDeletedClips(dbProvider, logger, "reconciled pruned remote event clips")
+}
+
+func reconcileEmergencyDeletedClips(
+	dbProvider database.DBProvider,
+	logger *zap.Logger,
+) storage.RemoteClipReconciler {
+	return reconcileDeletedClips(dbProvider, logger, "reconciled emergency-evicted event clips")
+}
+
+func reconcileDeletedClips(
+	dbProvider database.DBProvider,
+	logger *zap.Logger,
+	logMessage string,
 ) storage.RemoteClipReconciler {
 	return func(ctx context.Context, clipIDs []string) error {
 		if len(clipIDs) == 0 || dbProvider == nil {
@@ -331,13 +348,33 @@ func reconcileRemoteDeletedClips(
 		if db == nil {
 			return nil
 		}
-		var empty remoteClipRow
-		res := db.WithContext(ctx).Table("event_clips").Where("id IN ?", clipIDs).Delete(&empty)
-		if res.Error != nil {
-			return res.Error
+		unique := make([]string, 0, len(clipIDs))
+		seen := make(map[string]struct{}, len(clipIDs))
+		for _, id := range clipIDs {
+			if id == "" {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			unique = append(unique, id)
 		}
-		if res.RowsAffected > 0 {
-			logger.Info("reconciled pruned remote event clips", zap.Int64("deleted_rows", res.RowsAffected))
+		if len(unique) == 0 {
+			return nil
+		}
+		var empty remoteClipRow
+		var total int64
+		for start := 0; start < len(unique); start += clipReconcileBatchSize {
+			end := min(start+clipReconcileBatchSize, len(unique))
+			res := db.WithContext(ctx).Table("event_clips").Where("id IN ?", unique[start:end]).Delete(&empty)
+			if res.Error != nil {
+				return res.Error
+			}
+			total += res.RowsAffected
+		}
+		if total > 0 && logger != nil {
+			logger.Info(logMessage, zap.Int64("deleted_rows", total))
 		}
 		return nil
 	}

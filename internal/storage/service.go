@@ -82,21 +82,22 @@ type Service struct {
 	s3Probe   func(context.Context, filestore.S3Config) error
 	s3Health  func(context.Context, filestore.S3Config) (filestore.HealthStatus, error)
 
-	activeMediaDir        string
-	expectedDeviceID      uint64
-	activeSpoolDir        string
-	expectedSpoolDeviceID uint64
-	lastStatus            *StorageStatus
-	lastBreakdown         StorageUsageBreakdown
-	lastBreakdownAt       time.Time
-	lastRemotePruneAt     time.Time
-	afterPrune            func(context.Context, []string)
-	onConfigChanged       func(context.Context, *StorageConfig)
-	remoteStore           filestore.Store
-	remoteProvider        RemotePruneProvider
-	onRemoteClipsDeleted  RemoteClipReconciler
-	asyncJobs             AsyncJobService
-	migrationSource       MigrationSource
+	activeMediaDir           string
+	expectedDeviceID         uint64
+	activeSpoolDir           string
+	expectedSpoolDeviceID    uint64
+	lastStatus               *StorageStatus
+	lastBreakdown            StorageUsageBreakdown
+	lastBreakdownAt          time.Time
+	lastRemotePruneAt        time.Time
+	afterPrune               func(context.Context, []string)
+	afterEmergencyAlarmPrune func(context.Context, []string, []string)
+	onConfigChanged          func(context.Context, *StorageConfig)
+	remoteStore              filestore.Store
+	remoteProvider           RemotePruneProvider
+	onRemoteClipsDeleted     RemoteClipReconciler
+	asyncJobs                AsyncJobService
+	migrationSource          MigrationSource
 
 	backoffMu            sync.Mutex
 	nextAutoPrune        time.Time
@@ -219,6 +220,14 @@ func (s *Service) SetAfterPrune(callback func(context.Context, []string)) {
 	s.afterPrune = callback
 }
 
+// SetAfterEmergencyAlarmPrune registers the callback invoked after Phase 3
+// emergency eviction removes alarm snapshots and/or exclusive event clips.
+func (s *Service) SetAfterEmergencyAlarmPrune(callback func(ctx context.Context, alarmIDs []string, clipIDs []string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.afterEmergencyAlarmPrune = callback
+}
+
 // SetEvidenceGuard installs the optional alarm-evidence guard used before
 // deleting snapshot units. The guard is fail-closed: an error protects the
 // batch rather than risking historical alarm evidence.
@@ -227,6 +236,15 @@ func (s *Service) SetEvidenceGuard(guard EvidenceGuard) {
 		return
 	}
 	s.cleaner.SetEvidenceGuard(guard)
+}
+
+// SetEmergencyAlarmHelper installs the optional read-only alarm/clip lookup
+// used by Phase 3 emergency eviction.
+func (s *Service) SetEmergencyAlarmHelper(helper EmergencyAlarmHelper) {
+	if s == nil || s.cleaner == nil {
+		return
+	}
+	s.cleaner.SetEmergencyAlarmHelper(helper)
 }
 
 // SetConfigChangeListener registers a callback fired after storage configuration
@@ -369,6 +387,18 @@ func (s *Service) auditLog() *audit.Service {
 	defer s.mu.RUnlock()
 
 	return s.auditor
+}
+
+func (s *Service) notifyAfterEmergencyAlarmPrune(ctx context.Context, alarmIDs []string, clipIDs []string) {
+	if len(alarmIDs) == 0 && len(clipIDs) == 0 {
+		return
+	}
+	s.mu.RLock()
+	callback := s.afterEmergencyAlarmPrune
+	s.mu.RUnlock()
+	if callback != nil {
+		callback(ctx, alarmIDs, clipIDs)
+	}
 }
 
 func (s *Service) notifyAfterPrune(ctx context.Context, deletedSnapshotIDs []string) {
@@ -633,11 +663,18 @@ func (s *Service) runPruneCycle(
 		return nil, err
 	}
 
-	// The DB cascade must not be canceled by a 5-minute prune timeout. The
-	// IDs are already durable in the record outbox before deletion is tried.
+	// Run DB reconciliation outside the caller's cancellation window.
+	// notifyAfterPrune uses the durable pending_snapshot_deletes outbox; Phase 3
+	// alarm/clip reconciliation is best-effort and gets its own timeout so a
+	// slow snapshot reconcile cannot starve it.
 	callbackCtx, callbackCancel := context.WithTimeout(context.WithoutCancel(ctx), pruneCallbackTimeout)
 	s.notifyAfterPrune(callbackCtx, summary.DeletedSnapshotIDs)
 	callbackCancel()
+	if len(summary.DeletedAlarmIDs) > 0 || len(summary.DeletedAlarmClipIDs) > 0 {
+		alarmCtx, alarmCancel := context.WithTimeout(context.WithoutCancel(ctx), pruneCallbackTimeout)
+		s.notifyAfterEmergencyAlarmPrune(alarmCtx, summary.DeletedAlarmIDs, summary.DeletedAlarmClipIDs)
+		alarmCancel()
+	}
 	return summary, nil
 }
 
@@ -688,6 +725,7 @@ func (s *Service) writeAutoCleanupAudit(summary *CleanupSummary) {
 		return
 	}
 
+	evictedAlarms := summary.DeletedAlarmFiles > 0 || len(summary.DeletedAlarmIDs) > 0 || len(summary.DeletedAlarmClipIDs) > 0
 	interval := autoCleanupIdleAuditInterval
 	if summary.DeletedFiles > 0 {
 		interval = autoCleanupAuditInterval
@@ -695,7 +733,7 @@ func (s *Service) writeAutoCleanupAudit(summary *CleanupSummary) {
 	now := time.Now()
 
 	s.backoffMu.Lock()
-	if !s.lastAutoCleanupAudit.IsZero() && now.Sub(s.lastAutoCleanupAudit) < interval {
+	if !evictedAlarms && !s.lastAutoCleanupAudit.IsZero() && now.Sub(s.lastAutoCleanupAudit) < interval {
 		s.backoffMu.Unlock()
 		return
 	}
@@ -714,6 +752,20 @@ func (s *Service) writeAutoCleanupAudit(summary *CleanupSummary) {
 		summary.StopReason,
 		summary.DurationMs,
 	)
+	if evictedAlarms {
+		evictedUpTo := ""
+		if summary.EvictedAlarmUpTo != nil {
+			evictedUpTo = summary.EvictedAlarmUpTo.UTC().Format(time.RFC3339)
+		}
+		detail += fmt.Sprintf(
+			", evictedAlarms=%d, evictedAlarmClips=%d, evictedAlarmFiles=%d, evictedAlarmBytes=%d, evictedUpTo=%s",
+			len(summary.DeletedAlarmIDs),
+			len(summary.DeletedAlarmClipIDs),
+			summary.DeletedAlarmFiles,
+			summary.DeletedAlarmBytes,
+			evictedUpTo,
+		)
+	}
 	auditor.RecordSystem(
 		ActionStorageAutoCleanup,
 		"media_storage",

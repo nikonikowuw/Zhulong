@@ -70,9 +70,12 @@
    - 每删除一个 unit 后检查止点；达到即退出。
    - `manual` 在健康盘（usage ≤ low）上不得先删一批未过期文件：Phase 2 进入前的预检查必须直接返回。
 3. **记录组粒度**：快照按 `{dir}/{基名前缀}` 聚组（主图、`_crop`、`_face` 与 sidecar），整组原子删除；只有全部媒体文件都已删除或原本不存在时，才把前缀 ID 交给 DB 级联。组内任一文件删除失败时保留 DB 行并记 warn。
-4. **铁律保护**：告警抓拍的图片旁必须有 `.lock` 保护标记；带有 AI 告警事件标记、或带有 `.lock` / `_locked` 保护标记的高价值证据录像与抓拍，**严禁自动 TTL 或水位清理删除**。历史 alarm 图必须在升级时补锁；storage 另通过可选 `EvidenceGuard` 按 alarm ID 失败关闭保护。
+4. **正常阶段保护与 Phase 3 应急兜底**：告警抓拍的图片旁必须有 `.lock` 保护标记；Phase 1/2 中带有 `.lock` / `_locked` 标记或通过 `EvidenceGuard` 命中的高价值证据**严禁删除**。历史 alarm 图必须在升级时补锁；`EvidenceGuard` 出错时失败关闭。
+   - **Phase 3（仅 `emergency` 应急且 Phase 2 已 `candidates_exhausted`）**：为避免无人值守边缘设备卡死在停写状态，按 mtime 由远及近淘汰**确实属于 `alarms` 表**的自动告警快照（连同 `.lock` sidecar），并在每条告警淘汰后立即释放不再被任何存活告警引用的独占 `evt-*.mp4` 事件录像片段（及剩余孤立 `evt-*.mp4`），达到止点即退出。
+   - **人工永久豁免**：文件名含 `_locked` 的文件、以及非 `alarms` 表的 `.lock` 抓拍在 Phase 3 仍跳过；`emergencyReserveInfeasible`（阈值配置错误）时绝不进入 Phase 3。
+   - **并发与故障关闭**：`ReferencedClipIDs` 出错时失败关闭并跳过对应片段删除，不得误删共享片段；`AlarmClipIDs` 出错时仅跳过本批即时联动删片段，后续兜底扫描仍会通过 `ReferencedClipIDs` 保护存活告警引用的片段。
    - ⚠️ **事件录像命名约束**：事件录像片段使用 `recordings/{camera_id}/{YYYY-MM-DD}/evt-{clip_id}.mp4`（`evt-` 用连字符而**禁止** `_`）。`cleaner.go` 的 `mediaPrefix` 以第一个 `_` 之前的字符串分组，`evt_` 会把同一目录所有片段归入同一清理组，导致一把 `.lock` 锁住整天片段。
-5. **无法回收时**：候选耗尽仍无法达到止点，必须记录 `stop_reason=candidates_exhausted` 与审计；emergency 下保持熔断是正确行为，不能假装恢复。
+5. **无法回收时**：Phase 3 耗尽后仍无法达到止点，必须记录 `stop_reason=candidates_exhausted` 与审计；emergency 下保持熔断是正确行为，不能假装恢复。
 
 ### 2.3 批次步进流控与礼貌避让 (Throttled Batch Deletion)
 
@@ -83,7 +86,8 @@
 
 ### 2.4 库表行的保留清理（不在本引擎内）
 
-- 本引擎**只删文件**。告警图片由 `.lock`/`EvidenceGuard` 保护；告警行也不由自动 pruner 删除。
+- 本引擎**只删文件**。Phase 1/2 中告警图片由 `.lock`/`EvidenceGuard` 保护；告警行也不由自动 pruner 删除。
+- Phase 3 应急兜底淘汰了自动告警快照及其独占 `evt-*.mp4` 后，由 app 层通过独立的 `SetAfterEmergencyAlarmPrune` 回调调用 `record.Store.DeleteAlarmsByIDs` 删除对应 `alarms` 行并清理 `event_clips` 行（不混入 `deleteRecordsByIDs`），同时强制写 `WARN` 日志与系统审计（含数量、字节、淘汰截止时间）。
 - `recognitions` / `captures` 普通行由 `internal/record.RetentionPruner` 处理：
   - TTL 巡检只在超过配置保留期且所有快照引用（全幅、裁剪/人脸图）均不存在时删除行；
   - 容量提前淘汰的快照由 app 层把已删除 ID 写入 `pending_snapshot_deletes` outbox，再由 record 按主键批量删除；成功后清 pending，失败/重启后由巡检重试。若 enqueue 失败，app 可退化为直接按主键删除并记录 error，TTL 巡检是最后兜底。不得用「未过期全表扫描 + os.Stat」代替，否则会误删「记录已建、图还没写完」的新抓拍。

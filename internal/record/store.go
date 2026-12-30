@@ -698,6 +698,123 @@ func (s *Store) ExistingAlarmIDs(ctx context.Context, ids []string) (map[string]
 	return found, nil
 }
 
+// AlarmClipIDs maps each alarm ID to its optional event_clips.id.
+func (s *Store) AlarmClipIDs(ctx context.Context, alarmIDs []string) (map[string]string, error) {
+	unique := uniqueNonEmpty(alarmIDs)
+	if len(unique) == 0 {
+		return map[string]string{}, nil
+	}
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	result := make(map[string]string, len(unique))
+	for start := 0; start < len(unique); start += pendingSnapshotDeleteBatchSize {
+		end := min(start+pendingSnapshotDeleteBatchSize, len(unique))
+		var rows []struct {
+			ID     string  `gorm:"column:id"`
+			ClipID *string `gorm:"column:clip_id"`
+		}
+		if err := db.Model(&Alarm{}).
+			Select("id, clip_id").
+			Where("id IN ? AND clip_id IS NOT NULL AND clip_id <> ''", unique[start:end]).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.ClipID != nil && *row.ClipID != "" {
+				result[row.ID] = *row.ClipID
+			}
+		}
+	}
+	return result, nil
+}
+
+// ReferencedClipIDs reports which clip IDs are still referenced by at least one
+// alarm outside excludedAlarmIDs. Filtering exclusions in memory keeps SQL
+// parameter counts bounded regardless of how many alarms were evicted.
+func (s *Store) ReferencedClipIDs(
+	ctx context.Context,
+	clipIDs []string,
+	excludedAlarmIDs map[string]bool,
+) (map[string]bool, error) {
+	unique := uniqueNonEmpty(clipIDs)
+	if len(unique) == 0 {
+		return map[string]bool{}, nil
+	}
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	referenced := make(map[string]bool, len(unique))
+	for start := 0; start < len(unique); start += pendingSnapshotDeleteBatchSize {
+		end := min(start+pendingSnapshotDeleteBatchSize, len(unique))
+		var rows []struct {
+			ID     string `gorm:"column:id"`
+			ClipID string `gorm:"column:clip_id"`
+		}
+		if err := db.Model(&Alarm{}).
+			Select("id, clip_id").
+			Where("clip_id IN ?", unique[start:end]).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if excludedAlarmIDs[row.ID] {
+				continue
+			}
+			referenced[row.ClipID] = true
+		}
+	}
+	return referenced, nil
+}
+
+// DeleteAlarmsByIDs deletes alarm rows by primary key in bounded batches.
+// It is intentionally separate from deleteRecordsByIDs so normal TTL/watermark
+// pruning can never delete alarms.
+func (s *Store) DeleteAlarmsByIDs(ctx context.Context, ids []string) (int64, error) {
+	unique := uniqueNonEmpty(ids)
+	if len(unique) == 0 {
+		return 0, nil
+	}
+	db, err := s.db(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	var total int64
+	for start := 0; start < len(unique); start += pendingSnapshotDeleteBatchSize {
+		end := min(start+pendingSnapshotDeleteBatchSize, len(unique))
+		res := db.WithContext(ctx).Exec("DELETE FROM alarms WHERE id IN ?", unique[start:end])
+		if res.Error != nil {
+			return total, res.Error
+		}
+		total += res.RowsAffected
+	}
+	return total, nil
+}
+
+func uniqueNonEmpty(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	return unique
+}
+
 // AlarmEvidencePaths returns every non-empty alarm image/crop path, for the
 // one-time lock backfill on upgrade. Uses cursor-based pagination so historical
 // alarms do not exhaust memory on edge devices.
