@@ -17,13 +17,13 @@
 - 避免 `misc`、`tmp`、`stuff`、无明确边界的 `common` 或 `utils`。已有架构目录能表达领域时，不重复添加多余前缀。
 - Go 文件使用小写单词和下划线，并保留 `_test.go`、操作系统及架构后缀等工具链约定。
 - C/C++ 源文件与头文件使用小写下划线命名，配对文件保持相同主干名。
-- React 组件文件使用与主要导出组件一致的 `PascalCase.tsx`；Hook 文件以 `use` 开头并与 Hook 名称一致；其他 TypeScript 模块使用 `camelCase.ts`。既有 `index.ts`、`types.ts` 等目录门面文件按目录规范保留。
+- React 组件文件及与特性切片内其他 TypeScript 模块统一使用 `kebab-case`（如 `camera-status-panel.tsx`、`gb28181-api.ts`、`use-table-url-state.ts`）；Hook 文件以 `use-` 开头。既有 `index.ts(x)`、`contract.ts`、`types.ts` 等目录门面文件按目录规范保留。`web/src/features/audit/` 下存量 `PascalCase.tsx` 为历史遗留，新增与迁移文件不沿用。
 
 | 不推荐 | 推荐 | 原因 |
 | --- | --- | --- |
 | `misc.go` | `recording_retention.go` | 表明所属职责 |
 | `f1.cpp` | `rtsp_source.cpp` | 可从文件名识别组件角色 |
-| `Panel.tsx` | `CameraStatusPanel.tsx` | 明确页面对象和视图职责 |
+| `panel.tsx` | `camera-status-panel.tsx` | 明确页面对象和视图职责，符合仓库 `kebab-case` 惯例 |
 
 ## 3. CLI 命令与参数
 
@@ -48,7 +48,7 @@ Zhulong camera add --rtsp-url <url>
 | --- | --- | --- | --- |
 | Go | 导出标识符使用 `MixedCaps`，非导出使用 `mixedCaps`；标准初始缩写保持一致，如 `ID`、`URL`、`HTTP` | 使用表达意图的动词或领域名词；接收者名称简洁但可辨认；包名使用简短、小写、无下划线的领域词 | 小写单词加下划线；文件名不重复包名已充分表达的上下文 |
 | C/C++ | 类型使用 `PascalCase`；C ABI 符号按 ABI 规范使用项目名前缀和小写下划线 | 函数、局部变量和成员按 `lower_snake_case`；宏使用项目名前缀和大写下划线，并尽量避免新增宏 | 小写下划线；配对的头文件和源文件保持相同主干名 |
-| TypeScript / React | 组件、类型和接口使用 `PascalCase`；不加冗余的 `I` 前缀 | 函数、变量和属性使用 `camelCase`；Hook 使用 `use` 前缀 | 组件文件匹配组件名；Hook 文件匹配 Hook 名；其他模块使用 `camelCase` |
+| TypeScript / React | 组件、类型和接口使用 `PascalCase`；不加冗余的 `I` 前缀 | 函数、变量和属性使用 `camelCase`；Hook 使用 `use` 前缀 | 文件名使用 `kebab-case`（组件 `.tsx`、Hook `use-*.ts`、其他模块 `.ts`）；`audit/` 下存量 `PascalCase.tsx` 为历史例外 |
 
 同一概念在不同语言中可以采用不同大小写，例如 Go `cameraID`、C++ `camera_id`、TypeScript `cameraId`；语义应保持一致。序列化字段按对应 API 契约命名，不要求与语言内标识符大小写相同。
 
@@ -63,7 +63,7 @@ Zhulong camera add --rtsp-url <url>
 | 语言 | 不推荐 | 推荐 |
 | --- | --- | --- |
 | Go | `findCam(c string)` | `findCameraByID(cameraID string)` |
-| C++ | `void proc(Frame& f)` | `void decodeVideoFrame(const EncodedVideoPacket& encoded_packet)` |
+| C++ | `void proc(Frame& f)` | `void decode_video_frame(const EncodedVideoPacket& encoded_packet)` |
 | TypeScript | `const d = camera.retention` | `const recordingRetentionDuration = camera.recordingRetentionDuration` |
 
 推荐名称并非越长越好：只要现有词语已清楚表达职责，就不要添加重复信息；当更完整的名称能减少猜测时，优先保留完整表达。

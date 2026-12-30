@@ -19,10 +19,10 @@ macOS 宿主是日常开发机，不是二等公民。一个只在 Linux 成立�
 
 ### 2.1 Linux 专有挂载点不得进入无条件路径集合
 
-| 事实 | 位置 |
-| --- | --- |
-| `/dev/shm` 是 Linux 的 `shm_open` 挂载点，macOS 不存在 | `native/src/algorithm/ipc/broker_resource_lock.cpp` |
-| Go 侧清扫器在非 Linux 平台本就是 no-op（`internal/algorunner/orphan_other.go`） | 与上面必须对称 |
+| 事实                                                                            | 位置                                                |
+| ------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `/dev/shm` 是 Linux 的 `shm_open` 挂载点，macOS 不存在                          | `native/src/algorithm/ipc/broker_resource_lock.cpp` |
+| Go 侧清扫器在非 Linux 平台本就是 no-op（`internal/algorunner/orphan_other.go`） | 与上面必须对称                                      |
 
 `FrameBroker::start` 曾固定锁 `{base_dir, "/dev/shm"}`；`stat("/dev/shm")` 失败 → `BrokerResourceLock::acquire`
 返回 `nullptr` → 整个 broker 创建失败 → 上层翻译成 `Zhulong_ERR_IO`。
@@ -57,9 +57,9 @@ bool DmaBuffer::sync_start(uint64_t flags) {
 
 ### 2.3 共享库后缀、可执行后缀从单一常量派生
 
-| 平台 | 插件后缀 |
-| --- | --- |
-| Linux | `.so` |
+| 平台  | 插件后缀 |
+| ----- | -------- |
+| Linux | `.so`    |
 | macOS | `.dylib` |
 
 `FacePluginLoader` 的候选路径表曾全部写成 `.so`，macOS 上 `dlopen` 永远 miss → `extract` 一路 `UNSUPPORTED`，
@@ -68,10 +68,10 @@ bool DmaBuffer::sync_start(uint64_t flags) {
 
 ### 2.4 内核 socket 缓冲区默认值不能假设
 
-| 平台 | `AF_UNIX` 默认 `SO_SNDBUF` |
-| --- | --- |
-| Linux | ≈ 200KB |
-| macOS | 8KB |
+| 平台  | `AF_UNIX` 默认 `SO_SNDBUF` |
+| ----- | -------------------------- |
+| Linux | ≈ 200KB                    |
+| macOS | 8KB                        |
 
 协议单包上限 `MAX_IPC_PAYLOAD_SIZE` 是 64KB。macOS 上默认缓冲装不下一整条报文，`sendmsg` 撞上 50ms
 `SO_SNDTIMEO` 返回失败 —— **协议内合法的报文被误判成发送失败**。
@@ -85,10 +85,10 @@ bool DmaBuffer::sync_start(uint64_t flags) {
 
 平台相关的 Go 实现通过**文件后缀**分档（`*_linux.go` / `*_other.go`），原生侧的对应逻辑必须与之语义对齐：
 
-| C++ | Go |
-| --- | --- |
-| `kShmSweepDir` 在非 Linux 为 `nullptr` | `orphan_other.go` 的清扫为 no-op |
-| 目录锁集合来自 `resource_dirs()` | `resource_lock_linux.go` 的 `fileID`（major/minor/inode） |
+| C++                                    | Go                                                        |
+| -------------------------------------- | --------------------------------------------------------- |
+| `kShmSweepDir` 在非 Linux 为 `nullptr` | `orphan_other.go` 的清扫为 no-op                          |
+| 目录锁集合来自 `resource_dirs()`       | `resource_lock_linux.go` 的 `fileID`（major/minor/inode） |
 
 两侧锁必须是同一批对象、同一加锁顺序，否则 flock 与清扫器之间会出现竞态。改动任何一侧都要同步另一侧。
 

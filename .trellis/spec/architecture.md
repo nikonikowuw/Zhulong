@@ -48,11 +48,11 @@
 | 能力 | 当前边界 | 详细规范 |
 | --- | --- | --- |
 | Go Host | Fx 生命周期、版本化 SQLite 迁移、认证、摄像机、人员、算法 Runner、storage、audit、task、record 等业务域已实现。 | [Backend index](./backend/index.md) |
-| 媒体 Engine | C ABI 提供流探测、获取/释放、订阅、FrameBroker 和抓拍能力；原生实现包含 RTSP 接入与解码。不是单纯的生命周期 stub。 | [接入合同](./native/ingestion-contract.md)、[插件与 FrameBroker](./native/algo-plugin-contract.md) |
-| 算法与底库 | Runner 支持启动时全量同步及运行期增量同步；推理后端由构建 profile 选择。 | [插件契约](./native/algo-plugin-contract.md)、[硬件后端](./native/hardware-backends.md) |
-| DMA-BUF | 解码帧可经 FrameBroker 传递 DMA-BUF FD；支持路径依赖驱动、格式、设备权限与后端组合。CPU/共享内存路径仍可能复制，host 构建或单元测试不证明目标板上的硬件路径可用。 | [硬件后端](./native/hardware-backends.md)、[插件与 IPC](./native/algo-plugin-contract.md) |
+| 媒体 Engine | C ABI 提供流探测、获取/释放、订阅、FrameBroker 和抓拍能力；原生实现包含 RTSP 接入与解码。不是单纯的生命周期 stub。 | [流水线与接入](./native/pipeline-guidelines.md)、[插件 SDK](./native/algo-plugin-contract.md)、[FrameBroker IPC](./native/frame-broker-ipc.md) |
+| 算法与底库 | Runner 支持启动时全量同步及运行期增量同步；推理后端由构建 profile 选择。 | [插件 SDK](./native/algo-plugin-contract.md)、[FrameBroker IPC](./native/frame-broker-ipc.md)、[硬件后端](./native/hardware-backends.md) |
+| DMA-BUF | 解码帧可经 FrameBroker 传递 DMA-BUF FD；支持路径依赖驱动、格式、设备权限与后端组合。CPU/共享内存路径仍可能复制，host 构建或单元测试不证明目标板上的硬件路径可用。 | [硬件后端](./native/hardware-backends.md)、[FrameBroker IPC](./native/frame-broker-ipc.md) |
 | 感知记录与抓拍 | `StreamHub` 在推理结果 fan-out 前应用区域过滤；record 域负责识别/告警/目标抓拍记录和异步证据图。它不等同于连续视频录像。 | [感知记录与抓拍](./backend/record-guidelines.md)、[摄像机规范](./backend/camera-guidelines.md) |
-| 录像 | **事件录像片段**已交付（告警/识别事件触发，Native GOP 环形缓冲 + 写线程 fMP4，见 `internal/recording`）；支持 Local/S3 可插拔存储与本地 Spool 异步上传；**连续（7×24）录像**尚未实现。 | [Storage](./backend/storage-guidelines.md)、[Filestore](./backend/filestore-guidelines.md)、[Media file](./backend/mediafile-guidelines.md) |
+| 录像 | **事件录像片段**已交付（告警/识别事件触发，Native GOP 环形缓冲 + 写线程 fMP4，见 `internal/recording`）；支持 Local/S3 可插拔存储与本地 Spool 异步上传；**连续（7×24）录像**尚未实现。 | [存储与媒体字节层](./backend/storage-guidelines.md) |
 
 平台兼容性、量化类型、驱动版本与实测数据必须引用具体 profile、SDK/BSP 和验证条件。主机测试通过不代表目标板硬件路径已验证。
 

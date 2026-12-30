@@ -10,8 +10,9 @@
 | --- | --- | --- | --- |
 | **系统架构** | [architecture.md](./architecture.md) | 稳定拓扑、交付模型、当前实现边界与跨层职责 | 跨层设计与全局规划 |
 | **跨语言命名** | [naming-guidelines.md](./naming-guidelines.md) | 文件、CLI 命令/参数、函数/方法、变量及领域术语 | 新增、重命名或评审标识符时 |
-| **Go 后端** | [backend/index.md](./backend/index.md) | 业务分包、Gin 路由、GORM+SQLite、Fx 生命周期、统一错误/日志 | 编写或评审 Go 代码 |
-| **原生 C++/CGO** | [native/index.md](./native/index.md) | C ABI 门面、CGO 指针/内存契约、Node 流水线、有界队列、安全停机 | 音视频、推理及 CGO 开发 |
+| **全栈质量门禁** | [quality-and-gates.md](./quality-and-gates.md) | `make check` / `go-check` / `frontend-check` / `native-test` / `api-docs --dir` 单一来源 | 构建、验证与发版前 |
+| **Go 后端** | [backend/index.md](./backend/index.md) | 横切架构规范（HTTP/DB/错误日志/宿主）与核心业务域契约 | 编写或评审 Go 代码 |
+| **原生 C++/CGO** | [native/index.md](./native/index.md) | C ABI/CGO、流水线与 RTSP 接入、算法 SDK、FrameBroker IPC、硬件后端 | 音视频、推理及 CGO 开发 |
 | **React 前端** | [frontend/index.md](./frontend/index.md) | shadcn-admin 控制台、TanStack Router/Query/Table、OKLCH 主题与三语 i18n | 编写或评审前端组件 |
 | **思考指南** | [guides/index.md](./guides/index.md) | 跨层数据流排查清单、代码复用与单一真实源原则 | 跨多层或抽公共能力时 |
 

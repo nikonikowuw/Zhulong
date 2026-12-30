@@ -88,20 +88,20 @@ web/
 
    ```typescript
    // src/routes/_authenticated/cameras/index.tsx
-   import { createFileRoute } from '@tanstack/react-router'
-   import { z } from 'zod'
-   import { CamerasPage } from '@/features/cameras'
+   import { createFileRoute } from "@tanstack/react-router";
+   import { z } from "zod";
+   import { CamerasPage } from "@/features/cameras";
 
    const camerasSearchSchema = z.object({
      page: z.number().catch(1),
      pageSize: z.number().catch(10),
      search: z.string().optional(),
-   })
+   });
 
-   export const Route = createFileRoute('/_authenticated/cameras/')({
+   export const Route = createFileRoute("/_authenticated/cameras/")({
      validateSearch: (search) => camerasSearchSchema.parse(search),
      component: CamerasPage,
-   })
+   });
    ```
 
 2. **`src/features/<feature>/` 承载核心业务**：
@@ -131,7 +131,7 @@ web/
 2. **跨模块公共导出边界**：
    - 跨业务特性引用必须通过对应特性的门面入口：
      ```typescript
-     import { CameraCard, type Camera } from '@/features/cameras' // ✅ 正确
+     import { CameraCard, type Camera } from "@/features/cameras"; // ✅ 正确
      // ❌ 严禁穿透导入私有路径: '@/features/cameras/components/CameraCard'
      ```
 3. **禁止内部反向循环引用**：

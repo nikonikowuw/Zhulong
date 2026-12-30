@@ -32,6 +32,7 @@ native/
       capture/                  # RTSP 采集与 FFmpeg 所有权管理
       decode/                   # 统一解码节点契约 (IDecodeNode)、工厂、FFmpeg 软解与 MPP 动态装载硬解
       preprocess/               # 分析窗口裁剪 (window_crop)
+      record/                   # 事件录像 fMP4 封装写入器 (fmp4_writer)
       snapshot/                 # 抓拍 JPEG 编码器 (软编与 MPP 硬编)
     pipeline/                   # 顶层引擎、物理流池、有界队列、订阅、音视频归一化、运动检测与帧发布器
     platform/dmabuf/            # DMA-BUF 分配与同步原语
@@ -42,6 +43,7 @@ native/
 ```
 
 > **核心约定**：
+>
 > - `src/common/mpp/mpp_api_types.hpp` 为跨节点共享的 MPP 类型/枚举/函数表镜像，一致性由 `native/tests/mpp_abi_conformance_test.cpp` 编译期断言守护。
 > - 基础构建与主机测试不要求厂商 SDK；可选硬件后端及其专有头文件由 `src/backends/` 隔离，并由对应 profile、SDK/BSP 和目标板环境单独启用与验证。
 > - 新功能未开始前严禁预先创建空目录占位。
@@ -60,7 +62,7 @@ sdk/ (plugin.h / algo.hpp) ➔ src/algorithm/runtime ➔ src/backends/{onnx, rkn
 
 1. **唯一对外公开头文件**：`include/Zhulong/engine.h` 是 Go/CGO **唯一允许引入的原生头文件**，严禁引入 C++ 容器、模板或厂商 SDK 头文件。
 2. **ABI 异常防爆门**：`src/abi` 必须在最外层以 `try { ... } catch (...) { return Zhulong_ERR_INTERNAL; }` 包覆，严禁 C++ 异常穿越到 CGO。
-3. **节点解耦流转**：节点之间通过中立数据契约与有界队列传递不可变包/帧，不直接窥探其他节点内部状态；详见 [接入合同](./ingestion-contract.md) 与 [流水线规范](./pipeline-guidelines.md)。
+3. **节点解耦流转**：节点之间通过中立数据契约与有界队列传递不可变包/帧，不直接窥探其他节点内部状态；详见 [接入合同](./pipeline-guidelines.md) 与 [流水线规范](./pipeline-guidelines.md)。
 4. **厂商 SDK 物理隔离**：特定 NPU/GPU 专有头文件只能在 `src/backends/` 内引用，严禁污染核心流水线与公开头文件契约。
 
 ---
@@ -70,12 +72,12 @@ sdk/ (plugin.h / algo.hpp) ➔ src/algorithm/runtime ➔ src/backends/{onnx, rkn
 `src/nodes/**` 内部统一使用 `snake_case`，与节点层契约头 `decoder.hpp` 的 `decode_ok` /
 `decode_again` / `decode_backend_failure` 以及 `frame.hpp` 的 `frame_plane_count` 保持一致：
 
-| 种类 | 规则 | 示例 |
-| --- | --- | --- |
-| 常量 | `snake_case`，`constexpr` | `max_sessions`、`packet_retry_sleep_us`、`stride_align` |
-| 枚举值（`enum class`） | `snake_case` | `DecoderBackend::automatic`、`JpegBackendKind::hardware`、`DmaState::validated` |
-| 类型 / 成员 | `PascalCase` / `trailing_underscore_` | `MppDecodeNode`、`stream_id_` |
-| 厂商 ABI 名 | **沿用原名**，不改写 | `MPP_FMT_YUV420SP`、`MPP_ERR_BUFFER_FULL`、`MPP_VIDEO_CodingHEVC` |
+| 种类                   | 规则                                  | 示例                                                                            |
+| ---------------------- | ------------------------------------- | ------------------------------------------------------------------------------- |
+| 常量                   | `snake_case`，`constexpr`             | `max_sessions`、`packet_retry_sleep_us`、`stride_align`                         |
+| 枚举值（`enum class`） | `snake_case`                          | `DecoderBackend::automatic`、`JpegBackendKind::hardware`、`DmaState::validated` |
+| 类型 / 成员            | `PascalCase` / `trailing_underscore_` | `MppDecodeNode`、`stream_id_`                                                   |
+| 厂商 ABI 名            | **沿用原名**，不改写                  | `MPP_FMT_YUV420SP`、`MPP_ERR_BUFFER_FULL`、`MPP_VIDEO_CodingHEVC`               |
 
 - ⚠️ **厂商 ABI 常量必须与 BSP 头逐字一致**（枚举名/数值都对）：它们是指令字，不是风格选择。
   这条与「统一 snake_case」不冲突——`MPP_*` 属于镜像面，不是我们自己起的名字。

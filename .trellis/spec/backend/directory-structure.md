@@ -37,6 +37,7 @@ internal/
   alertpush/                  # 告警多目标推送域 (Webhook / MQTT、过滤、HMAC-SHA256 签名媒体 URL)
   spatial/                    # 2D 空间画布底图、相机点位标定与人员轨迹聚合域
   storage/                    # 边缘媒体存储与动态生命周期 (路径规范、statfs 水位感知、回差清理)
+  filestore/                  # 统一可插拔文件存储层 (local / s3 / memory 后端、槽位热切换与 Key 校验)
   mediafile/                  # 媒体文件只读字节层 (按相对路径取元信息与 Range 传输，无列表)
   network/                    # 异构宿主网络配置与两阶段回滚看门狗模块
   systemtime/                 # 时间同步 (NTP) 与系统时区配置模块
