@@ -81,22 +81,22 @@ func (b *StorageRetentionBridge) AfterPrune(ctx context.Context, prunedUnitIDs [
 			}
 		}
 	}
-	// 2. 原有超期 TTL 对账；失败不阻断第 3 步。
-	if result, err := b.pruner.PruneNow(ctx); err != nil {
-		b.logger.Warn("reconcile perception records after storage cleanup failed", zap.Error(err))
-	} else if result.Total() > 0 {
-		b.logger.Info(
-			"reconciled perception records after storage cleanup",
-			zap.Int64("deleted_rows", result.Total()),
-		)
-	}
-	// 3. 消费 pending（含本轮与历史残留）。
+	// 2. 先消费 pending（含本轮与历史残留），避免随后的 TTL 对账重复 stat 已入队行。
 	if deleted, err := b.pruner.ProcessPendingSnapshotDeletes(ctx, 0); err != nil {
 		b.logger.Warn("process pending snapshot deletes failed", zap.Error(err))
 	} else if deleted > 0 {
 		b.logger.Info(
 			"deleted pending snapshot records",
 			zap.Int64("deleted_rows", deleted),
+		)
+	}
+	// 3. 原有超期 TTL 对账。
+	if result, err := b.pruner.PruneNow(ctx); err != nil {
+		b.logger.Warn("reconcile perception records after storage cleanup failed", zap.Error(err))
+	} else if result.Total() > 0 {
+		b.logger.Info(
+			"reconciled perception records after storage cleanup",
+			zap.Int64("deleted_rows", result.Total()),
 		)
 	}
 }

@@ -1,10 +1,17 @@
 package recording
 
 import (
+	"context"
 	"errors"
 
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 )
+
+// EventClipAttacher updates clip_id and clip_offset_ms on an event row owned by
+// the record domain so recording never writes alarms/recognitions directly.
+type EventClipAttacher interface {
+	AttachClip(ctx context.Context, kind EventKind, eventID, clipID string, offsetMs int64) error
+}
 
 // Attach errors are package-local. Attach* is assembly-time only and may be
 // called once per dependency; it is not safe to call concurrently with a
@@ -13,6 +20,20 @@ var (
 	ErrNilDependency   = errors.New("recording: nil dependency")
 	ErrAlreadyAttached = errors.New("recording: dependency already attached")
 )
+
+// AttachEventClipAttacher installs the cross-domain event clip attachment hook.
+func (s *Service) AttachEventClipAttacher(a EventClipAttacher) error {
+	if a == nil {
+		return ErrNilDependency
+	}
+	s.depsMu.Lock()
+	defer s.depsMu.Unlock()
+	if s.eventAttacher != nil {
+		return ErrAlreadyAttached
+	}
+	s.eventAttacher = a
+	return nil
+}
 
 // AttachRetentionDaysProvider installs the failed-row retention source.
 func (s *Service) AttachRetentionDaysProvider(p RetentionDaysProvider) error {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/database"
+	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"gorm.io/gorm"
 )
 
@@ -154,40 +155,119 @@ func (s *Store) GetClip(ctx context.Context, id string) (*EventClip, error) {
 	return &clip, nil
 }
 
-// eventTable maps an event kind to its table; unknown kinds are rejected so the
-// table name is never derived from caller input.
-func eventTable(kind EventKind) (string, error) {
-	switch kind {
-	case EventKindAlarm:
-		return "alarms", nil
-	case EventKindRecognition:
-		return "recognitions", nil
-	default:
-		return "", fmt.Errorf("%w: unknown event kind %q", ErrInvalidTrigger, kind)
+// ClipsByIDs batch-loads event clips by ID (deduplicated, empty IDs skipped).
+func (s *Store) ClipsByIDs(ctx context.Context, ids []string) (map[string]EventClip, error) {
+	out := make(map[string]EventClip, len(ids))
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
 	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := gorm.G[EventClip](db).
+		Select("id", "path", "codec", "status", "partial", "duration_ms", "storage_backend", "upload_status").
+		Where("id IN ?", unique).
+		Find(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ID] = row
+	}
+	return out, nil
 }
 
-// AttachClip sets clip_id / clip_offset_ms on an event row.
-func (s *Store) AttachClip(ctx context.Context, kind EventKind, eventID, clipID string, offsetMs int64) error {
-	table, err := eventTable(kind)
+// SumUploadedClipBytes returns total size in bytes of uploaded clips on the remote backend.
+func (s *Store) SumUploadedClipBytes(ctx context.Context, backend string) (int64, error) {
+	db, err := s.db(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
+	var totalBytes int64
+	if err := db.Model(&EventClip{}).
+		Select("COALESCE(SUM(size_bytes), 0)").
+		Where("storage_backend = ? AND upload_status = ?", backend, UploadStatusUploaded).
+		Scan(&totalBytes).Error; err != nil {
+		return 0, err
+	}
+	return totalBytes, nil
+}
+
+// ListUploadedClipsAfter pages uploaded remote clips ordered by (started_at ASC, id ASC).
+func (s *Store) ListUploadedClipsAfter(
+	ctx context.Context,
+	backend string,
+	before *time.Time,
+	afterStartedAt *time.Time,
+	afterID string,
+	limit int,
+) ([]EventClip, error) {
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = defaultCleanupBatch
+	}
+	query := db.Model(&EventClip{}).
+		Select("id, path, size_bytes, started_at").
+		Where("storage_backend = ? AND upload_status = ?", backend, UploadStatusUploaded)
+	if before != nil {
+		query = query.Where("started_at < ?", before.UTC())
+	}
+	if afterStartedAt != nil && afterID != "" {
+		t := afterStartedAt.UTC()
+		query = query.Where("(started_at > ?) OR (started_at = ? AND id > ?)", t, t, afterID)
+	}
+	var rows []EventClip
+	if err := query.Order("started_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// ListLocalFinishedClips returns completed or truncated clips still marked as local.
+func (s *Store) ListLocalFinishedClips(ctx context.Context) ([]EventClip, error) {
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := gorm.G[EventClip](db).
+		Select("id", "path").
+		Where("storage_backend = ? AND status IN ?", filestore.BackendLocal, []ClipStatus{ClipStatusCompleted, ClipStatusTruncated}).
+		Order("created_at ASC, id ASC").
+		Find(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query local event clips: %w", err)
+	}
+	return rows, nil
+}
+
+// MarkClipMigrated transitions a local clip row to the remote backend as uploaded.
+func (s *Store) MarkClipMigrated(ctx context.Context, id, backend string) error {
 	db, err := s.db(ctx)
 	if err != nil {
 		return err
 	}
-	res := db.Table(table).Where("id = ?", eventID).Updates(map[string]any{
-		"clip_id":        clipID,
-		"clip_offset_ms": offsetMs,
-	})
-	if res.Error != nil {
-		return fmt.Errorf("attach clip to %s %q: %w", table, eventID, res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("%w: %s %q", ErrEventNotFound, table, eventID)
-	}
-	return nil
+	return db.Model(&EventClip{}).
+		Where("id = ? AND storage_backend = ?", id, filestore.BackendLocal).
+		Updates(map[string]any{
+			"storage_backend": backend,
+			"upload_status":   UploadStatusUploaded,
+		}).Error
 }
 
 // FinishClip writes the terminal state of a clip that is still recording.

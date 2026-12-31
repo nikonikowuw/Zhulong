@@ -12,6 +12,10 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/record"
+	"github.com/nikonikowuw/Zhulong/internal/recording"
+	"github.com/nikonikowuw/Zhulong/internal/spatial"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
 	"go.uber.org/zap"
 )
@@ -277,7 +281,10 @@ func TestAppRemotePruneProviderAndReconciler(t *testing.T) {
 	cfg.RecordingsRetentionDays = 7
 	cfg.SnapshotsRetentionDays = 7
 
-	provider := &appRemotePruneProvider{dbProvider: dbStore}
+	provider := &appRemotePruneProvider{
+		recordStore:    record.NewStore(dbStore),
+		recordingStore: recording.NewStore(dbStore),
+	}
 	plan, err := provider.BuildRemotePrunePlan(ctx, &cfg, now)
 	if err != nil {
 		t.Fatalf("BuildRemotePrunePlan failed: %v", err)
@@ -294,7 +301,7 @@ func TestAppRemotePruneProviderAndReconciler(t *testing.T) {
 		}
 	}
 
-	reconcile := reconcileRemoteDeletedClips(dbStore, zap.NewNop())
+	reconcile := reconcileRemoteDeletedClips(recording.NewStore(dbStore), zap.NewNop())
 	if err := reconcile(ctx, []string{"clip-old"}); err != nil {
 		t.Fatalf("reconcileRemoteDeletedClips failed: %v", err)
 	}
@@ -358,7 +365,12 @@ func TestSQLiteStorageMigrationSource(t *testing.T) {
 		t.Fatalf("insert canvas_map: %v", err)
 	}
 
-	src := newSQLiteStorageMigrationSource(dbStore, map[string]string{
+	src := newSQLiteStorageMigrationSource(storageMigrationSourceStores{
+		recordStore:    record.NewStore(dbStore),
+		recordingStore: recording.NewStore(dbStore),
+		personStore:    person.NewStore(dbStore),
+		spatialStore:   spatial.NewStore(dbStore),
+	}, map[string]string{
 		filestore.NamespaceFaces: filepath.Join(tempDir, "faces"),
 		filestore.NamespaceMaps:  filepath.Join(tempDir, "maps"),
 	})

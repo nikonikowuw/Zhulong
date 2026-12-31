@@ -439,28 +439,23 @@ func (s *Service) DeleteAlgorithm(ctx context.Context, id string) error {
 		}
 	}
 
-	// Delete associated analysis tasks
-	if err := s.store.DeleteTasksByAlgorithm(ctx, algo.ID); err != nil {
-		s.logger.Warn("failed to delete associated tasks for algorithm",
-			zap.String("id", algo.ID),
-			zap.Error(err),
-		)
+	// Delete the DB row first so SQLite's ON DELETE CASCADE removes task_algorithms
+	// atomically with the algorithm row; only remove package files after commit so
+	// a DB failure cannot wipe files or task bindings for a still-installed algorithm.
+	if err := s.store.DeleteAlgorithm(ctx, id); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return apperr.NotFound("ALGORITHM_NOT_FOUND", "Algorithm not found", err)
+		}
+		return apperr.Internal(internalErrorCode, "Failed to delete algorithm from database", err)
 	}
 
-	// Remove files
+	// Remove files (best-effort after DB commit).
 	algoBaseDir := s.rt.IDDir(algo.ID)
 	if err := os.RemoveAll(algoBaseDir); err != nil && !os.IsNotExist(err) {
 		s.logger.Warn("failed to remove algorithm directory on disk",
 			zap.String("path", algoBaseDir),
 			zap.Error(err),
 		)
-	}
-
-	if err := s.store.DeleteAlgorithm(ctx, id); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return apperr.NotFound("ALGORITHM_NOT_FOUND", "Algorithm not found", err)
-		}
-		return apperr.Internal(internalErrorCode, "Failed to delete algorithm from database", err)
 	}
 	return nil
 }

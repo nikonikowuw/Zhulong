@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 // ClipEventKind identifies which event table a clip trigger belongs to.
@@ -152,49 +151,20 @@ func (s *Service) triggerClip(ctx context.Context, trigger ClipTrigger, req Clip
 	return clipID, offset, clipID != ""
 }
 
-// eventClipRow is record's read-only projection of event_clips (owned by internal/recording).
-// record reads it directly instead of importing recording, keeping the dependency one-way.
-type eventClipRow struct {
-	ID         string `gorm:"column:id"`
-	Path       string `gorm:"column:path"`
-	Codec      string `gorm:"column:codec"`
-	Status     string `gorm:"column:status"`
-	Partial    bool   `gorm:"column:partial"`
-	DurationMS int64  `gorm:"column:duration_ms"`
+// ClipMeta is record's read-only view of event_clips metadata supplied by the
+// recording domain (event_clips owner) so record never declares a second model.
+type ClipMeta struct {
+	ID         string
+	Path       string
+	Codec      string
+	Status     string
+	Partial    bool
+	DurationMS int64
 }
 
-func (eventClipRow) TableName() string { return "event_clips" }
-
-// clipRowsByIDs batch-loads clip rows for the given IDs (deduplicated, empty IDs skipped).
-func (s *Store) clipRowsByIDs(ctx context.Context, ids []string) (map[string]eventClipRow, error) {
-	out := make(map[string]eventClipRow, len(ids))
-	unique := make([]string, 0, len(ids))
-	seen := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		unique = append(unique, id)
-	}
-	if len(unique) == 0 {
-		return out, nil
-	}
-	db, err := s.db(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := gorm.G[eventClipRow](db).Where("id IN ?", unique).Find(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range rows {
-		out[row.ID] = row
-	}
-	return out, nil
+// ClipMetaReader batch-loads event clip metadata for record responses.
+type ClipMetaReader interface {
+	ClipsByIDs(ctx context.Context, ids []string) (map[string]ClipMeta, error)
 }
 
 // clipRef is an event row's clip reference.
@@ -207,6 +177,10 @@ type clipRef struct {
 // set(i, info) assigns the projection for item i. A query failure only drops the
 // projections (logged): the list itself must not fail because of clip metadata.
 func (s *Service) attachClipInfos(ctx context.Context, refs []clipRef, set func(i int, info *ClipInfo)) {
+	reader := s.clipMetaReader()
+	if reader == nil {
+		return
+	}
 	ids := make([]string, 0, len(refs))
 	for _, ref := range refs {
 		if ref.clipID != nil {
@@ -216,7 +190,7 @@ func (s *Service) attachClipInfos(ctx context.Context, refs []clipRef, set func(
 	if len(ids) == 0 {
 		return
 	}
-	rows, err := s.store.clipRowsByIDs(ctx, ids)
+	rows, err := reader.ClipsByIDs(ctx, ids)
 	if err != nil {
 		s.logger.Warn("load event clip projections failed", zap.Error(err))
 		return

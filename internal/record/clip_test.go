@@ -64,6 +64,33 @@ func (f *fakeClipTrigger) TriggerClip(_ context.Context, req record.ClipTriggerR
 	return clipID, f.next, nil
 }
 
+func (f *fakeClipTrigger) ClipsByIDs(_ context.Context, ids []string) (map[string]record.ClipMeta, error) {
+	out := make(map[string]record.ClipMeta, len(ids))
+	for _, id := range ids {
+		var row struct {
+			ID         string `gorm:"column:id"`
+			Path       string `gorm:"column:path"`
+			Codec      string `gorm:"column:codec"`
+			Status     string `gorm:"column:status"`
+			Partial    bool   `gorm:"column:partial"`
+			DurationMS int64  `gorm:"column:duration_ms"`
+		}
+		err := f.db.DB().Table("event_clips").Where("id = ?", id).First(&row).Error
+		if err != nil {
+			continue
+		}
+		out[row.ID] = record.ClipMeta{
+			ID:         row.ID,
+			Path:       row.Path,
+			Codec:      row.Codec,
+			Status:     row.Status,
+			Partial:    row.Partial,
+			DurationMS: row.DurationMS,
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeClipTrigger) snapshot() []record.ClipTriggerRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -138,6 +165,7 @@ func TestAlarmClipTriggerAndProjection(t *testing.T) {
 	svc := record.NewServiceWithOptions(store, zap.NewNop(), record.ServiceOptions{
 		ClipTrigger:        trigger,
 		ClipPolicyProvider: clipPolicyMap{"cam_01|algo_01": {PostSeconds: 12}},
+		ClipMetaReader:     trigger,
 	})
 
 	at := time.Date(2026, 10, 16, 16, 0, 0, 0, time.UTC)
@@ -244,6 +272,7 @@ func TestRecognitionClipFilter(t *testing.T) {
 				ClipPolicyProvider: clipPolicyMap{
 					"cam_01|algo_01": {PostSeconds: 10, RecognitionFilter: tt.filter},
 				},
+				ClipMetaReader: trigger,
 			})
 
 			if err := svc.ProcessInferenceResult(ctx, personResult(at, tt.matched, 7)); err != nil {

@@ -1033,3 +1033,31 @@ func (s *Store) GetPersonMetaByExternalID(ctx context.Context, externalID string
 	}
 	return &p, nil
 }
+
+// ListLocalFaces returns face templates whose image files are still marked as local.
+func (s *Store) ListLocalFaces(ctx context.Context) ([]Face, error) {
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := gorm.G[Face](db).
+		Select("id", "image_path").
+		Where("storage_backend = ?", "local").
+		Order("created_at ASC, id ASC").
+		Find(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query local person_faces: %w", err)
+	}
+	return rows, nil
+}
+
+// MarkFaceMigrated transitions a local face template row to the remote backend.
+func (s *Store) MarkFaceMigrated(ctx context.Context, id, backend string) error {
+	db, err := s.db(ctx)
+	if err != nil {
+		return err
+	}
+	return db.Model(&Face{}).
+		Where("id = ? AND storage_backend = ?", id, "local").
+		Update("storage_backend", backend).Error
+}

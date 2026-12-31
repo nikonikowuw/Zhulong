@@ -8,12 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/record"
 	"github.com/nikonikowuw/Zhulong/internal/recording"
+	"github.com/nikonikowuw/Zhulong/internal/spatial"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 const remotePruneQueryLimit = 500
@@ -118,43 +119,19 @@ func (a recordingTargetAdapter) RecordingTarget(ctx context.Context) (recording.
 }
 
 type appRemotePruneProvider struct {
-	dbProvider database.DBProvider
+	recordStore    *record.Store
+	recordingStore *recording.Store
 }
 
-type remoteRecognitionRow struct {
-	ID            string
-	ImagePath     string
-	FaceImagePath string
-	CapturedAt    time.Time
-}
-
-type remoteCaptureRow struct {
-	ID         string
-	ImagePath  string
-	CropPath   string
-	CapturedAt time.Time
-}
-
-type remoteClipRow struct {
-	ID        string
-	Path      string
-	SizeBytes int64
-	StartedAt time.Time
-}
-
-// BuildRemotePrunePlan queries SQLite indexes on storage_backend='s3' records to
-// determine expired and over-quota objects without scanning the remote bucket.
+// BuildRemotePrunePlan delegates to owning stores on storage_backend='s3'
+// records to build expired and over-quota plans without scanning the bucket.
 func (p *appRemotePruneProvider) BuildRemotePrunePlan(
 	ctx context.Context,
 	cfg *storage.StorageConfig,
 	now time.Time,
 ) (storage.RemotePrunePlan, error) {
 	var plan storage.RemotePrunePlan
-	if p == nil || p.dbProvider == nil || cfg == nil {
-		return plan, nil
-	}
-	db := p.dbProvider.DB()
-	if db == nil {
+	if p == nil || cfg == nil {
 		return plan, nil
 	}
 
@@ -179,14 +156,9 @@ func (p *appRemotePruneProvider) BuildRemotePrunePlan(
 	}
 	plan.Expired = append(plan.Expired, expiredClips...)
 
-	if cfg.S3 != nil && cfg.S3.QuotaGB > 0 {
+	if p.recordingStore != nil && cfg.S3 != nil && cfg.S3.QuotaGB > 0 {
 		quotaBytes := cfg.S3.QuotaGB * 1024 * 1024 * 1024
-		var totalBytes int64
-		sumErr := db.WithContext(ctx).
-			Table("event_clips").
-			Select("COALESCE(SUM(size_bytes), 0)").
-			Where("storage_backend = ? AND upload_status = ?", storage.BackendS3, "uploaded").
-			Scan(&totalBytes).Error
+		totalBytes, sumErr := p.recordingStore.SumUploadedClipBytes(ctx, storage.BackendS3)
 		if sumErr != nil {
 			return plan, sumErr
 		}
@@ -207,15 +179,11 @@ func (p *appRemotePruneProvider) queryRecognitions(
 	ctx context.Context,
 	before *time.Time,
 ) ([]storage.RemotePruneUnit, error) {
-	db := p.dbProvider.DB().WithContext(ctx)
-	query := db.Table("recognitions").
-		Select("id, image_path, face_image_path, captured_at").
-		Where("storage_backend = ?", storage.BackendS3)
-	if before != nil {
-		query = query.Where("captured_at < ?", *before)
+	if p.recordStore == nil {
+		return nil, nil
 	}
-	var rows []remoteRecognitionRow
-	if err := query.Order("captured_at ASC, id ASC").Limit(remotePruneQueryLimit).Scan(&rows).Error; err != nil {
+	rows, err := p.recordStore.ListRemoteRecognitions(ctx, storage.BackendS3, before, remotePruneQueryLimit)
+	if err != nil {
 		return nil, err
 	}
 	units := make([]storage.RemotePruneUnit, 0, len(rows))
@@ -238,15 +206,11 @@ func (p *appRemotePruneProvider) queryCaptures(
 	ctx context.Context,
 	before *time.Time,
 ) ([]storage.RemotePruneUnit, error) {
-	db := p.dbProvider.DB().WithContext(ctx)
-	query := db.Table("captures").
-		Select("id, image_path, crop_path, captured_at").
-		Where("storage_backend = ?", storage.BackendS3)
-	if before != nil {
-		query = query.Where("captured_at < ?", *before)
+	if p.recordStore == nil {
+		return nil, nil
 	}
-	var rows []remoteCaptureRow
-	if err := query.Order("captured_at ASC, id ASC").Limit(remotePruneQueryLimit).Scan(&rows).Error; err != nil {
+	rows, err := p.recordStore.ListRemoteCaptures(ctx, storage.BackendS3, before, remotePruneQueryLimit)
+	if err != nil {
 		return nil, err
 	}
 	units := make([]storage.RemotePruneUnit, 0, len(rows))
@@ -269,31 +233,63 @@ func (p *appRemotePruneProvider) queryUploadedClips(
 	ctx context.Context,
 	before *time.Time,
 ) ([]storage.RemotePruneUnit, error) {
-	db := p.dbProvider.DB().WithContext(ctx)
-	query := db.Table("event_clips").
-		Select("id, path, size_bytes, started_at").
-		Where("storage_backend = ? AND upload_status = ?", storage.BackendS3, "uploaded").
-		Where("NOT EXISTS (SELECT 1 FROM alarms WHERE alarms.clip_id = event_clips.id)")
-	if before != nil {
-		query = query.Where("started_at < ?", *before)
+	if p.recordingStore == nil {
+		return nil, nil
 	}
-	var rows []remoteClipRow
-	if err := query.Order("started_at ASC, id ASC").Limit(remotePruneQueryLimit).Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	units := make([]storage.RemotePruneUnit, 0, len(rows))
-	for _, r := range rows {
-		keys := normalizeObjectKeys(filestore.NamespaceRecordings, r.Path)
-		if len(keys) == 0 {
-			continue
+	units := make([]storage.RemotePruneUnit, 0)
+	var afterStartedAt *time.Time
+	afterID := ""
+	for len(units) < remotePruneQueryLimit {
+		rows, err := p.recordingStore.ListUploadedClipsAfter(
+			ctx,
+			storage.BackendS3,
+			before,
+			afterStartedAt,
+			afterID,
+			remotePruneQueryLimit,
+		)
+		if err != nil {
+			return nil, err
 		}
-		units = append(units, storage.RemotePruneUnit{
-			ID:        "clip:" + r.ID,
-			ClipID:    r.ID,
-			Keys:      keys,
-			SizeBytes: max(r.SizeBytes, int64(0)),
-			CreatedAt: r.StartedAt,
-		})
+		if len(rows) == 0 {
+			break
+		}
+		ids := make([]string, 0, len(rows))
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		var protected map[string]bool
+		if p.recordStore != nil {
+			protected, err = p.recordStore.ReferencedClipIDs(ctx, ids, nil)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, r := range rows {
+			if protected[r.ID] {
+				continue
+			}
+			keys := normalizeObjectKeys(filestore.NamespaceRecordings, r.Path)
+			if len(keys) == 0 {
+				continue
+			}
+			units = append(units, storage.RemotePruneUnit{
+				ID:        "clip:" + r.ID,
+				ClipID:    r.ID,
+				Keys:      keys,
+				SizeBytes: max(r.SizeBytes, int64(0)),
+				CreatedAt: r.StartedAt,
+			})
+			if len(units) >= remotePruneQueryLimit {
+				break
+			}
+		}
+		if len(rows) < remotePruneQueryLimit {
+			break
+		}
+		last := rows[len(rows)-1].StartedAt
+		afterStartedAt = &last
+		afterID = rows[len(rows)-1].ID
 	}
 	return units, nil
 }
@@ -322,30 +318,26 @@ func normalizeObjectKeys(defaultNamespace string, rawPaths ...string) []string {
 const clipReconcileBatchSize = 200
 
 func reconcileRemoteDeletedClips(
-	dbProvider database.DBProvider,
+	recordingStore *recording.Store,
 	logger *zap.Logger,
 ) storage.RemoteClipReconciler {
-	return reconcileDeletedClips(dbProvider, logger, "reconciled pruned remote event clips")
+	return reconcileDeletedClips(recordingStore, logger, "reconciled pruned remote event clips")
 }
 
 func reconcileEmergencyDeletedClips(
-	dbProvider database.DBProvider,
+	recordingStore *recording.Store,
 	logger *zap.Logger,
 ) storage.RemoteClipReconciler {
-	return reconcileDeletedClips(dbProvider, logger, "reconciled emergency-evicted event clips")
+	return reconcileDeletedClips(recordingStore, logger, "reconciled emergency-evicted event clips")
 }
 
 func reconcileDeletedClips(
-	dbProvider database.DBProvider,
+	recordingStore *recording.Store,
 	logger *zap.Logger,
 	logMessage string,
 ) storage.RemoteClipReconciler {
 	return func(ctx context.Context, clipIDs []string) error {
-		if len(clipIDs) == 0 || dbProvider == nil {
-			return nil
-		}
-		db := dbProvider.DB()
-		if db == nil {
+		if len(clipIDs) == 0 || recordingStore == nil {
 			return nil
 		}
 		unique := make([]string, 0, len(clipIDs))
@@ -363,15 +355,15 @@ func reconcileDeletedClips(
 		if len(unique) == 0 {
 			return nil
 		}
-		var empty remoteClipRow
 		var total int64
 		for start := 0; start < len(unique); start += clipReconcileBatchSize {
 			end := min(start+clipReconcileBatchSize, len(unique))
-			res := db.WithContext(ctx).Table("event_clips").Where("id IN ?", unique[start:end]).Delete(&empty)
-			if res.Error != nil {
-				return res.Error
+			// recording.Store.DeleteClips enforces status <> 'recording'.
+			n, err := recordingStore.DeleteClips(ctx, unique[start:end])
+			if err != nil {
+				return err
 			}
-			total += res.RowsAffected
+			total += n
 		}
 		if total > 0 && logger != nil {
 			logger.Info(logMessage, zap.Int64("deleted_rows", total))
@@ -380,13 +372,20 @@ func reconcileDeletedClips(
 	}
 }
 
+type storageMigrationSourceStores struct {
+	recordStore    *record.Store
+	recordingStore *recording.Store
+	personStore    *person.Store
+	spatialStore   *spatial.Store
+}
+
 type sqliteStorageMigrationSource struct {
-	dbProvider     database.DBProvider
+	stores         storageMigrationSourceStores
 	namespaceRoots map[string]string
 }
 
 func newSQLiteStorageMigrationSource(
-	dbProvider database.DBProvider,
+	stores storageMigrationSourceStores,
 	namespaceRoots map[string]string,
 ) storage.MigrationSource {
 	copied := make(map[string]string, len(namespaceRoots))
@@ -394,7 +393,7 @@ func newSQLiteStorageMigrationSource(
 		copied[k] = v
 	}
 	return &sqliteStorageMigrationSource{
-		dbProvider:     dbProvider,
+		stores:         stores,
 		namespaceRoots: copied,
 	}
 }
@@ -408,136 +407,74 @@ func (s *sqliteStorageMigrationSource) NamespaceRoots() map[string]string {
 }
 
 func (s *sqliteStorageMigrationSource) ListLocalAssets(ctx context.Context) ([]storage.MigrationAsset, error) {
-	if s.dbProvider == nil {
-		return nil, nil
-	}
-	db := s.dbProvider.DB()
-	if db == nil {
-		return nil, nil
-	}
-
 	assets := make([]storage.MigrationAsset, 0)
-	var err error
-	if assets, err = appendLocalSnapshotAssets(ctx, db, assets); err != nil {
-		return nil, err
+	if s.stores.recordStore != nil {
+		recs, err := s.stores.recordStore.ListLocalRecognitions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range recs {
+			keys := normalizeObjectKeys(filestore.NamespaceSnapshots, r.ImagePath, r.FaceImagePath)
+			if len(keys) > 0 {
+				assets = append(assets, storage.MigrationAsset{Table: "recognitions", ID: r.ID, Keys: keys})
+			}
+		}
+		caps, err := s.stores.recordStore.ListLocalCaptures(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range caps {
+			keys := normalizeObjectKeys(filestore.NamespaceSnapshots, c.ImagePath, c.CropPath)
+			if len(keys) > 0 {
+				assets = append(assets, storage.MigrationAsset{Table: "captures", ID: c.ID, Keys: keys})
+			}
+		}
+		alarms, err := s.stores.recordStore.ListLocalAlarms(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range alarms {
+			keys := normalizeObjectKeys(filestore.NamespaceSnapshots, a.ImagePath, a.CropPath)
+			if len(keys) > 0 {
+				assets = append(assets, storage.MigrationAsset{Table: "alarms", ID: a.ID, Keys: keys})
+			}
+		}
 	}
-	if assets, err = appendLocalClipAssets(ctx, db, assets); err != nil {
-		return nil, err
+	if s.stores.recordingStore != nil {
+		clips, err := s.stores.recordingStore.ListLocalFinishedClips(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range clips {
+			keys := normalizeObjectKeys(filestore.NamespaceRecordings, c.Path)
+			if len(keys) > 0 {
+				assets = append(assets, storage.MigrationAsset{Table: "event_clips", ID: c.ID, Keys: keys, IsClip: true})
+			}
+		}
 	}
-	if assets, err = appendLocalNamespacedAssets(ctx, db, assets); err != nil {
-		return nil, err
+	if s.stores.personStore != nil {
+		faces, err := s.stores.personStore.ListLocalFaces(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range faces {
+			if key := normalizeNamespacedKey(f.ImagePath, filestore.NamespaceFaces); key != "" {
+				assets = append(assets, storage.MigrationAsset{Table: "person_faces", ID: f.ID, Keys: []string{key}})
+			}
+		}
+	}
+	if s.stores.spatialStore != nil {
+		maps, err := s.stores.spatialStore.ListLocalMaps(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range maps {
+			if key := normalizeNamespacedKey(m.ImagePath, filestore.NamespaceMaps); key != "" {
+				assets = append(assets, storage.MigrationAsset{Table: "canvas_maps", ID: m.ID, Keys: []string{key}})
+			}
+		}
 	}
 	return assets, nil
-}
-
-func appendLocalSnapshotAssets(
-	ctx context.Context,
-	db *gorm.DB,
-	out []storage.MigrationAsset,
-) ([]storage.MigrationAsset, error) {
-	type recRow struct {
-		ID            string `gorm:"column:id"`
-		ImagePath     string `gorm:"column:image_path"`
-		FaceImagePath string `gorm:"column:face_image_path"`
-	}
-	var recs []recRow
-	if err := db.WithContext(ctx).Table("recognitions").
-		Select("id, image_path, face_image_path").
-		Where("storage_backend = ?", "local").
-		Order("captured_at ASC, id ASC").
-		Find(&recs).Error; err != nil {
-		return nil, fmt.Errorf("query local recognitions: %w", err)
-	}
-	for _, r := range recs {
-		keys := normalizeObjectKeys(filestore.NamespaceSnapshots, r.ImagePath, r.FaceImagePath)
-		if len(keys) > 0 {
-			out = append(out, storage.MigrationAsset{Table: "recognitions", ID: r.ID, Keys: keys})
-		}
-	}
-
-	type dualRow struct {
-		ID        string `gorm:"column:id"`
-		ImagePath string `gorm:"column:image_path"`
-		CropPath  string `gorm:"column:crop_path"`
-	}
-	for _, table := range []string{"captures", "alarms"} {
-		var rows []dualRow
-		if err := db.WithContext(ctx).Table(table).
-			Select("id, image_path, crop_path").
-			Where("storage_backend = ?", "local").
-			Order("captured_at ASC, id ASC").
-			Find(&rows).Error; err != nil {
-			return nil, fmt.Errorf("query local %s: %w", table, err)
-		}
-		for _, row := range rows {
-			keys := normalizeObjectKeys(filestore.NamespaceSnapshots, row.ImagePath, row.CropPath)
-			if len(keys) > 0 {
-				out = append(out, storage.MigrationAsset{Table: table, ID: row.ID, Keys: keys})
-			}
-		}
-	}
-	return out, nil
-}
-
-func appendLocalClipAssets(
-	ctx context.Context,
-	db *gorm.DB,
-	out []storage.MigrationAsset,
-) ([]storage.MigrationAsset, error) {
-	type clipRow struct {
-		ID   string `gorm:"column:id"`
-		Path string `gorm:"column:path"`
-	}
-	var clips []clipRow
-	if err := db.WithContext(ctx).Table("event_clips").
-		Select("id, path").
-		Where("storage_backend = ? AND status IN ?", "local", []string{"completed", "truncated"}).
-		Order("created_at ASC, id ASC").
-		Find(&clips).Error; err != nil {
-		return nil, fmt.Errorf("query local event clips: %w", err)
-	}
-	for _, c := range clips {
-		keys := normalizeObjectKeys(filestore.NamespaceRecordings, c.Path)
-		if len(keys) > 0 {
-			out = append(out, storage.MigrationAsset{Table: "event_clips", ID: c.ID, Keys: keys, IsClip: true})
-		}
-	}
-	return out, nil
-}
-
-func appendLocalNamespacedAssets(
-	ctx context.Context,
-	db *gorm.DB,
-	out []storage.MigrationAsset,
-) ([]storage.MigrationAsset, error) {
-	type pathRow struct {
-		ID        string `gorm:"column:id"`
-		ImagePath string `gorm:"column:image_path"`
-	}
-	specs := []struct {
-		table     string
-		namespace string
-	}{
-		{table: "person_faces", namespace: filestore.NamespaceFaces},
-		{table: "canvas_maps", namespace: filestore.NamespaceMaps},
-	}
-	for _, spec := range specs {
-		var rows []pathRow
-		if err := db.WithContext(ctx).Table(spec.table).
-			Select("id, image_path").
-			Where("storage_backend = ?", "local").
-			Order("created_at ASC, id ASC").
-			Find(&rows).Error; err != nil {
-			return nil, fmt.Errorf("query local %s: %w", spec.table, err)
-		}
-		for _, row := range rows {
-			key := normalizeNamespacedKey(row.ImagePath, spec.namespace)
-			if key != "" {
-				out = append(out, storage.MigrationAsset{Table: spec.table, ID: row.ID, Keys: []string{key}})
-			}
-		}
-	}
-	return out, nil
 }
 
 func normalizeNamespacedKey(raw, namespace string) string {
@@ -554,27 +491,27 @@ func normalizeNamespacedKey(raw, namespace string) string {
 }
 
 func (s *sqliteStorageMigrationSource) MarkAssetMigrated(ctx context.Context, asset storage.MigrationAsset) error {
-	if s.dbProvider == nil {
-		return nil
-	}
-	db := s.dbProvider.DB()
-	if db == nil {
-		return nil
-	}
 	switch asset.Table {
-	case "recognitions", "captures", "alarms", "person_faces", "canvas_maps":
-		return db.WithContext(ctx).
-			Table(asset.Table).
-			Where("id = ?", asset.ID).
-			Update("storage_backend", "s3").Error
+	case "recognitions", "captures", "alarms":
+		if s.stores.recordStore == nil {
+			return fmt.Errorf("record store unavailable for migration table %q", asset.Table)
+		}
+		return s.stores.recordStore.MarkSnapshotMigrated(ctx, asset.Table, asset.ID, storage.BackendS3)
+	case "person_faces":
+		if s.stores.personStore == nil {
+			return fmt.Errorf("person store unavailable for migration table %q", asset.Table)
+		}
+		return s.stores.personStore.MarkFaceMigrated(ctx, asset.ID, storage.BackendS3)
+	case "canvas_maps":
+		if s.stores.spatialStore == nil {
+			return fmt.Errorf("spatial store unavailable for migration table %q", asset.Table)
+		}
+		return s.stores.spatialStore.MarkMapMigrated(ctx, asset.ID, storage.BackendS3)
 	case "event_clips":
-		return db.WithContext(ctx).
-			Table("event_clips").
-			Where("id = ?", asset.ID).
-			Updates(map[string]any{
-				"storage_backend": "s3",
-				"upload_status":   recording.UploadStatusUploaded,
-			}).Error
+		if s.stores.recordingStore == nil {
+			return fmt.Errorf("recording store unavailable for migration table %q", asset.Table)
+		}
+		return s.stores.recordingStore.MarkClipMigrated(ctx, asset.ID, storage.BackendS3)
 	default:
 		return fmt.Errorf("unsupported migration table %q", asset.Table)
 	}

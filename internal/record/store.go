@@ -1027,3 +1027,182 @@ func (s *Store) ClearRecordSnapshotPaths(ctx context.Context, table, id string) 
 		return fmt.Errorf("clear snapshot paths: unsupported table %q", table)
 	}
 }
+
+// ClearRecordSnapshotColumn clears a single failed output column on a record
+// row when snapshot capture partially succeeds (e.g., full frame saved, crop
+// failed) so no dangling path remains in SQLite.
+func (s *Store) ClearRecordSnapshotColumn(ctx context.Context, table, id, column string) error {
+	if id == "" {
+		return nil
+	}
+	db, err := s.db(ctx)
+	if err != nil {
+		return err
+	}
+	switch table {
+	case tableCaptures:
+		if column != "image_path" && column != "crop_path" {
+			return fmt.Errorf("clear snapshot column: unsupported column %q for %s", column, table)
+		}
+		return db.Model(&Capture{}).Where("id = ?", id).Update(column, "").Error
+	case tableAlarms:
+		if column != "image_path" && column != "crop_path" {
+			return fmt.Errorf("clear snapshot column: unsupported column %q for %s", column, table)
+		}
+		return db.Model(&Alarm{}).Where("id = ?", id).Update(column, "").Error
+	case tableRecognitions:
+		if column != "image_path" && column != "face_image_path" {
+			return fmt.Errorf("clear snapshot column: unsupported column %q for %s", column, table)
+		}
+		return db.Model(&Recognition{}).Where("id = ?", id).Update(column, "").Error
+	default:
+		return fmt.Errorf("clear snapshot column: unsupported table %q", table)
+	}
+}
+
+// ErrClipEventNotFound reports that the target alarm or recognition row does not
+// exist when attaching an event clip.
+var ErrClipEventNotFound = errors.New("record: clip event not found")
+
+// AttachClip binds an event_clips ID and offset to an alarm or recognition row.
+func (s *Store) AttachClip(ctx context.Context, kind, eventID, clipID string, offsetMS int64) error {
+	db, err := s.db(ctx)
+	if err != nil {
+		return err
+	}
+	var res *gorm.DB
+	switch kind {
+	case tableAlarms, "alarm":
+		res = db.Model(&Alarm{}).Where("id = ?", eventID).Updates(map[string]any{
+			"clip_id":        clipID,
+			"clip_offset_ms": offsetMS,
+		})
+	case tableRecognitions, "recognition":
+		res = db.Model(&Recognition{}).Where("id = ?", eventID).Updates(map[string]any{
+			"clip_id":        clipID,
+			"clip_offset_ms": offsetMS,
+		})
+	default:
+		return fmt.Errorf("attach clip: unknown event kind %q", kind)
+	}
+	if res.Error != nil {
+		return fmt.Errorf("attach clip to %s %q: %w", kind, eventID, res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: %s %q", ErrClipEventNotFound, kind, eventID)
+	}
+	return nil
+}
+
+// ListRemoteRecognitions returns recognitions stored on backend, optionally captured before before.
+func (s *Store) ListRemoteRecognitions(ctx context.Context, backend string, before *time.Time, limit int) ([]Recognition, error) {
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := db.Model(&Recognition{}).
+		Select("id, image_path, face_image_path, captured_at").
+		Where("storage_backend = ?", backend)
+	if before != nil {
+		query = query.Where("captured_at < ?", *before)
+	}
+	var rows []Recognition
+	if err := query.Order("captured_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// ListRemoteCaptures returns captures stored on backend, optionally captured before before.
+func (s *Store) ListRemoteCaptures(ctx context.Context, backend string, before *time.Time, limit int) ([]Capture, error) {
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := db.Model(&Capture{}).
+		Select("id, image_path, crop_path, captured_at").
+		Where("storage_backend = ?", backend)
+	if before != nil {
+		query = query.Where("captured_at < ?", *before)
+	}
+	var rows []Capture
+	if err := query.Order("captured_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// ListLocalRecognitions returns recognition rows whose snapshots are still marked as local.
+func (s *Store) ListLocalRecognitions(ctx context.Context) ([]Recognition, error) {
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rows []Recognition
+	if err := db.Model(&Recognition{}).
+		Select("id, image_path, face_image_path").
+		Where("storage_backend = ?", filestore.BackendLocal).
+		Order("captured_at ASC, id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("query local recognitions: %w", err)
+	}
+	return rows, nil
+}
+
+// ListLocalCaptures returns capture rows whose snapshots are still marked as local.
+func (s *Store) ListLocalCaptures(ctx context.Context) ([]Capture, error) {
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rows []Capture
+	if err := db.Model(&Capture{}).
+		Select("id, image_path, crop_path").
+		Where("storage_backend = ?", filestore.BackendLocal).
+		Order("captured_at ASC, id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("query local captures: %w", err)
+	}
+	return rows, nil
+}
+
+// ListLocalAlarms returns alarm rows whose snapshots are still marked as local.
+func (s *Store) ListLocalAlarms(ctx context.Context) ([]Alarm, error) {
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rows []Alarm
+	if err := db.Model(&Alarm{}).
+		Select("id, image_path, crop_path").
+		Where("storage_backend = ?", filestore.BackendLocal).
+		Order("captured_at ASC, id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("query local alarms: %w", err)
+	}
+	return rows, nil
+}
+
+// MarkSnapshotMigrated transitions a local record row to the remote backend.
+func (s *Store) MarkSnapshotMigrated(ctx context.Context, table, id, backend string) error {
+	db, err := s.db(ctx)
+	if err != nil {
+		return err
+	}
+	switch table {
+	case tableRecognitions:
+		return db.Model(&Recognition{}).
+			Where("id = ? AND storage_backend = ?", id, filestore.BackendLocal).
+			Update("storage_backend", backend).Error
+	case tableCaptures:
+		return db.Model(&Capture{}).
+			Where("id = ? AND storage_backend = ?", id, filestore.BackendLocal).
+			Update("storage_backend", backend).Error
+	case tableAlarms:
+		return db.Model(&Alarm{}).
+			Where("id = ? AND storage_backend = ?", id, filestore.BackendLocal).
+			Update("storage_backend", backend).Error
+	default:
+		return fmt.Errorf("mark snapshot migrated: unsupported table %q", table)
+	}
+}

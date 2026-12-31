@@ -80,6 +80,7 @@ type Service struct {
 	fileChecker    ClipFileChecker
 	fileStore      filestore.Store
 	targetProvider StorageTargetProvider
+	eventAttacher  EventClipAttacher
 
 	// triggerMu serializes trigger → insert → map registration so that an extension
 	// racing a creation on the same camera always finds the clip row and map entry.
@@ -166,6 +167,12 @@ func (s *Service) clipFileChecker() ClipFileChecker {
 	s.depsMu.RLock()
 	defer s.depsMu.RUnlock()
 	return s.fileChecker
+}
+
+func (s *Service) eventClipAttacher() EventClipAttacher {
+	s.depsMu.RLock()
+	defer s.depsMu.RUnlock()
+	return s.eventAttacher
 }
 
 // ActiveClips returns how many clips are tracked as still recording in this process.
@@ -268,7 +275,11 @@ func (s *Service) Trigger(ctx context.Context, req TriggerRequest) (clipID strin
 		return "", 0, err
 	}
 
-	if err := s.store.AttachClip(ctx, req.EventKind, req.EventID, clip.clipID, offsetMs); err != nil {
+	attacher := s.eventClipAttacher()
+	if attacher == nil {
+		return "", 0, ErrClipUnavailable
+	}
+	if err := attacher.AttachClip(ctx, req.EventKind, req.EventID, clip.clipID, offsetMs); err != nil {
 		return "", 0, err
 	}
 	if req.EventKind == EventKindAlarm && storageBackend == filestore.BackendLocal {
@@ -359,8 +370,8 @@ func validateTrigger(req TriggerRequest) error {
 	if req.EventID == "" {
 		return fmt.Errorf("%w: empty event id", ErrInvalidTrigger)
 	}
-	if _, err := eventTable(req.EventKind); err != nil {
-		return err
+	if req.EventKind != EventKindAlarm && req.EventKind != EventKindRecognition {
+		return fmt.Errorf("%w: unknown event kind %q", ErrInvalidTrigger, req.EventKind)
 	}
 	if req.Policy.PostSeconds <= 0 {
 		return fmt.Errorf("%w: post seconds must be positive", ErrInvalidTrigger)

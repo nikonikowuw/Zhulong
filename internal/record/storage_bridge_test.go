@@ -82,7 +82,7 @@ func TestStorageRetentionBridgeAfterPrune(t *testing.T) {
 
 	bridge.AfterPrune(context.Background(), []string{"snap-1", "snap-2"})
 
-	wantCalls := []string{"enqueue", "prune", "pending"}
+	wantCalls := []string{"enqueue", "pending", "prune"}
 	if len(policy.calls) != len(wantCalls) {
 		t.Fatalf("calls = %v, want %v", policy.calls, wantCalls)
 	}
@@ -108,7 +108,7 @@ func TestStorageRetentionBridgeAfterPruneFallsBackToDirectDelete(t *testing.T) {
 
 	bridge.AfterPrune(context.Background(), []string{"snap-1", "snap-2"})
 
-	wantCalls := []string{"enqueue", "direct", "prune", "pending"}
+	wantCalls := []string{"enqueue", "direct", "pending", "prune"}
 	if len(policy.calls) != len(wantCalls) {
 		t.Fatalf("calls = %v, want %v", policy.calls, wantCalls)
 	}
@@ -133,7 +133,7 @@ func TestStorageRetentionBridgeAfterPruneDirectDeleteFailureStillRunsSafetyNet(t
 
 	bridge.AfterPrune(context.Background(), []string{"snap-1"})
 
-	wantCalls := []string{"enqueue", "direct", "prune", "pending"}
+	wantCalls := []string{"enqueue", "direct", "pending", "prune"}
 	if len(policy.calls) != len(wantCalls) {
 		t.Fatalf("calls = %v, want %v", policy.calls, wantCalls)
 	}
@@ -150,7 +150,7 @@ func TestStorageRetentionBridgeAfterPruneEmptySkipsOutbox(t *testing.T) {
 
 	bridge.AfterPrune(context.Background(), nil)
 
-	wantCalls := []string{"prune", "pending"}
+	wantCalls := []string{"pending", "prune"}
 	if len(policy.calls) != len(wantCalls) {
 		t.Fatalf("calls = %v, want %v", policy.calls, wantCalls)
 	}
@@ -161,13 +161,13 @@ func TestStorageRetentionBridgeAfterPruneEmptySkipsOutbox(t *testing.T) {
 	}
 }
 
-func TestStorageRetentionBridgeAfterPruneTTLErrorDoesNotBlockPending(t *testing.T) {
-	policy := &fakeRetentionPolicy{pruneErr: errors.New("ttl failed")}
+func TestStorageRetentionBridgeAfterPrunePendingErrorDoesNotBlockTTL(t *testing.T) {
+	policy := &fakeRetentionPolicy{pendingErr: errors.New("pending failed")}
 	bridge := newTestBridge(policy, &fakeAlarmEvidenceStore{}, nil)
 
 	bridge.AfterPrune(context.Background(), []string{"snap-1"})
 
-	wantCalls := []string{"enqueue", "prune", "pending"}
+	wantCalls := []string{"enqueue", "pending", "prune"}
 	if len(policy.calls) != len(wantCalls) {
 		t.Fatalf("calls = %v, want %v", policy.calls, wantCalls)
 	}

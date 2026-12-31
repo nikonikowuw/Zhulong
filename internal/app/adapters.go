@@ -1295,3 +1295,49 @@ func (a *alertGalleryMediaAdapter) PresignMediaURL(
 	}
 	return urlStr, true, nil
 }
+
+type recordClipMetaAdapter struct {
+	store *recording.Store
+}
+
+func (a recordClipMetaAdapter) ClipsByIDs(ctx context.Context, ids []string) (map[string]record.ClipMeta, error) {
+	if a.store == nil {
+		return map[string]record.ClipMeta{}, nil
+	}
+	rows, err := a.store.ClipsByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]record.ClipMeta, len(rows))
+	for id, row := range rows {
+		out[id] = record.ClipMeta{
+			ID:         row.ID,
+			Path:       row.Path,
+			Codec:      row.Codec,
+			Status:     string(row.Status),
+			Partial:    row.Partial,
+			DurationMS: row.DurationMS,
+		}
+	}
+	return out, nil
+}
+
+type recordingEventAttacherAdapter struct {
+	store *record.Store
+}
+
+func (a recordingEventAttacherAdapter) AttachClip(
+	ctx context.Context,
+	kind recording.EventKind,
+	eventID, clipID string,
+	offsetMs int64,
+) error {
+	if a.store == nil {
+		return recording.ErrClipUnavailable
+	}
+	err := a.store.AttachClip(ctx, string(kind), eventID, clipID, offsetMs)
+	if errors.Is(err, record.ErrClipEventNotFound) {
+		return fmt.Errorf("%w: %v", recording.ErrEventNotFound, err)
+	}
+	return err
+}

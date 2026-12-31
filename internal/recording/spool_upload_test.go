@@ -26,6 +26,12 @@ func (p spoolTargetProvider) RecordingTarget(context.Context) (recording.Storage
 	return p.target, nil
 }
 
+type noopClipAttacher struct{}
+
+func (noopClipAttacher) AttachClip(context.Context, recording.EventKind, string, string, int64) error {
+	return nil
+}
+
 type failingRemoteStore struct {
 	filestore.Store
 	mu     sync.RWMutex
@@ -126,6 +132,9 @@ func TestRecording_SpoolTriggerAsyncUploadAndDrainOnStop(t *testing.T) {
 		},
 	}); err != nil {
 		t.Fatalf("attach target provider: %v", err)
+	}
+	if err := svc.AttachEventClipAttacher(noopClipAttacher{}); err != nil {
+		t.Fatalf("attach event clip attacher: %v", err)
 	}
 
 	if err := svc.Start(ctx); err != nil {
@@ -306,6 +315,9 @@ func TestRecording_RestartRecoveryAndFailedRetry(t *testing.T) {
 		},
 	}); err != nil {
 		t.Fatalf("attach target provider: %v", err)
+	}
+	if err := svc.AttachEventClipAttacher(noopClipAttacher{}); err != nil {
+		t.Fatalf("attach event clip attacher: %v", err)
 	}
 
 	if err := svc.Start(ctx); err != nil {

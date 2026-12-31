@@ -43,6 +43,12 @@ type SnapshotPathCleaner interface {
 	ClearRecordSnapshotPaths(ctx context.Context, table, id string) error
 }
 
+// snapshotColumnCleaner is optionally implemented by stores that support
+// clearing a single failed output column on partial snapshot write failure.
+type snapshotColumnCleaner interface {
+	ClearRecordSnapshotColumn(ctx context.Context, table, id, column string) error
+}
+
 // snapshotOutput 描述一张输出图的目标位置。
 type snapshotOutput struct {
 	// boxIndex 为 -1 表示全幅图，>=0 表示 boxes[boxIndex] 的裁剪图。
@@ -362,8 +368,11 @@ func (s *SnapshotStore) run(job snapshotJob) {
 	}
 
 	written := s.writeOutputs(job, store, images)
-	if len(written) == 0 {
+	switch {
+	case len(written) == 0:
 		s.clearRecordPaths(job)
+	case len(written) < len(job.outputs):
+		s.clearFailedOutputColumns(job, written)
 	}
 	s.notifyObserver(job, written)
 }
@@ -533,6 +542,48 @@ func (s *SnapshotStore) clearRecordPaths(job snapshotJob) {
 			zap.String("id", job.targetID),
 			zap.Error(err),
 		)
+	}
+}
+
+// clearFailedOutputColumns clears only the output column(s) that failed to
+// write during a partially successful snapshot capture so no dangling path stays
+// in SQLite.
+func (s *SnapshotStore) clearFailedOutputColumns(job snapshotJob, written map[string]struct{}) {
+	cleaner, ok := s.pathCleaner().(snapshotColumnCleaner)
+	if !ok || job.targetTable == "" || job.targetID == "" {
+		return
+	}
+	for _, out := range job.outputs {
+		if _, saved := written[out.relPath]; saved {
+			continue
+		}
+		column := snapshotColumnForOutput(job.targetTable, out.boxIndex)
+		if column == "" {
+			continue
+		}
+		if err := cleaner.ClearRecordSnapshotColumn(context.Background(), job.targetTable, job.targetID, column); err != nil {
+			s.logger.Warn(
+				"clear failed snapshot output column failed",
+				zap.String("table", job.targetTable),
+				zap.String("id", job.targetID),
+				zap.String("column", column),
+				zap.Error(err),
+			)
+		}
+	}
+}
+
+func snapshotColumnForOutput(table string, boxIndex int) string {
+	if boxIndex < 0 {
+		return "image_path"
+	}
+	switch table {
+	case tableRecognitions:
+		return "face_image_path"
+	case tableCaptures, tableAlarms:
+		return "crop_path"
+	default:
+		return ""
 	}
 }
 

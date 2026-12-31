@@ -69,6 +69,7 @@ type Service struct {
 	alarmListener AlarmListener
 	clipTrigger   ClipTrigger
 	clipPolicies  ClipPolicyProvider
+	clipMeta      ClipMetaReader
 
 	pendingMu     sync.Mutex
 	pendingAlarms map[string]*pendingAlarmEntry
@@ -84,6 +85,7 @@ type Service struct {
 type ServiceOptions struct {
 	ClipTrigger        ClipTrigger
 	ClipPolicyProvider ClipPolicyProvider
+	ClipMetaReader     ClipMetaReader
 }
 
 // NewService creates a new record Service without optional collaborators.
@@ -106,7 +108,14 @@ func NewServiceWithOptions(store *Store, logger *zap.Logger, opts ServiceOptions
 		pendingAlarms: map[string]*pendingAlarmEntry{},
 		clipTrigger:   opts.ClipTrigger,
 		clipPolicies:  opts.ClipPolicyProvider,
+		clipMeta:      opts.ClipMetaReader,
 	}
+}
+
+func (s *Service) clipMetaReader() ClipMetaReader {
+	s.depsMu.RLock()
+	defer s.depsMu.RUnlock()
+	return s.clipMeta
 }
 
 // snapshotSink 返回已注入的抓拍落盘组件（未注入时为 nil）。

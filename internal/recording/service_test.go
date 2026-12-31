@@ -3,6 +3,7 @@ package recording_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,7 +143,32 @@ func newEnv(t *testing.T) *env {
 		CleanupInitialDelay: time.Hour,
 		Now:                 func() time.Time { return e.now },
 	})
+	if err := e.svc.AttachEventClipAttacher(sqlEventClipAttacher{db: e.db}); err != nil {
+		t.Fatalf("attach event clip attacher: %v", err)
+	}
 	return e
+}
+
+type sqlEventClipAttacher struct {
+	db *database.Store
+}
+
+func (a sqlEventClipAttacher) AttachClip(_ context.Context, kind recording.EventKind, eventID, clipID string, offsetMs int64) error {
+	table := "alarms"
+	if kind == recording.EventKindRecognition {
+		table = "recognitions"
+	}
+	res := a.db.DB().Table(table).Where("id = ?", eventID).Updates(map[string]any{
+		"clip_id":        clipID,
+		"clip_offset_ms": offsetMs,
+	})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: %s %q", recording.ErrEventNotFound, table, eventID)
+	}
+	return nil
 }
 
 func (e *env) insertAlarm(id, cameraID string) {
@@ -287,6 +313,9 @@ func TestTriggerResolvesRelativeMediaRootToAbsolutePath(t *testing.T) {
 		CleanupInitialDelay: time.Hour,
 		Now:                 func() time.Time { return e.now },
 	})
+	if err := e.svc.AttachEventClipAttacher(sqlEventClipAttacher{db: e.db}); err != nil {
+		t.Fatalf("attach event clip attacher: %v", err)
+	}
 	e.insertAlarm("alarm_rel", "cam_01")
 
 	if _, _, err := e.svc.Trigger(context.Background(), alarmTrigger("alarm_rel")); err != nil {
@@ -649,10 +678,10 @@ func TestCleanupOnce(t *testing.T) {
 	mk("C4FAILOLD", recording.ClipStatusFailed, e.now.Add(-40*24*time.Hour))
 	mk("C5FAILNEW", recording.ClipStatusFailed, e.now.Add(-time.Hour))
 
-	if err := e.store.AttachClip(ctx, recording.EventKindRecognition, "rec_gone", gone.ID, 100); err != nil {
+	if err := e.db.DB().Table("recognitions").Where("id = ?", "rec_gone").Updates(map[string]any{"clip_id": gone.ID, "clip_offset_ms": 100}).Error; err != nil {
 		t.Fatalf("attach: %v", err)
 	}
-	if err := e.store.AttachClip(ctx, recording.EventKindRecognition, "rec_keep", kept.ID, 200); err != nil {
+	if err := e.db.DB().Table("recognitions").Where("id = ?", "rec_keep").Updates(map[string]any{"clip_id": kept.ID, "clip_offset_ms": 200}).Error; err != nil {
 		t.Fatalf("attach: %v", err)
 	}
 
@@ -708,6 +737,9 @@ func TestStopFinalPoll(t *testing.T) {
 		PollInterval:        time.Hour,
 		CleanupInitialDelay: time.Hour,
 	})
+	if err := svc.AttachEventClipAttacher(sqlEventClipAttacher{db: e.db}); err != nil {
+		t.Fatalf("attach event clip attacher: %v", err)
+	}
 	if err := svc.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}

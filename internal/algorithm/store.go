@@ -177,12 +177,3 @@ func (s *Store) DeleteAlgorithm(ctx context.Context, id string) error {
 	}
 	return nil
 }
-
-// DeleteTasksByAlgorithm removes tasks associated with an algorithm upon uninstallation.
-func (s *Store) DeleteTasksByAlgorithm(ctx context.Context, algorithmID string) error {
-	db, err := s.db(ctx)
-	if err != nil {
-		return err
-	}
-	return db.Exec("DELETE FROM task_algorithms WHERE algorithm_id = ?", algorithmID).Error
-}

@@ -19,6 +19,7 @@ import (
 // --- Recording ---
 
 type recordingOut struct {
+	Store     *recording.Store
 	Service   *recording.Service
 	Lifecycle recordingLifecycle
 }
@@ -59,6 +60,7 @@ func provideRecording(p recordingParams) (recordingOut, error) {
 		}
 	}
 	return recordingOut{
+		Store:     store,
 		Service:   svc,
 		Lifecycle: svc,
 	}, nil
@@ -77,14 +79,15 @@ type recordOut struct {
 }
 
 type recordParams struct {
-	DBProvider database.DBProvider
-	StreamHub  *camera.StreamHub
-	Storage    *storage.Service
-	FileStore  *filestore.Manager
-	MediaFiles *mediafile.Service
-	Recording  *recording.Service
-	ClipPolicy *task.ClipPolicyCache
-	Logger     *zap.Logger
+	DBProvider     database.DBProvider
+	StreamHub      *camera.StreamHub
+	Storage        *storage.Service
+	FileStore      *filestore.Manager
+	MediaFiles     *mediafile.Service
+	Recording      *recording.Service
+	RecordingStore *recording.Store
+	ClipPolicy     *task.ClipPolicyCache
+	Logger         *zap.Logger
 }
 
 func provideRecord(p recordParams) (recordOut, error) {
@@ -94,11 +97,16 @@ func provideRecord(p recordParams) (recordOut, error) {
 		clipTrigger = &recordClipTriggerAdapter{svc: p.Recording}
 		clipPolicy = &recordClipPolicyAdapter{cache: p.ClipPolicy}
 	}
+	var clipMeta record.ClipMetaReader
+	if p.RecordingStore != nil {
+		clipMeta = recordClipMetaAdapter{store: p.RecordingStore}
+	}
 
 	comp := record.NewRecordComponents(p.DBProvider, p.Logger, record.RecordOptions{
 		Service: record.ServiceOptions{
 			ClipTrigger:        clipTrigger,
 			ClipPolicyProvider: clipPolicy,
+			ClipMetaReader:     clipMeta,
 		},
 		// 感知记录库表行的保留期与抓拍图 TTL 同源：
 		// 图没了，行就只剩指向空文件的悬空引用。
@@ -109,12 +117,17 @@ func provideRecord(p recordParams) (recordOut, error) {
 			FileChecker:  recordSnapshotFileChecker{media: p.MediaFiles},
 		},
 	})
+	if p.Recording != nil {
+		if err := p.Recording.AttachEventClipAttacher(recordingEventAttacherAdapter{store: comp.Store}); err != nil {
+			return recordOut{}, fmt.Errorf("attach recording event clip attacher: %w", err)
+		}
+	}
 
 	bridge := record.NewStorageRetentionBridge(
 		comp.Pruner,
 		comp.Store,
 		p.Logger,
-		reconcileEmergencyDeletedClips(p.DBProvider, p.Logger),
+		reconcileEmergencyDeletedClips(p.RecordingStore, p.Logger),
 	)
 	// 历史 alarm 图可能没有 .lock；即使补锁尚未完成，storage 也按 alarm ID
 	// 做最后一道失败关闭的保护。

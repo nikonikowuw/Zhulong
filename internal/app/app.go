@@ -127,14 +127,15 @@ func New(config Config) (application *App, err error) {
 	}
 
 	recordComp, err := provideRecord(recordParams{
-		DBProvider: dbComp.Provider,
-		StreamHub:  cameraComp.StreamHub,
-		Storage:    storageComp.Service,
-		FileStore:  storageComp.FileStore,
-		MediaFiles: mediaComp.Service,
-		Recording:  recordingComp.Service,
-		ClipPolicy: taskComp.ClipPolicyCache,
-		Logger:     logRes.Logger,
+		DBProvider:     dbComp.Provider,
+		StreamHub:      cameraComp.StreamHub,
+		Storage:        storageComp.Service,
+		FileStore:      storageComp.FileStore,
+		MediaFiles:     mediaComp.Service,
+		Recording:      recordingComp.Service,
+		RecordingStore: recordingComp.Store,
+		ClipPolicy:     taskComp.ClipPolicyCache,
+		Logger:         logRes.Logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("wire record components: %w", err)
@@ -156,6 +157,16 @@ func New(config Config) (application *App, err error) {
 	}
 
 	spatialComp := provideSpatial(dbComp.Provider, config, storageComp.FileStore, logRes.Logger)
+	if err := attachStorageRemoteDependencies(storageRemoteWiring{
+		storageOut:     storageComp,
+		recordStore:    recordComp.Store,
+		recordingStore: recordingComp.Store,
+		personStore:    personComp.Store,
+		spatialStore:   spatialComp.Store,
+		logger:         logRes.Logger,
+	}); err != nil {
+		return nil, err
+	}
 	apiTokenComp := provideAPIToken(dbComp.Provider, logRes.Logger)
 
 	statusComp := provideStatusSnapshotAdapter(statusSnapshotParams{

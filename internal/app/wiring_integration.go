@@ -29,6 +29,7 @@ import (
 // domain has no server-side consumers of its store/service/handler beyond this
 // wiring root.
 type spatialOut struct {
+	Store           *spatial.Store
 	Lifecycle       spatialLifecycle
 	ProtectedRoutes RouteRegistrar
 	UploadRoutes    RouteRegistrar
@@ -48,6 +49,7 @@ func provideSpatial(
 		spatial.Options{FileStore: fileStore},
 	)
 	return spatialOut{
+		Store:           comps.Store,
 		Lifecycle:       comps.Lifecycle,
 		ProtectedRoutes: comps.ProtectedRoutes,
 		UploadRoutes:    comps.UploadRoutes,

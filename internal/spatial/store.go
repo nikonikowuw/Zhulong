@@ -199,3 +199,23 @@ func (s *Store) QueryPersonRecognitions(ctx context.Context, f TrajectoryFilter)
 	}
 	return points, nil
 }
+
+// ListLocalMaps returns canvas maps whose image files are still marked as local.
+func (s *Store) ListLocalMaps(ctx context.Context) ([]CanvasMap, error) {
+	rows := make([]CanvasMap, 0)
+	if err := s.db(ctx).
+		Select("id, image_path").
+		Where("storage_backend = ?", "local").
+		Order("created_at ASC, id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// MarkMapMigrated transitions a local canvas map row to the remote backend.
+func (s *Store) MarkMapMigrated(ctx context.Context, id, backend string) error {
+	return s.db(ctx).Model(&CanvasMap{}).
+		Where("id = ? AND storage_backend = ?", id, "local").
+		Update("storage_backend", backend).Error
+}

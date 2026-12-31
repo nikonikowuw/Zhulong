@@ -14,6 +14,10 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/gb28181"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/record"
+	"github.com/nikonikowuw/Zhulong/internal/recording"
+	"github.com/nikonikowuw/Zhulong/internal/spatial"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
 )
 
@@ -139,6 +143,9 @@ type storageOut struct {
 	FileStore          *filestore.Manager
 	FileStoreLifecycle fileStoreLifecycle
 	ProtectedRoutes    RouteRegistrar
+	namespaceRoots     map[string]string
+	mountInspector     *filestoreMountInspectorAdapter
+	asyncJobs          *asyncjob.Service
 }
 
 type storageParams struct {
@@ -179,22 +186,6 @@ func provideStorage(p storageParams) (storageOut, error) {
 		Logger:        p.Logger,
 	})
 
-	if err := comp.Service.AttachRemoteDependencies(storage.RemoteDependencies{
-		Store:           fsMgr,
-		PruneProvider:   &appRemotePruneProvider{dbProvider: p.DBProvider},
-		ClipReconciler:  reconcileRemoteDeletedClips(p.DBProvider, p.Logger),
-		MigrationSource: newSQLiteStorageMigrationSource(p.DBProvider, namespaceRoots),
-		AsyncJobs:       p.AsyncJobs,
-		ConfigChanged: makeFileStoreConfigSync(fileStoreConfigSyncDeps{
-			mgr:            fsMgr,
-			svc:            comp.Service,
-			namespaceRoots: namespaceRoots,
-			inspector:      mountInspector,
-			logger:         p.Logger,
-		}),
-	}); err != nil {
-		return storageOut{}, fmt.Errorf("attach storage remote dependencies: %w", err)
-	}
 	if p.AsyncJobs != nil {
 		p.AsyncJobs.RegisterHandler(comp.MigrationHandler)
 	}
@@ -209,7 +200,47 @@ func provideStorage(p storageParams) (storageOut, error) {
 		FileStore:          fsMgr,
 		FileStoreLifecycle: fsMgr,
 		ProtectedRoutes:    comp.ProtectedRoutes,
+		namespaceRoots:     namespaceRoots,
+		mountInspector:     mountInspector,
+		asyncJobs:          p.AsyncJobs,
 	}, nil
+}
+
+type storageRemoteWiring struct {
+	storageOut     storageOut
+	recordStore    *record.Store
+	recordingStore *recording.Store
+	personStore    *person.Store
+	spatialStore   *spatial.Store
+	logger         *zap.Logger
+}
+
+func attachStorageRemoteDependencies(p storageRemoteWiring) error {
+	if err := p.storageOut.Service.AttachRemoteDependencies(storage.RemoteDependencies{
+		Store: p.storageOut.FileStore,
+		PruneProvider: &appRemotePruneProvider{
+			recordStore:    p.recordStore,
+			recordingStore: p.recordingStore,
+		},
+		ClipReconciler: reconcileRemoteDeletedClips(p.recordingStore, p.logger),
+		MigrationSource: newSQLiteStorageMigrationSource(storageMigrationSourceStores{
+			recordStore:    p.recordStore,
+			recordingStore: p.recordingStore,
+			personStore:    p.personStore,
+			spatialStore:   p.spatialStore,
+		}, p.storageOut.namespaceRoots),
+		AsyncJobs: p.storageOut.asyncJobs,
+		ConfigChanged: makeFileStoreConfigSync(fileStoreConfigSyncDeps{
+			mgr:            p.storageOut.FileStore,
+			svc:            p.storageOut.Service,
+			namespaceRoots: p.storageOut.namespaceRoots,
+			inspector:      p.storageOut.mountInspector,
+			logger:         p.logger,
+		}),
+	}); err != nil {
+		return fmt.Errorf("attach storage remote dependencies: %w", err)
+	}
+	return nil
 }
 
 // --- Media file ---
