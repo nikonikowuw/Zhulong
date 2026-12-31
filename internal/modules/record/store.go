@@ -997,81 +997,13 @@ func (s *Store) deleteRetentionRows(ctx context.Context, table string, cutoff ti
 }
 
 // GalleryFaceRef is the local identity behind one enrolled face, resolved from the
-// person tables. A zero value means the face is not (or no longer) in the local gallery.
+// person domain via GalleryFaceReader. A zero value means the face is not (or no
+// longer) in the local gallery.
 type GalleryFaceRef struct {
 	ImagePath        string
 	PersonRowID      string
 	PersonExternalID string
 	PersonName       string
-}
-
-// ResolveGalleryFaces maps runner-reported face ids onto their owning person.
-//
-// The lookup is keyed by matched_face_id rather than by the person_id the runner
-// reports. That is deliberate: the IPC payload carries the *external business key*
-// while every recognitions column carries the *internal row id*, so mapping through
-// the payload would either write the wrong value into the foreign key or silently
-// lose records whenever a runner holds a stale gallery. matched_face_id is a primary
-// key of this database, so one JOIN answers both questions at once.
-//
-// Face ids with no local row (deleted between inference and ingest) are absent from
-// the returned map instead of being an error: the caller degrades to an unattributed
-// record, which is still evidence worth keeping.
-func (s *Store) ResolveGalleryFaces(ctx context.Context, faceIDs []string) (map[string]GalleryFaceRef, error) {
-	refs := make(map[string]GalleryFaceRef, len(faceIDs))
-	if len(faceIDs) == 0 {
-		return refs, nil
-	}
-	db, err := s.db(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	unique := make([]string, 0, len(faceIDs))
-	seen := make(map[string]struct{}, len(faceIDs))
-	for _, id := range faceIDs {
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		unique = append(unique, id)
-	}
-	if len(unique) == 0 {
-		return refs, nil
-	}
-
-	type row struct {
-		FaceID           string
-		ImagePath        string
-		PersonRowID      string
-		PersonExternalID *string
-		PersonName       string
-	}
-	var rows []row
-	if err := db.Table("person_faces AS f").
-		Select("f.id AS face_id, f.image_path, f.person_id AS person_row_id, "+
-			"p.person_id AS person_external_id, p.name AS person_name").
-		Joins("JOIN persons AS p ON p.id = f.person_id").
-		Where("f.id IN ?", unique).
-		Scan(&rows).Error; err != nil {
-		return nil, fmt.Errorf("resolve gallery faces: %w", err)
-	}
-
-	for _, r := range rows {
-		ref := GalleryFaceRef{
-			ImagePath:   r.ImagePath,
-			PersonRowID: r.PersonRowID,
-			PersonName:  r.PersonName,
-		}
-		if r.PersonExternalID != nil {
-			ref.PersonExternalID = *r.PersonExternalID
-		}
-		refs[r.FaceID] = ref
-	}
-	return refs, nil
 }
 
 // BackfillPersonExternalID fills in the business-key snapshot of recognitions that
@@ -1307,4 +1239,75 @@ func (s *Store) MarkSnapshotMigrated(ctx context.Context, table, id, backend str
 	default:
 		return fmt.Errorf("mark snapshot migrated: unsupported table %q", table)
 	}
+}
+
+// TrajectoryPoint projects one capture or recognition hit for spatial trajectory reconstruction.
+type TrajectoryPoint struct {
+	CapturedAt time.Time `gorm:"column:captured_at"`
+	CameraID   string    `gorm:"column:camera_id"`
+	CropPath   string    `gorm:"column:crop_path"`
+	ImagePath  string    `gorm:"column:image_path"`
+	Details    string    `gorm:"column:details"`
+	Score      float64   `gorm:"column:score"`
+}
+
+// QueryVehicleTrajectoryPoints retrieves vehicle captures matching the plate substring
+// for the given cameras and inclusive UTC window. It owns the attributes_json schema path.
+func (s *Store) QueryVehicleTrajectoryPoints(
+	ctx context.Context,
+	cameraIDs []string,
+	plateQuery string,
+	start, end time.Time,
+) ([]TrajectoryPoint, error) {
+	if len(cameraIDs) == 0 {
+		return []TrajectoryPoint{}, nil
+	}
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pattern := "%" + database.EscapeLike(plateQuery) + "%"
+	points := []TrajectoryPoint{}
+	err = db.Table(tableCaptures).
+		Select(
+			"camera_id, score, crop_path, image_path, "+
+				"COALESCE(json_extract(attributes_json, '$.plate_number'), '') AS details, captured_at",
+		).
+		Where("target_type = 'vehicle'").
+		Where("camera_id IN (?)", cameraIDs).
+		Where("captured_at >= ? AND captured_at <= ?", start, end).
+		Where(`json_extract(attributes_json, '$.plate_number') LIKE ? ESCAPE '\'`, pattern).
+		Order("captured_at ASC").
+		Scan(&points).Error
+	return points, err
+}
+
+// QueryPersonTrajectoryPoints retrieves matched person recognitions for the given
+// cameras and inclusive UTC window.
+func (s *Store) QueryPersonTrajectoryPoints(
+	ctx context.Context,
+	cameraIDs []string,
+	personKey string,
+	start, end time.Time,
+) ([]TrajectoryPoint, error) {
+	if len(cameraIDs) == 0 {
+		return []TrajectoryPoint{}, nil
+	}
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	points := []TrajectoryPoint{}
+	err = db.Table(tableRecognitions).
+		Select(
+			"camera_id, similarity AS score, face_image_path AS crop_path, "+
+				"image_path, person_name AS details, captured_at",
+		).
+		Where("camera_id IN (?)", cameraIDs).
+		Where("captured_at >= ? AND captured_at <= ?", start, end).
+		Where("(person_id = ? OR person_external_id = ?)", personKey, personKey).
+		Where("matched = ?", true).
+		Order("captured_at ASC").
+		Scan(&points).Error
+	return points, err
 }

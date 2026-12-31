@@ -3,7 +3,6 @@ package spatial
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -74,29 +73,6 @@ func (s *Store) GetMap(ctx context.Context, id string) (*CanvasMap, error) {
 	return &m, nil
 }
 
-// FindMissingCameraIDs returns the subset of cameraIDs that no camera row matches.
-func (s *Store) FindMissingCameraIDs(ctx context.Context, cameraIDs []string) ([]string, error) {
-	if len(cameraIDs) == 0 {
-		return []string{}, nil
-	}
-	var found []string
-	if err := s.db(ctx).Table("cameras").Where("id IN (?)", cameraIDs).Pluck("id", &found).Error; err != nil {
-		return nil, err
-	}
-	existing := make(map[string]struct{}, len(found))
-	for _, id := range found {
-		existing[id] = struct{}{}
-	}
-	missing := make([]string, 0, len(cameraIDs))
-	for _, id := range cameraIDs {
-		if _, ok := existing[id]; !ok {
-			missing = append(missing, id)
-		}
-	}
-	slices.Sort(missing)
-	return missing, nil
-}
-
 // CreateMap inserts a new canvas map record.
 func (s *Store) CreateMap(ctx context.Context, m *CanvasMap) error {
 	return gorm.G[CanvasMap](s.db(ctx)).Create(ctx, m)
@@ -144,60 +120,6 @@ func (s *Store) BatchSavePositions(ctx context.Context, mapID string, positions 
 		}
 		return gorm.G[CameraCanvasPosition](tx).CreateInBatches(ctx, &positions, len(positions))
 	})
-}
-
-// QueryVehicleCaptures retrieves vehicle captures for the filtered cameras and
-// time range whose plate contains the filter's match key.
-func (s *Store) QueryVehicleCaptures(ctx context.Context, f TrajectoryFilter) ([]RawDetectionPoint, error) {
-	if len(f.CameraIDs) == 0 {
-		return []RawDetectionPoint{}, nil
-	}
-	pattern := "%" + database.EscapeLike(f.MatchKey) + "%"
-	points := []RawDetectionPoint{}
-	err := s.db(ctx).Table("captures").
-		Select(
-			"camera_id, score, crop_path, image_path, "+
-				"COALESCE(json_extract(attributes_json, '$.plate_number'), '') AS details, captured_at",
-		).
-		Where("target_type = 'vehicle'").
-		Where("camera_id IN (?)", f.CameraIDs).
-		Where("captured_at >= ? AND captured_at <= ?", f.Start, f.End).
-		Where(`json_extract(attributes_json, '$.plate_number') LIKE ? ESCAPE '\'`, pattern).
-		Order("captured_at ASC").
-		Scan(&points).Error
-	if err != nil {
-		return nil, err
-	}
-	return points, nil
-}
-
-// QueryPersonRecognitions retrieves recognition events for the filtered cameras
-// and time range matching the filter's match key (internal ID or external business
-// key).
-//
-// matched = 1 is part of the contract: a recognition row carries person_id only
-// after a gallery hit, but an unmatched row must never contribute a trajectory
-// node even if it somehow inherited an ID.
-func (s *Store) QueryPersonRecognitions(ctx context.Context, f TrajectoryFilter) ([]RawDetectionPoint, error) {
-	if len(f.CameraIDs) == 0 {
-		return []RawDetectionPoint{}, nil
-	}
-	points := []RawDetectionPoint{}
-	err := s.db(ctx).Table("recognitions").
-		Select(
-			"camera_id, similarity AS score, face_image_path AS crop_path, "+
-				"image_path, person_name AS details, captured_at",
-		).
-		Where("camera_id IN (?)", f.CameraIDs).
-		Where("captured_at >= ? AND captured_at <= ?", f.Start, f.End).
-		Where("(person_id = ? OR person_external_id = ?)", f.MatchKey, f.MatchKey).
-		Where("matched = ?", true).
-		Order("captured_at ASC").
-		Scan(&points).Error
-	if err != nil {
-		return nil, err
-	}
-	return points, nil
 }
 
 // ListLocalMaps returns canvas maps whose image files are still marked as local.

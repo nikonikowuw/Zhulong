@@ -56,12 +56,55 @@ type trajectoryWindow struct {
 	end   time.Time
 }
 
+// ErrNilDependency and ErrAlreadyAttached are spatial's Attach sentinels.
+var (
+	ErrNilDependency   = errors.New("spatial: nil dependency")
+	ErrAlreadyAttached = errors.New("spatial: dependency already attached")
+)
+
+// CameraExistenceChecker verifies that calibrated camera IDs exist in the camera domain.
+type CameraExistenceChecker interface {
+	FindMissingIDs(ctx context.Context, cameraIDs []string) ([]string, error)
+}
+
+// TrajectoryReader fetches perception events owned by the record domain.
+type TrajectoryReader interface {
+	QueryVehicleCaptures(ctx context.Context, f TrajectoryFilter) ([]RawDetectionPoint, error)
+	QueryPersonRecognitions(ctx context.Context, f TrajectoryFilter) ([]RawDetectionPoint, error)
+}
+
 // Service coordinates spatial maps, camera layout calibration, and trajectory generation.
 type Service struct {
-	store     *Store
-	fileStore filestore.Store
-	mapsDir   string
-	logger    *zap.Logger
+	store            *Store
+	fileStore        filestore.Store
+	cameraChecker    CameraExistenceChecker
+	trajectoryReader TrajectoryReader
+	mapsDir          string
+	logger           *zap.Logger
+}
+
+// AttachCameraExistenceChecker installs the camera ID existence lookup. Assembly-time only.
+func (s *Service) AttachCameraExistenceChecker(checker CameraExistenceChecker) error {
+	if checker == nil {
+		return ErrNilDependency
+	}
+	if s.cameraChecker != nil {
+		return ErrAlreadyAttached
+	}
+	s.cameraChecker = checker
+	return nil
+}
+
+// AttachTrajectoryReader installs the record-domain trajectory event reader. Assembly-time only.
+func (s *Service) AttachTrajectoryReader(reader TrajectoryReader) error {
+	if reader == nil {
+		return ErrNilDependency
+	}
+	if s.trajectoryReader != nil {
+		return ErrAlreadyAttached
+	}
+	s.trajectoryReader = reader
+	return nil
 }
 
 // NewService instantiates a spatial Service backed by LocalDriver on mapsDir.
@@ -341,17 +384,19 @@ func (s *Service) SavePositions(ctx context.Context, mapID string, req BatchSave
 
 	// A camera deleted between the frontend reading the list and this save would
 	// otherwise surface as a raw FK failure (HTTP 500). Name the offender instead.
-	missing, err := s.store.FindMissingCameraIDs(ctx, cameraIDs)
-	if err != nil {
-		return 0, databaseError("failed to validate camera positions", err)
-	}
-	if len(missing) > 0 {
-		return 0, apperr.New(
-			apperr.KindInvalid,
-			"CAMERA_NOT_FOUND",
-			fmt.Sprintf("unknown camera: %q", strings.Join(missing, ", ")),
-			nil,
-		)
+	if s.cameraChecker != nil {
+		missing, err := s.cameraChecker.FindMissingIDs(ctx, cameraIDs)
+		if err != nil {
+			return 0, databaseError("failed to validate camera positions", err)
+		}
+		if len(missing) > 0 {
+			return 0, apperr.New(
+				apperr.KindInvalid,
+				"CAMERA_NOT_FOUND",
+				fmt.Sprintf("unknown camera: %q", strings.Join(missing, ", ")),
+				nil,
+			)
+		}
 	}
 
 	if err := s.store.BatchSavePositions(ctx, mapID, entities); err != nil {
@@ -450,7 +495,10 @@ func (s *Service) queryDetections(
 				nil,
 			)
 		}
-		points, err := s.store.QueryVehicleCaptures(ctx, filter)
+		if s.trajectoryReader == nil {
+			return filter.MatchKey, []RawDetectionPoint{}, nil
+		}
+		points, err := s.trajectoryReader.QueryVehicleCaptures(ctx, filter)
 		if err != nil {
 			return "", nil, databaseError("failed to query vehicle captures", err)
 		}
@@ -466,7 +514,10 @@ func (s *Service) queryDetections(
 				nil,
 			)
 		}
-		points, err := s.store.QueryPersonRecognitions(ctx, filter)
+		if s.trajectoryReader == nil {
+			return filter.MatchKey, []RawDetectionPoint{}, nil
+		}
+		points, err := s.trajectoryReader.QueryPersonRecognitions(ctx, filter)
 		if err != nil {
 			return "", nil, databaseError("failed to query person recognitions", err)
 		}

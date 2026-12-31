@@ -65,6 +65,7 @@ type Service struct {
 	depsMu        sync.RWMutex
 	snapshots     *SnapshotStore
 	alarmListener AlarmListener
+	galleryReader GalleryFaceReader
 	clipTrigger   ClipTrigger
 	clipPolicies  ClipPolicyProvider
 	clipMeta      ClipMetaReader
@@ -170,6 +171,39 @@ var (
 	ErrNilDependency   = errors.New("record: nil dependency")
 	ErrAlreadyAttached = errors.New("record: dependency already attached")
 )
+
+// GalleryFaceReader resolves runner-reported face IDs against the person domain.
+type GalleryFaceReader interface {
+	ResolveGalleryFaces(ctx context.Context, faceIDs []string) (map[string]GalleryFaceRef, error)
+}
+
+// AttachGalleryFaceReader installs the person-domain gallery lookup. Assembly-time only.
+func (s *Service) AttachGalleryFaceReader(reader GalleryFaceReader) error {
+	if reader == nil {
+		return ErrNilDependency
+	}
+	s.depsMu.Lock()
+	defer s.depsMu.Unlock()
+	if s.galleryReader != nil {
+		return ErrAlreadyAttached
+	}
+	s.galleryReader = reader
+	return nil
+}
+
+// AttachAlgorithmSnapshotReader installs the algo/catalog identity lookup on the resolver.
+func (s *Service) AttachAlgorithmSnapshotReader(reader AlgorithmSnapshotReader) error {
+	if s.algorithms == nil {
+		return ErrNilDependency
+	}
+	return s.algorithms.AttachSnapshotReader(reader)
+}
+
+func (s *Service) galleryFaceReader() GalleryFaceReader {
+	s.depsMu.RLock()
+	defer s.depsMu.RUnlock()
+	return s.galleryReader
+}
 
 // AttachAlarmListener installs the alertpush dispatcher. It is assembly-time
 // only and may be called once; alertpush is constructed after record.

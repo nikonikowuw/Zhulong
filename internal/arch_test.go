@@ -194,21 +194,17 @@ func TestArchTableOwnershipAndAppPurity(t *testing.T) {
 		"event_clips":             "modules/eventclip",
 	}
 
-	// Read-only cross-table references scheduled for cleanup in Wave 3.
+	// Remaining cross-table reads kept intentionally for SQLite transactional semantics:
+	// - algo/catalog/impact_store.go: single-transaction 3-table COUNT snapshot for uninstall dialog
+	// - modules/task/store.go: in-transaction compute_cost lookup preventing budget TOCTOU
 	// Any new cross-package Table()/TableName() or any SQL in internal/app fails immediately.
 	readOnlyAllow := map[string]bool{
-		"algo/catalog/impact_store.go:alarms":             true,
-		"algo/catalog/impact_store.go:analysis_tasks":     true,
-		"algo/catalog/impact_store.go:captures":           true,
-		"algo/catalog/impact_store.go:recognitions":       true,
-		"algo/catalog/impact_store.go:task_algorithms":    true,
-		"modules/record/algorithm_resolver.go:algorithms": true,
-		"modules/record/store.go:person_faces":            true,
-		"modules/record/store.go:persons":                 true,
-		"modules/spatial/store.go:cameras":                true,
-		"modules/spatial/store.go:captures":               true,
-		"modules/spatial/store.go:recognitions":           true,
-		"modules/task/store.go:algorithms":                true,
+		"algo/catalog/impact_store.go:alarms":          true,
+		"algo/catalog/impact_store.go:analysis_tasks":  true,
+		"algo/catalog/impact_store.go:captures":        true,
+		"algo/catalog/impact_store.go:recognitions":    true,
+		"algo/catalog/impact_store.go:task_algorithms": true,
+		"modules/task/store.go:algorithms":             true,
 	}
 
 	fset := token.NewFileSet()

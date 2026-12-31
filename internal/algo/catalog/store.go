@@ -177,3 +177,33 @@ func (s *Store) DeleteAlgorithm(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
+// AlgorithmSnapshot carries the immutable identity fields copied into perception records.
+type AlgorithmSnapshot struct {
+	ID      string
+	Name    string
+	Version string
+}
+
+// FindSnapshotsByIDs returns identity snapshots for any matching algorithm rows.
+// Missing IDs are omitted rather than treated as an error.
+func (s *Store) FindSnapshotsByIDs(ctx context.Context, ids []string) ([]AlgorithmSnapshot, error) {
+	if len(ids) == 0 {
+		return []AlgorithmSnapshot{}, nil
+	}
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rows []AlgorithmSnapshot
+	if err := db.Model(&Algorithm{}).
+		Select("id, name, version").
+		Where("id IN ?", ids).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		rows = []AlgorithmSnapshot{}
+	}
+	return rows, nil
+}

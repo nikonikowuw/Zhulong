@@ -20,6 +20,7 @@ func TestCaptureCarriesAlgorithmAttribution(t *testing.T) {
 	ctx := context.Background()
 
 	svc := record.NewService(store, zap.NewNop())
+	attachTestReaders(t, svc, dbStore)
 	ts := time.Date(2026, 10, 21, 10, 0, 0, 0, time.UTC)
 
 	// 1. person_structure：人体抓拍

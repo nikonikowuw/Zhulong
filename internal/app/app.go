@@ -159,7 +159,28 @@ func New(config Config) (application *App, err error) {
 		return nil, fmt.Errorf("wire person components: %w", err)
 	}
 
-	spatialComp := provideSpatial(dbComp.Provider, config, storageComp.FileStore, logRes.Logger)
+	if err := recordComp.Service.AttachAlgorithmSnapshotReader(
+		algorithmSnapshotReaderAdapter{store: algorithmComp.Store},
+	); err != nil {
+		return nil, fmt.Errorf("attach record algorithm snapshot reader: %w", err)
+	}
+	if err := recordComp.Service.AttachGalleryFaceReader(
+		galleryFaceReaderAdapter{store: personComp.Store},
+	); err != nil {
+		return nil, fmt.Errorf("attach record gallery face reader: %w", err)
+	}
+
+	spatialComp, err := provideSpatial(
+		dbComp.Provider,
+		config,
+		storageComp.FileStore,
+		cameraComp.Store,
+		recordComp.Store,
+		logRes.Logger,
+	)
+	if err != nil {
+		return nil, err
+	}
 	if err := attachStorageRemoteDependencies(storageRemoteWiring{
 		storageOut:     storageComp,
 		recordStore:    recordComp.Store,

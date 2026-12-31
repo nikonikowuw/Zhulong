@@ -25,6 +25,7 @@ func TestEvidenceSurvivesAlgorithmUninstall(t *testing.T) {
 
 	// 1. 让算法产生一条告警，并落库（此时算法名/版本应被快照下来）
 	svc := record.NewService(store, zap.NewNop())
+	attachTestReaders(t, svc, dbStore)
 	res := aitypes.InferenceResult{
 		CameraID:    "cam_01",
 		AlgorithmID: "algo_01",

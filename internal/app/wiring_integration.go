@@ -39,8 +39,10 @@ func provideSpatial(
 	dbProvider database.DBProvider,
 	config Config,
 	fileStore *filestore.Manager,
+	camStore camera.CameraStore,
+	recordStore *record.Store,
 	logger *zap.Logger,
-) spatialOut {
+) (spatialOut, error) {
 	mapsDir := filepath.Join(config.DataDir, "maps")
 	comps := spatial.NewSpatialComponentsWithOptions(
 		dbProvider,
@@ -48,12 +50,22 @@ func provideSpatial(
 		logger,
 		spatial.Options{FileStore: fileStore},
 	)
+	if camStore != nil {
+		if err := comps.Service.AttachCameraExistenceChecker(camStore); err != nil {
+			return spatialOut{}, fmt.Errorf("attach spatial camera checker: %w", err)
+		}
+	}
+	if recordStore != nil {
+		if err := comps.Service.AttachTrajectoryReader(spatialTrajectoryReaderAdapter{store: recordStore}); err != nil {
+			return spatialOut{}, fmt.Errorf("attach spatial trajectory reader: %w", err)
+		}
+	}
 	return spatialOut{
 		Store:           comps.Store,
 		Lifecycle:       comps.Lifecycle,
 		ProtectedRoutes: comps.ProtectedRoutes,
 		UploadRoutes:    comps.UploadRoutes,
-	}
+	}, nil
 }
 
 // --- Shared status snapshot ---

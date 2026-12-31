@@ -9,11 +9,13 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"go.uber.org/zap"
 
+	"github.com/nikonikowuw/Zhulong/internal/modules/record"
 	"github.com/nikonikowuw/Zhulong/internal/modules/spatial"
 	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
@@ -55,6 +57,12 @@ func setupTestServiceWithDir(t *testing.T) (*spatial.Service, database.DBProvide
 	}
 	store := spatial.NewStore(dbStore)
 	svc := spatial.NewService(store, mapsDir, zap.NewNop())
+	if err := svc.AttachCameraExistenceChecker(testCameraChecker{db: dbStore}); err != nil {
+		t.Fatalf("AttachCameraExistenceChecker: %v", err)
+	}
+	if err := svc.AttachTrajectoryReader(testTrajectoryReader{store: record.NewStore(dbStore)}); err != nil {
+		t.Fatalf("AttachTrajectoryReader: %v", err)
+	}
 
 	cleanup := func() {
 		if err := dbStore.Close(); err != nil {
@@ -62,6 +70,66 @@ func setupTestServiceWithDir(t *testing.T) (*spatial.Service, database.DBProvide
 		}
 	}
 	return svc, dbStore, mapsDir, cleanup
+}
+
+type testCameraChecker struct {
+	db database.DBProvider
+}
+
+func (c testCameraChecker) FindMissingIDs(ctx context.Context, cameraIDs []string) ([]string, error) {
+	if len(cameraIDs) == 0 {
+		return []string{}, nil
+	}
+	var found []string
+	if err := c.db.DB().WithContext(ctx).Table("cameras").Where("id IN (?)", cameraIDs).Pluck("id", &found).Error; err != nil {
+		return nil, err
+	}
+	existing := make(map[string]struct{}, len(found))
+	for _, id := range found {
+		existing[id] = struct{}{}
+	}
+	var missing []string
+	for _, id := range cameraIDs {
+		if _, ok := existing[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	slices.Sort(missing)
+	return missing, nil
+}
+
+type testTrajectoryReader struct {
+	store *record.Store
+}
+
+func (r testTrajectoryReader) QueryVehicleCaptures(ctx context.Context, f spatial.TrajectoryFilter) ([]spatial.RawDetectionPoint, error) {
+	rows, err := r.store.QueryVehicleTrajectoryPoints(ctx, f.CameraIDs, f.MatchKey, f.Start, f.End)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]spatial.RawDetectionPoint, len(rows))
+	for i, row := range rows {
+		out[i] = spatial.RawDetectionPoint{
+			CapturedAt: row.CapturedAt, CameraID: row.CameraID, CropPath: row.CropPath,
+			ImagePath: row.ImagePath, Details: row.Details, Score: row.Score,
+		}
+	}
+	return out, nil
+}
+
+func (r testTrajectoryReader) QueryPersonRecognitions(ctx context.Context, f spatial.TrajectoryFilter) ([]spatial.RawDetectionPoint, error) {
+	rows, err := r.store.QueryPersonTrajectoryPoints(ctx, f.CameraIDs, f.MatchKey, f.Start, f.End)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]spatial.RawDetectionPoint, len(rows))
+	for i, row := range rows {
+		out[i] = spatial.RawDetectionPoint{
+			CapturedAt: row.CapturedAt, CameraID: row.CameraID, CropPath: row.CropPath,
+			ImagePath: row.ImagePath, Details: row.Details, Score: row.Score,
+		}
+	}
+	return out, nil
 }
 
 func TestService_CreateAndGetMap(t *testing.T) {

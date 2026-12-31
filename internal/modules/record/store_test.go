@@ -285,46 +285,41 @@ func TestStoreCaptureCRUDAndFilters(t *testing.T) {
 	}
 }
 
-// TestStoreResolveGalleryFaces pins the mapping the ingest path relies on: a face id
-// answers both "which internal person row" and "which business key", in one query.
-func TestStoreResolveGalleryFaces(t *testing.T) {
+// TestStore_VehiclePlateSearchEscapesWildcards 守护车牌子串检索的 LIKE 转义：
+// 未转义时 "%" 会命中全部车辆抓拍，"_" 会变成单字符通配符。
+func TestStore_VehiclePlateSearchEscapesWildcards(t *testing.T) {
 	store, dbStore, cleanup := setupTestStore(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	if err := dbStore.DB().Exec(
-		`INSERT INTO persons (id, person_id, name, created_at, updated_at)
-		 VALUES ('person_keyed', 'EMP-1', 'Keyed', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).Error; err != nil {
-		t.Fatalf("insert keyed person: %v", err)
-	}
-	for _, face := range []struct{ id, personID, path string }{
-		{id: "face_01", personID: "person_alice", path: "faces/alice.jpg"},
-		{id: "face_02", personID: "person_keyed", path: "faces/keyed.jpg"},
-	} {
-		if err := dbStore.DB().Exec(
-			`INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
-			 VALUES (?, ?, ?, X'00', CURRENT_TIMESTAMP)`, face.id, face.personID, face.path).Error; err != nil {
-			t.Fatalf("insert face %s: %v", face.id, err)
-		}
+	now := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	if err := dbStore.DB().Exec(`
+		INSERT INTO captures (
+			id, camera_id, target_type, score, crop_path,
+			image_path, attributes_json, pts, captured_at
+		) VALUES
+		('k1', 'cam_01', 'vehicle', 0.9, 'snapshots/a.jpg', 'snapshots/b.jpg', '{"plate_number":"粤B88888"}', 1, ?),
+		('k2', 'cam_01', 'vehicle', 0.9, 'snapshots/c.jpg', 'snapshots/d.jpg', '{"plate_number":"粤B12345"}', 2, ?)
+	`, now, now.Add(time.Second)).Error; err != nil {
+		t.Fatalf("seed captures: %v", err)
 	}
 
-	refs, err := store.ResolveGalleryFaces(ctx, []string{"face_01", "face_01", "face_02", "face_missing", ""})
+	start, end := now.Add(-time.Hour), now.Add(time.Hour)
+
+	all, err := store.QueryVehicleTrajectoryPoints(ctx, []string{"cam_01"}, "%", start, end)
 	if err != nil {
-		t.Fatalf("ResolveGalleryFaces failed: %v", err)
+		t.Fatalf("query with %%: %v", err)
 	}
-	if len(refs) != 2 {
-		t.Fatalf("expected 2 resolved faces (duplicates collapsed, unknown skipped), got %d: %+v", len(refs), refs)
+	if len(all) != 0 {
+		t.Fatalf("a bare %% must not match every plate, got %d rows", len(all))
 	}
 
-	got := refs["face_01"]
-	if got.PersonRowID != "person_alice" || got.PersonExternalID != "" ||
-		got.ImagePath != "faces/alice.jpg" || got.PersonName != "Alice" {
-		t.Errorf("unexpected ref for an unkeyed person: %+v", got)
+	prefix, err := store.QueryVehicleTrajectoryPoints(ctx, []string{"cam_01"}, "粤B8", start, end)
+	if err != nil {
+		t.Fatalf("query prefix: %v", err)
 	}
-	got = refs["face_02"]
-	if got.PersonRowID != "person_keyed" || got.PersonExternalID != "EMP-1" ||
-		got.ImagePath != "faces/keyed.jpg" || got.PersonName != "Keyed" {
-		t.Errorf("unexpected ref for a keyed person: %+v", got)
+	if len(prefix) != 1 || prefix[0].Details != "粤B88888" {
+		t.Fatalf("expected only 粤B88888, got %+v", prefix)
 	}
 }
 

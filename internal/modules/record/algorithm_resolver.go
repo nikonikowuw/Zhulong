@@ -29,14 +29,17 @@ type AlgorithmSnapshot struct {
 // 记录打上旧版本号。5 秒远小于任何有意义的观察窗口。
 const algorithmCacheTTL = 5 * time.Second
 
+// AlgorithmSnapshotReader fetches immutable algorithm identity rows owned by algo/catalog.
+type AlgorithmSnapshotReader interface {
+	FindSnapshotsByIDs(ctx context.Context, ids []string) ([]AlgorithmSnapshot, error)
+}
+
 // AlgorithmResolver 把算法 ID 解析成可冗余写入的名称与版本。
 //
-// 设计取舍：放在 record 域内直接读 algorithms 表，而不是注入 algorithm.Service。
-// 理由是这个查询只取三个不可变列（id/name/version），不触发任何业务逻辑；
-// 反过来注入 algorithm 域会让 record 依赖算法监督者的生命周期顺序，把两个
-// 本可独立启停的域绑死。
+// 通过窄只读接口从装配层注入 algo/catalog.Store，而不是依赖 algorithm.Service，
+// 因此 record 仍不与算法监督者的启停生命周期绑定，同时消除对 algorithms 表的直查。
 type AlgorithmResolver struct {
-	store  *Store
+	reader AlgorithmSnapshotReader
 	logger *zap.Logger
 
 	mu       sync.RWMutex
@@ -45,11 +48,25 @@ type AlgorithmResolver struct {
 }
 
 // NewAlgorithmResolver 构造算法身份解析器。纯构造函数，不查库。
-func NewAlgorithmResolver(store *Store, logger *zap.Logger) *AlgorithmResolver {
+func NewAlgorithmResolver(_ *Store, logger *zap.Logger) *AlgorithmResolver {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	return &AlgorithmResolver{store: store, logger: logger}
+	return &AlgorithmResolver{logger: logger}
+}
+
+// AttachSnapshotReader installs the read-only algorithm identity reader. Assembly-time only.
+func (r *AlgorithmResolver) AttachSnapshotReader(reader AlgorithmSnapshotReader) error {
+	if reader == nil {
+		return ErrNilDependency
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader != nil {
+		return ErrAlreadyAttached
+	}
+	r.reader = reader
+	return nil
 }
 
 // resolveAlgorithmSnapshots 批量解析算法 ID → 快照。
@@ -58,15 +75,19 @@ func NewAlgorithmResolver(store *Store, logger *zap.Logger) *AlgorithmResolver {
 // 空名称而不是报错 —— 记录本身必须落库，来源标注的完整性是次级信息。
 func (r *AlgorithmResolver) resolveAlgorithmSnapshots(ctx context.Context, ids []string) map[string]AlgorithmSnapshot {
 	result := make(map[string]AlgorithmSnapshot, len(ids))
-	if r == nil || r.store == nil || len(ids) == 0 {
+	if r == nil || len(ids) == 0 {
 		return result
 	}
 
 	// 先取缓存
 	r.mu.RLock()
+	reader := r.reader
 	fresh := time.Since(r.cachedAt) < algorithmCacheTTL && r.cached != nil
 	cached := r.cached
 	r.mu.RUnlock()
+	if reader == nil {
+		return result
+	}
 
 	missing := make([]string, 0, len(ids))
 	seen := make(map[string]struct{}, len(ids))
@@ -91,24 +112,11 @@ func (r *AlgorithmResolver) resolveAlgorithmSnapshots(ctx context.Context, ids [
 		return result
 	}
 
-	// 缓存未命中：查库（只取不可变的三列）
-	db, err := r.store.db(ctx)
+	// 缓存未命中：通过注入的只读接口查库（只取不可变的三列）
+	rows, err := reader.FindSnapshotsByIDs(ctx, missing)
 	if err != nil {
 		// 查询失败只降级不报错（记录必须落库），但不能完全无声：用 Debug 是因为
 		// 这条路径按帧触发，DB 真不可用时其它写路径会先喊出来。
-		r.logger.Debug("algorithm snapshot lookup skipped: database unavailable", zap.Error(err))
-		return result
-	}
-	var rows []struct {
-		ID      string
-		Name    string
-		Version string
-	}
-	// Scan 不返回 ErrRecordNotFound（空结果就是零行），因此这里只需处理真实错误。
-	if err := db.Table("algorithms").
-		Select("id, name, version").
-		Where("id IN ?", missing).
-		Scan(&rows).Error; err != nil {
 		r.logger.Debug("algorithm snapshot query failed", zap.Error(err))
 		return result
 	}

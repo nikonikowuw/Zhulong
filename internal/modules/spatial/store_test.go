@@ -3,7 +3,6 @@ package spatial_test
 import (
 	"context"
 	"testing"
-	"time"
 
 	"go.uber.org/zap"
 
@@ -141,85 +140,5 @@ func TestStore_Positions(t *testing.T) {
 	}
 	if len(fetched2) != 1 || fetched2[0].CameraID != "cam_3" {
 		t.Fatalf("expected 1 position cam_3, got %+v", fetched2)
-	}
-}
-
-func TestStore_QueryDetections(t *testing.T) {
-	ctx := context.Background()
-	store, _, cleanup := setupTestStore(t)
-	defer cleanup()
-
-	now := time.Now().UTC()
-
-	// Empty cameraIDs short-circuits to an empty result instead of querying.
-	res, err := store.QueryVehicleCaptures(ctx, spatial.TrajectoryFilter{
-		MatchKey: "粤B12345",
-		Start:    now.Add(-time.Hour),
-		End:      now,
-	})
-	if err != nil || len(res) != 0 {
-		t.Errorf("expected empty result for empty cameras, got %v, %v", res, err)
-	}
-
-	resPerson, err := store.QueryPersonRecognitions(ctx, spatial.TrajectoryFilter{
-		MatchKey: "person_1",
-		Start:    now.Add(-time.Hour),
-		End:      now,
-	})
-	if err != nil || len(resPerson) != 0 {
-		t.Errorf("expected empty result for empty cameras, got %v, %v", resPerson, err)
-	}
-}
-
-// TestStore_VehiclePlateSearchEscapesWildcards 守护车牌子串检索的 LIKE 转义：
-// 未转义时 "%" 会命中全部车辆抓拍，"_" 会变成单字符通配符。
-func TestStore_VehiclePlateSearchEscapesWildcards(t *testing.T) {
-	ctx := context.Background()
-	store, dbProvider, cleanup := setupTestStore(t)
-	defer cleanup()
-
-	if err := dbProvider.DB().Exec(
-		`INSERT INTO cameras (id, name, enabled) VALUES ('cam_a', '东门', 1)`,
-	).Error; err != nil {
-		t.Fatalf("seed camera: %v", err)
-	}
-	now := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-	if err := dbProvider.DB().Exec(`
-		INSERT INTO captures (
-			id, camera_id, target_type, score, crop_path,
-			image_path, attributes_json, pts, captured_at
-		) VALUES
-		('k1', 'cam_a', 'vehicle', 0.9, 'snapshots/a.jpg', 'snapshots/b.jpg', '{"plate_number":"粤B88888"}', 1, ?),
-		('k2', 'cam_a', 'vehicle', 0.9, 'snapshots/c.jpg', 'snapshots/d.jpg', '{"plate_number":"粤B12345"}', 2, ?)
-	`, now, now.Add(time.Second)).Error; err != nil {
-		t.Fatalf("seed captures: %v", err)
-	}
-
-	start, end := now.Add(-time.Hour), now.Add(time.Hour)
-
-	all, err := store.QueryVehicleCaptures(ctx, spatial.TrajectoryFilter{
-		CameraIDs: []string{"cam_a"},
-		MatchKey:  "%",
-		Start:     start,
-		End:       end,
-	})
-	if err != nil {
-		t.Fatalf("query with %%: %v", err)
-	}
-	if len(all) != 0 {
-		t.Fatalf("a bare %% must not match every plate, got %d rows", len(all))
-	}
-
-	prefix, err := store.QueryVehicleCaptures(ctx, spatial.TrajectoryFilter{
-		CameraIDs: []string{"cam_a"},
-		MatchKey:  "粤B8",
-		Start:     start,
-		End:       end,
-	})
-	if err != nil {
-		t.Fatalf("query prefix: %v", err)
-	}
-	if len(prefix) != 1 || prefix[0].Details != "粤B88888" {
-		t.Fatalf("expected only 粤B88888, got %+v", prefix)
 	}
 }

@@ -24,6 +24,7 @@ func TestServiceProcessPersonStructureAndCooldown(t *testing.T) {
 	}
 
 	svc := record.NewService(store, zap.NewNop())
+	attachTestReaders(t, svc, dbStore)
 	svc.SetCooldownWindow(3 * time.Second)
 
 	captureTime := time.Date(2026, 10, 16, 15, 30, 0, 123000000, time.UTC)
@@ -295,6 +296,7 @@ func TestProcessPersonStructureResolvesIdentityThroughMatchedFace(t *testing.T) 
 	}
 
 	svc := record.NewService(store, zap.NewNop())
+	attachTestReaders(t, svc, dbStore)
 	captureTime := time.Date(2026, 10, 16, 18, 0, 0, 0, time.UTC)
 
 	res := aitypes.InferenceResult{

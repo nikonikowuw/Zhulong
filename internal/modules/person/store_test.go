@@ -683,3 +683,48 @@ func TestStoreListAllPersonsForExport(t *testing.T) {
 		t.Fatalf("expected an empty non-nil slice, got %#v", none)
 	}
 }
+
+func TestStoreResolveGalleryFaces(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	alice := &person.Person{ID: "person_alice", Name: "Alice"}
+	keyedID := "EMP-1"
+	keyed := &person.Person{ID: "person_keyed", PersonID: &keyedID, Name: "Keyed"}
+	if err := store.CreatePerson(ctx, alice); err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+	if err := store.CreatePerson(ctx, keyed); err != nil {
+		t.Fatalf("create keyed: %v", err)
+	}
+	if err := store.AddFace(ctx, &person.Face{
+		ID: "face_01", PersonRowID: alice.ID, ImagePath: "faces/alice.jpg", FeatureVector: []byte{0},
+	}); err != nil {
+		t.Fatalf("add face_01: %v", err)
+	}
+	if err := store.AddFace(ctx, &person.Face{
+		ID: "face_02", PersonRowID: keyed.ID, ImagePath: "faces/keyed.jpg", FeatureVector: []byte{0},
+	}); err != nil {
+		t.Fatalf("add face_02: %v", err)
+	}
+
+	refs, err := store.ResolveGalleryFaces(ctx, []string{"face_01", "face_01", "face_02", "face_missing", ""})
+	if err != nil {
+		t.Fatalf("ResolveGalleryFaces failed: %v", err)
+	}
+	if len(refs) != 2 {
+		t.Fatalf("expected 2 resolved faces (duplicates collapsed, unknown skipped), got %d: %+v", len(refs), refs)
+	}
+
+	got := refs["face_01"]
+	if got.PersonRowID != "person_alice" || got.PersonExternalID != "" ||
+		got.ImagePath != "faces/alice.jpg" || got.PersonName != "Alice" {
+		t.Errorf("unexpected ref for an unkeyed person: %+v", got)
+	}
+	got = refs["face_02"]
+	if got.PersonRowID != "person_keyed" || got.PersonExternalID != "EMP-1" ||
+		got.ImagePath != "faces/keyed.jpg" || got.PersonName != "Keyed" {
+		t.Errorf("unexpected ref for a keyed person: %+v", got)
+	}
+}

@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
 	"github.com/nikonikowuw/Zhulong/internal/modules/camera"
 	"github.com/nikonikowuw/Zhulong/internal/modules/eventclip"
 	"github.com/nikonikowuw/Zhulong/internal/modules/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/modules/person"
 	"github.com/nikonikowuw/Zhulong/internal/modules/record"
+	"github.com/nikonikowuw/Zhulong/internal/modules/spatial"
 	"github.com/nikonikowuw/Zhulong/internal/modules/storage"
 	"github.com/nikonikowuw/Zhulong/internal/modules/task"
 	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
@@ -253,4 +256,88 @@ func (a recordingEventAttacherAdapter) AttachClip(
 		return fmt.Errorf("%w: %v", eventclip.ErrEventNotFound, err)
 	}
 	return err
+}
+
+type algorithmSnapshotReaderAdapter struct {
+	store *algorithm.Store
+}
+
+func (a algorithmSnapshotReaderAdapter) FindSnapshotsByIDs(
+	ctx context.Context,
+	ids []string,
+) ([]record.AlgorithmSnapshot, error) {
+	rows, err := a.store.FindSnapshotsByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]record.AlgorithmSnapshot, len(rows))
+	for i, r := range rows {
+		out[i] = record.AlgorithmSnapshot{ID: r.ID, Name: r.Name, Version: r.Version}
+	}
+	return out, nil
+}
+
+type galleryFaceReaderAdapter struct {
+	store *person.Store
+}
+
+func (a galleryFaceReaderAdapter) ResolveGalleryFaces(
+	ctx context.Context,
+	faceIDs []string,
+) (map[string]record.GalleryFaceRef, error) {
+	rows, err := a.store.ResolveGalleryFaces(ctx, faceIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]record.GalleryFaceRef, len(rows))
+	for id, r := range rows {
+		out[id] = record.GalleryFaceRef{
+			ImagePath:        r.ImagePath,
+			PersonRowID:      r.PersonRowID,
+			PersonExternalID: r.PersonExternalID,
+			PersonName:       r.PersonName,
+		}
+	}
+	return out, nil
+}
+
+type spatialTrajectoryReaderAdapter struct {
+	store *record.Store
+}
+
+func toSpatialPoints(rows []record.TrajectoryPoint) []spatial.RawDetectionPoint {
+	out := make([]spatial.RawDetectionPoint, len(rows))
+	for i, r := range rows {
+		out[i] = spatial.RawDetectionPoint{
+			CapturedAt: r.CapturedAt,
+			CameraID:   r.CameraID,
+			CropPath:   r.CropPath,
+			ImagePath:  r.ImagePath,
+			Details:    r.Details,
+			Score:      r.Score,
+		}
+	}
+	return out
+}
+
+func (a spatialTrajectoryReaderAdapter) QueryVehicleCaptures(
+	ctx context.Context,
+	f spatial.TrajectoryFilter,
+) ([]spatial.RawDetectionPoint, error) {
+	rows, err := a.store.QueryVehicleTrajectoryPoints(ctx, f.CameraIDs, f.MatchKey, f.Start, f.End)
+	if err != nil {
+		return nil, err
+	}
+	return toSpatialPoints(rows), nil
+}
+
+func (a spatialTrajectoryReaderAdapter) QueryPersonRecognitions(
+	ctx context.Context,
+	f spatial.TrajectoryFilter,
+) ([]spatial.RawDetectionPoint, error) {
+	rows, err := a.store.QueryPersonTrajectoryPoints(ctx, f.CameraIDs, f.MatchKey, f.Start, f.End)
+	if err != nil {
+		return nil, err
+	}
+	return toSpatialPoints(rows), nil
 }

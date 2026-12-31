@@ -1061,3 +1061,70 @@ func (s *Store) MarkFaceMigrated(ctx context.Context, id, backend string) error 
 		Where("id = ? AND storage_backend = ?", id, "local").
 		Update("storage_backend", backend).Error
 }
+
+// GalleryFaceRef projects the enrolled face and owning person metadata needed
+// by perception record ingestion without exposing person's tables directly.
+type GalleryFaceRef struct {
+	ImagePath        string
+	PersonRowID      string
+	PersonExternalID string
+	PersonName       string
+}
+
+// ResolveGalleryFaces maps runner-reported face IDs onto their owning person.
+// Missing face IDs are silently omitted from the returned map.
+func (s *Store) ResolveGalleryFaces(ctx context.Context, faceIDs []string) (map[string]GalleryFaceRef, error) {
+	refs := make(map[string]GalleryFaceRef, len(faceIDs))
+	if len(faceIDs) == 0 {
+		return refs, nil
+	}
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unique := make([]string, 0, len(faceIDs))
+	seen := make(map[string]struct{}, len(faceIDs))
+	for _, id := range faceIDs {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return refs, nil
+	}
+
+	type row struct {
+		FaceID           string
+		ImagePath        string
+		PersonRowID      string
+		PersonExternalID *string
+		PersonName       string
+	}
+	var rows []row
+	if err := db.Table("person_faces AS f").
+		Select("f.id AS face_id, f.image_path, f.person_id AS person_row_id, "+
+			"p.person_id AS person_external_id, p.name AS person_name").
+		Joins("JOIN persons AS p ON p.id = f.person_id").
+		Where("f.id IN ?", unique).
+		Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("resolve gallery faces: %w", err)
+	}
+
+	for _, r := range rows {
+		ref := GalleryFaceRef{
+			ImagePath:   r.ImagePath,
+			PersonRowID: r.PersonRowID,
+			PersonName:  r.PersonName,
+		}
+		if r.PersonExternalID != nil {
+			ref.PersonExternalID = *r.PersonExternalID
+		}
+		refs[r.FaceID] = ref
+	}
+	return refs, nil
+}

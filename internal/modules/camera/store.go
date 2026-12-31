@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
@@ -35,6 +36,7 @@ type CameraStore interface {
 	Update(ctx context.Context, params UpdateCameraParams) (*Camera, error)
 	Delete(ctx context.Context, id string) error
 	HasAnyEncryptedStreams(ctx context.Context) (bool, error)
+	FindMissingIDs(ctx context.Context, cameraIDs []string) ([]string, error)
 }
 
 type gormCameraStore struct {
@@ -272,4 +274,31 @@ func (s *gormCameraStore) HasAnyEncryptedStreams(ctx context.Context) (bool, err
 		return false, fmt.Errorf("count encrypted streams: %w", err)
 	}
 	return count > 0, nil
+}
+
+// FindMissingIDs returns the subset of cameraIDs that have no matching camera row.
+func (s *gormCameraStore) FindMissingIDs(ctx context.Context, cameraIDs []string) ([]string, error) {
+	if len(cameraIDs) == 0 {
+		return []string{}, nil
+	}
+	db, err := s.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	if err := db.Model(&Camera{}).Where("id IN (?)", cameraIDs).Pluck("id", &found).Error; err != nil {
+		return nil, fmt.Errorf("lookup camera ids: %w", err)
+	}
+	existing := make(map[string]struct{}, len(found))
+	for _, id := range found {
+		existing[id] = struct{}{}
+	}
+	missing := make([]string, 0, len(cameraIDs))
+	for _, id := range cameraIDs {
+		if _, ok := existing[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	slices.Sort(missing)
+	return missing, nil
 }

@@ -6,8 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
 	"github.com/nikonikowuw/Zhulong/internal/contracts/aitypes"
+	"github.com/nikonikowuw/Zhulong/internal/modules/person"
 	"github.com/nikonikowuw/Zhulong/internal/modules/record"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
@@ -40,6 +43,9 @@ func TestServiceGalleryLookupFollowsCooldown(t *testing.T) {
 	}
 
 	svc := record.NewService(store, zap.NewNop())
+	if err := svc.AttachGalleryFaceReader(testGalleryReader{store: person.NewStore(dbStore)}); err != nil {
+		t.Fatalf("AttachGalleryFaceReader: %v", err)
+	}
 	svc.SetCooldownWindow(3 * time.Second)
 
 	captureTime := time.Date(2026, 10, 16, 15, 30, 0, 0, time.UTC)
@@ -147,6 +153,9 @@ func TestEnrichRecognitionCandidatesResolvesPersonRowID(t *testing.T) {
 	}
 
 	svc := record.NewService(store, zap.NewNop())
+	if err := svc.AttachGalleryFaceReader(testGalleryReader{store: person.NewStore(dbStore)}); err != nil {
+		t.Fatalf("AttachGalleryFaceReader: %v", err)
+	}
 
 	assertCandidates := func(t *testing.T, got []record.RecognitionCandidateInfo) {
 		t.Helper()
@@ -175,4 +184,51 @@ func TestEnrichRecognitionCandidatesResolvesPersonRowID(t *testing.T) {
 		t.Fatalf("GetRecognition failed: %v", err)
 	}
 	assertCandidates(t, single.Candidates)
+}
+
+type testAlgorithmSnapshotReader struct {
+	store *algorithm.Store
+}
+
+func (r testAlgorithmSnapshotReader) FindSnapshotsByIDs(ctx context.Context, ids []string) ([]record.AlgorithmSnapshot, error) {
+	rows, err := r.store.FindSnapshotsByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]record.AlgorithmSnapshot, len(rows))
+	for i, row := range rows {
+		out[i] = record.AlgorithmSnapshot{ID: row.ID, Name: row.Name, Version: row.Version}
+	}
+	return out, nil
+}
+
+func attachTestReaders(t *testing.T, svc *record.Service, dbStore database.DBProvider) {
+	t.Helper()
+	if err := svc.AttachGalleryFaceReader(testGalleryReader{store: person.NewStore(dbStore)}); err != nil {
+		t.Fatalf("AttachGalleryFaceReader: %v", err)
+	}
+	if err := svc.AttachAlgorithmSnapshotReader(testAlgorithmSnapshotReader{store: algorithm.NewStore(dbStore)}); err != nil {
+		t.Fatalf("AttachAlgorithmSnapshotReader: %v", err)
+	}
+}
+
+type testGalleryReader struct {
+	store *person.Store
+}
+
+func (r testGalleryReader) ResolveGalleryFaces(ctx context.Context, faceIDs []string) (map[string]record.GalleryFaceRef, error) {
+	rows, err := r.store.ResolveGalleryFaces(ctx, faceIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]record.GalleryFaceRef, len(rows))
+	for id, ref := range rows {
+		out[id] = record.GalleryFaceRef{
+			ImagePath:        ref.ImagePath,
+			PersonRowID:      ref.PersonRowID,
+			PersonExternalID: ref.PersonExternalID,
+			PersonName:       ref.PersonName,
+		}
+	}
+	return out, nil
 }

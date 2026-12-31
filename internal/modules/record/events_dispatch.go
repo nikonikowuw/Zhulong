@@ -242,10 +242,11 @@ func (s *Service) clearJobPath(ctx context.Context, job snapshotJob) {
 //
 // 解析失败只降级不中断：记录本身是已发生事实，归属标注的完整性是次级信息。
 func (s *Service) resolveGalleryFaces(ctx context.Context, faceIDs []string) map[string]GalleryFaceRef {
-	if s.store == nil || len(faceIDs) == 0 {
+	reader := s.galleryFaceReader()
+	if reader == nil || len(faceIDs) == 0 {
 		return map[string]GalleryFaceRef{}
 	}
-	refs, err := s.store.ResolveGalleryFaces(ctx, faceIDs)
+	refs, err := reader.ResolveGalleryFaces(ctx, faceIDs)
 	if err != nil {
 		s.logger.Error("failed to resolve gallery faces", zap.Int("faces", len(faceIDs)), zap.Error(err))
 		return map[string]GalleryFaceRef{}

@@ -601,6 +601,7 @@ func TestTrackDeduplication_RecognitionUnmatchedToMatchedUpgrade(t *testing.T) {
 	}
 
 	svc := record.NewService(store, zap.NewNop())
+	attachTestReaders(t, svc, dbStore)
 	svc.SetCooldownWindow(3 * time.Second)
 	baseTime := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
 
