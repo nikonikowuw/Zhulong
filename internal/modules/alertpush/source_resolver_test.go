@@ -1,4 +1,4 @@
-package app
+package alertpush
 
 import (
 	"context"
@@ -8,51 +8,53 @@ import (
 	"time"
 
 	"go.uber.org/zap"
-
-	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
-	"github.com/nikonikowuw/Zhulong/internal/modules/camera"
 )
 
-type stubAlertCameraReader struct {
+type stubCameraSourceReader struct {
 	names map[string]string
 	calls *atomic.Int32
 }
 
-func (s stubAlertCameraReader) Get(_ context.Context, id string) (*camera.CameraResponse, error) {
+func (s stubCameraSourceReader) GetCameraName(_ context.Context, id string) (string, error) {
 	if s.calls != nil {
 		s.calls.Add(1)
 	}
 	name, ok := s.names[id]
 	if !ok {
-		return nil, errors.New("camera not found")
+		return "", errors.New("camera not found")
 	}
-	return &camera.CameraResponse{ID: id, Name: name}, nil
+	return name, nil
 }
 
-type stubAlertAlgorithmReader struct {
-	algos map[string]*algorithm.Algorithm
+type stubAlgoMeta struct {
+	name    string
+	version string
+}
+
+type stubAlgorithmSourceReader struct {
+	algos map[string]stubAlgoMeta
 	calls *atomic.Int32
 }
 
-func (s stubAlertAlgorithmReader) GetAlgorithm(_ context.Context, id string) (*algorithm.Algorithm, error) {
+func (s stubAlgorithmSourceReader) GetAlgorithmMeta(_ context.Context, id string) (string, string, error) {
 	if s.calls != nil {
 		s.calls.Add(1)
 	}
 	algo, ok := s.algos[id]
 	if !ok {
-		return nil, errors.New("algorithm not found")
+		return "", "", errors.New("algorithm not found")
 	}
-	return algo, nil
+	return algo.name, algo.version, nil
 }
 
-func TestAlertSourceResolver(t *testing.T) {
-	resolver := &alertSourceResolver{
-		cameras: stubAlertCameraReader{names: map[string]string{"cam_1": "东门入口"}},
-		algorithms: stubAlertAlgorithmReader{algos: map[string]*algorithm.Algorithm{
-			"ppe_helmet": {ID: "ppe_helmet", Name: "安全帽检测", Version: "1.1.0"},
+func TestCachingSourceResolver(t *testing.T) {
+	resolver := NewCachingSourceResolver(
+		stubCameraSourceReader{names: map[string]string{"cam_1": "东门入口"}},
+		stubAlgorithmSourceReader{algos: map[string]stubAlgoMeta{
+			"ppe_helmet": {name: "安全帽检测", version: "1.1.0"},
 		}},
-		logger: zap.NewNop(),
-	}
+		zap.NewNop(),
+	)
 
 	tests := []struct {
 		name        string
@@ -91,8 +93,8 @@ func TestAlertSourceResolver(t *testing.T) {
 	}
 }
 
-func TestAlertSourceResolver_NilDependencies(t *testing.T) {
-	resolver := newAlertSourceResolver(nil, nil, nil)
+func TestCachingSourceResolver_NilDependencies(t *testing.T) {
+	resolver := NewCachingSourceResolver(nil, nil, nil)
 	src := resolver.ResolveSource(context.Background(), "cam_1", "algo_1")
 	if src.Camera == nil || src.Camera.ID != "cam_1" || src.Camera.Name != "" {
 		t.Fatalf("camera = %+v", src.Camera)
@@ -102,21 +104,21 @@ func TestAlertSourceResolver_NilDependencies(t *testing.T) {
 	}
 }
 
-func TestAlertSourceResolver_CachesWithTTLAndSkipsErrors(t *testing.T) {
+func TestCachingSourceResolver_CachesWithTTLAndSkipsErrors(t *testing.T) {
 	now := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
 	var camCalls, algoCalls atomic.Int32
 
-	camReader := stubAlertCameraReader{
+	camReader := stubCameraSourceReader{
 		names: map[string]string{"cam_1": "东门入口"},
 		calls: &camCalls,
 	}
-	algoReader := stubAlertAlgorithmReader{
-		algos: map[string]*algorithm.Algorithm{
-			"ppe_helmet": {ID: "ppe_helmet", Name: "安全帽检测", Version: "1.1.0"},
+	algoReader := stubAlgorithmSourceReader{
+		algos: map[string]stubAlgoMeta{
+			"ppe_helmet": {name: "安全帽检测", version: "1.1.0"},
 		},
 		calls: &algoCalls,
 	}
-	resolver := &alertSourceResolver{
+	resolver := &CachingSourceResolver{
 		cameras:    camReader,
 		algorithms: algoReader,
 		logger:     zap.NewNop(),
@@ -144,7 +146,7 @@ func TestAlertSourceResolver_CachesWithTTLAndSkipsErrors(t *testing.T) {
 
 	// After TTL expires, updated metadata is refreshed.
 	camReader.names["cam_1"] = "西门入口"
-	algoReader.algos["ppe_helmet"] = &algorithm.Algorithm{ID: "ppe_helmet", Name: "安全帽检测", Version: "1.2.0"}
+	algoReader.algos["ppe_helmet"] = stubAlgoMeta{name: "安全帽检测", version: "1.2.0"}
 	now = now.Add(11 * time.Second)
 
 	refreshed := resolver.ResolveSource(context.Background(), "cam_1", "ppe_helmet")

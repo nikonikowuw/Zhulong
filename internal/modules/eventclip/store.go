@@ -336,6 +336,38 @@ func (s *Store) FinishedClipsAfter(ctx context.Context, afterID string, limit in
 	return rows, nil
 }
 
+const reconcileDeleteBatchSize = 200
+
+// ReconcileDeletedClips deduplicates clipIDs and removes their DB rows in bounded
+// batches via DeleteClips (which protects active status='recording' rows).
+func (s *Store) ReconcileDeletedClips(ctx context.Context, clipIDs []string) (int64, error) {
+	if s == nil || len(clipIDs) == 0 {
+		return 0, nil
+	}
+	unique := make([]string, 0, len(clipIDs))
+	seen := make(map[string]struct{}, len(clipIDs))
+	for _, id := range clipIDs {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	var total int64
+	for start := 0; start < len(unique); start += reconcileDeleteBatchSize {
+		end := min(start+reconcileDeleteBatchSize, len(unique))
+		n, err := s.DeleteClips(ctx, unique[start:end])
+		if err != nil {
+			return total, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
 // DeleteClips deletes clip rows by ID; event rows referencing them are set NULL by the FK.
 func (s *Store) DeleteClips(ctx context.Context, ids []string) (int64, error) {
 	if len(ids) == 0 {

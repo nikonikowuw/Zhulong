@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,8 +14,6 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 	"go.uber.org/zap"
 )
-
-const remotePruneQueryLimit = 500
 
 type filestoreMountInspectorAdapter struct {
 	inspector storage.PathInspector
@@ -118,77 +114,28 @@ func (a recordingTargetAdapter) RecordingTarget(ctx context.Context) (eventclip.
 	}, nil
 }
 
-type appRemotePruneProvider struct {
-	recordStore    *record.Store
-	recordingStore *eventclip.Store
+// --- Thin adapters feeding storage.NewRemotePruneProvider ---
+
+type recordRemoteSnapshotSource struct {
+	store *record.Store
 }
 
-// BuildRemotePrunePlan delegates to owning stores on storage_backend='s3'
-// records to build expired and over-quota plans without scanning the bucket.
-func (p *appRemotePruneProvider) BuildRemotePrunePlan(
+func (s recordRemoteSnapshotSource) ListExpiredSnapshotUnits(
 	ctx context.Context,
-	cfg *storage.StorageConfig,
-	now time.Time,
-) (storage.RemotePrunePlan, error) {
-	var plan storage.RemotePrunePlan
-	if p == nil || cfg == nil {
-		return plan, nil
-	}
-
-	snapCutoff := now.AddDate(0, 0, -max(cfg.SnapshotsRetentionDays, 1))
-	recCutoff := now.AddDate(0, 0, -max(cfg.RecordingsRetentionDays, 1))
-
-	expiredRecs, err := p.queryRecognitions(ctx, &snapCutoff)
-	if err != nil {
-		return plan, err
-	}
-	plan.Expired = append(plan.Expired, expiredRecs...)
-
-	expiredCaps, err := p.queryCaptures(ctx, &snapCutoff)
-	if err != nil {
-		return plan, err
-	}
-	plan.Expired = append(plan.Expired, expiredCaps...)
-
-	expiredClips, err := p.queryUploadedClips(ctx, &recCutoff)
-	if err != nil {
-		return plan, err
-	}
-	plan.Expired = append(plan.Expired, expiredClips...)
-
-	if p.recordingStore != nil && cfg.S3 != nil && cfg.S3.QuotaGB > 0 {
-		quotaBytes := cfg.S3.QuotaGB * 1024 * 1024 * 1024
-		totalBytes, sumErr := p.recordingStore.SumUploadedClipBytes(ctx, storage.BackendS3)
-		if sumErr != nil {
-			return plan, sumErr
-		}
-		if totalBytes > quotaBytes {
-			plan.ExcessBytes = totalBytes - quotaBytes
-			quotaClips, err := p.queryUploadedClips(ctx, nil)
-			if err != nil {
-				return plan, err
-			}
-			plan.QuotaExcess = append(plan.QuotaExcess, quotaClips...)
-		}
-	}
-
-	return plan, nil
-}
-
-func (p *appRemotePruneProvider) queryRecognitions(
-	ctx context.Context,
-	before *time.Time,
+	backend string,
+	before time.Time,
+	limit int,
 ) ([]storage.RemotePruneUnit, error) {
-	if p.recordStore == nil {
+	if s.store == nil {
 		return nil, nil
 	}
-	rows, err := p.recordStore.ListRemoteRecognitions(ctx, storage.BackendS3, before, remotePruneQueryLimit)
+	units := make([]storage.RemotePruneUnit, 0)
+	recs, err := s.store.ListRemoteRecognitions(ctx, backend, &before, limit)
 	if err != nil {
 		return nil, err
 	}
-	units := make([]storage.RemotePruneUnit, 0, len(rows))
-	for _, r := range rows {
-		keys := normalizeObjectKeys(filestore.NamespaceSnapshots, r.ImagePath, r.FaceImagePath)
+	for _, r := range recs {
+		keys := filestore.NormalizeObjectKeys(filestore.NamespaceSnapshots, r.ImagePath, r.FaceImagePath)
 		if len(keys) == 0 {
 			continue
 		}
@@ -199,23 +146,12 @@ func (p *appRemotePruneProvider) queryRecognitions(
 			CreatedAt:  r.CapturedAt,
 		})
 	}
-	return units, nil
-}
-
-func (p *appRemotePruneProvider) queryCaptures(
-	ctx context.Context,
-	before *time.Time,
-) ([]storage.RemotePruneUnit, error) {
-	if p.recordStore == nil {
-		return nil, nil
-	}
-	rows, err := p.recordStore.ListRemoteCaptures(ctx, storage.BackendS3, before, remotePruneQueryLimit)
+	caps, err := s.store.ListRemoteCaptures(ctx, backend, &before, limit)
 	if err != nil {
 		return nil, err
 	}
-	units := make([]storage.RemotePruneUnit, 0, len(rows))
-	for _, r := range rows {
-		keys := normalizeObjectKeys(filestore.NamespaceSnapshots, r.ImagePath, r.CropPath)
+	for _, r := range caps {
+		keys := filestore.NormalizeObjectKeys(filestore.NamespaceSnapshots, r.ImagePath, r.CropPath)
 		if len(keys) == 0 {
 			continue
 		}
@@ -229,93 +165,54 @@ func (p *appRemotePruneProvider) queryCaptures(
 	return units, nil
 }
 
-func (p *appRemotePruneProvider) queryUploadedClips(
-	ctx context.Context,
-	before *time.Time,
-) ([]storage.RemotePruneUnit, error) {
-	if p.recordingStore == nil {
+type recordClipRefChecker struct {
+	store *record.Store
+}
+
+func (c recordClipRefChecker) ReferencedClipIDs(ctx context.Context, ids []string) (map[string]bool, error) {
+	if c.store == nil {
 		return nil, nil
 	}
-	units := make([]storage.RemotePruneUnit, 0)
-	var afterStartedAt *time.Time
-	afterID := ""
-	for len(units) < remotePruneQueryLimit {
-		rows, err := p.recordingStore.ListUploadedClipsAfter(
-			ctx,
-			storage.BackendS3,
-			before,
-			afterStartedAt,
-			afterID,
-			remotePruneQueryLimit,
-		)
-		if err != nil {
-			return nil, err
-		}
-		if len(rows) == 0 {
-			break
-		}
-		ids := make([]string, 0, len(rows))
-		for _, r := range rows {
-			ids = append(ids, r.ID)
-		}
-		var protected map[string]bool
-		if p.recordStore != nil {
-			protected, err = p.recordStore.ReferencedClipIDs(ctx, ids, nil)
-			if err != nil {
-				return nil, err
-			}
-		}
-		for _, r := range rows {
-			if protected[r.ID] {
-				continue
-			}
-			keys := normalizeObjectKeys(filestore.NamespaceRecordings, r.Path)
-			if len(keys) == 0 {
-				continue
-			}
-			units = append(units, storage.RemotePruneUnit{
-				ID:        "clip:" + r.ID,
-				ClipID:    r.ID,
-				Keys:      keys,
-				SizeBytes: max(r.SizeBytes, int64(0)),
-				CreatedAt: r.StartedAt,
-			})
-			if len(units) >= remotePruneQueryLimit {
-				break
-			}
-		}
-		if len(rows) < remotePruneQueryLimit {
-			break
-		}
-		last := rows[len(rows)-1].StartedAt
-		afterStartedAt = &last
-		afterID = rows[len(rows)-1].ID
-	}
-	return units, nil
+	return c.store.ReferencedClipIDs(ctx, ids, nil)
 }
 
-func normalizeObjectKeys(defaultNamespace string, rawPaths ...string) []string {
-	keys := make([]string, 0, len(rawPaths))
-	seen := make(map[string]struct{}, len(rawPaths))
-	for _, raw := range rawPaths {
-		cleaned := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(raw)), "/")
-		if cleaned == "" || cleaned == "." {
-			continue
-		}
-		ns, _ := filestore.SplitKey(cleaned)
-		if !strings.Contains(cleaned, "/") || !filestore.IsKnownNamespace(ns) {
-			cleaned = path.Join(defaultNamespace, cleaned)
-		}
-		if _, dup := seen[cleaned]; dup {
-			continue
-		}
-		seen[cleaned] = struct{}{}
-		keys = append(keys, cleaned)
-	}
-	return keys
+type eventClipRemoteSource struct {
+	store *eventclip.Store
 }
 
-const clipReconcileBatchSize = 200
+func (s eventClipRemoteSource) ListUploadedClipsAfter(
+	ctx context.Context,
+	backend string,
+	before *time.Time,
+	afterStartedAt *time.Time,
+	afterID string,
+	limit int,
+) ([]storage.RemoteClipRow, error) {
+	if s.store == nil {
+		return nil, nil
+	}
+	rows, err := s.store.ListUploadedClipsAfter(ctx, backend, before, afterStartedAt, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]storage.RemoteClipRow, len(rows))
+	for i, r := range rows {
+		out[i] = storage.RemoteClipRow{
+			ID:        r.ID,
+			Path:      r.Path,
+			SizeBytes: r.SizeBytes,
+			StartedAt: r.StartedAt,
+		}
+	}
+	return out, nil
+}
+
+func (s eventClipRemoteSource) SumUploadedClipBytes(ctx context.Context, backend string) (int64, error) {
+	if s.store == nil {
+		return 0, nil
+	}
+	return s.store.SumUploadedClipBytes(ctx, backend)
+}
 
 func reconcileRemoteDeletedClips(
 	recordingStore *eventclip.Store,
@@ -337,182 +234,158 @@ func reconcileDeletedClips(
 	logMessage string,
 ) storage.RemoteClipReconciler {
 	return func(ctx context.Context, clipIDs []string) error {
-		if len(clipIDs) == 0 || recordingStore == nil {
-			return nil
-		}
-		unique := make([]string, 0, len(clipIDs))
-		seen := make(map[string]struct{}, len(clipIDs))
-		for _, id := range clipIDs {
-			if id == "" {
-				continue
-			}
-			if _, ok := seen[id]; ok {
-				continue
-			}
-			seen[id] = struct{}{}
-			unique = append(unique, id)
-		}
-		if len(unique) == 0 {
-			return nil
-		}
-		var total int64
-		for start := 0; start < len(unique); start += clipReconcileBatchSize {
-			end := min(start+clipReconcileBatchSize, len(unique))
-			// eventclip.Store.DeleteClips enforces status <> 'recording'.
-			n, err := recordingStore.DeleteClips(ctx, unique[start:end])
-			if err != nil {
-				return err
-			}
-			total += n
-		}
+		total, err := recordingStore.ReconcileDeletedClips(ctx, clipIDs)
 		if total > 0 && logger != nil {
 			logger.Info(logMessage, zap.Int64("deleted_rows", total))
 		}
-		return nil
+		return err
 	}
 }
 
-type storageMigrationSourceStores struct {
-	recordStore    *record.Store
-	recordingStore *eventclip.Store
-	personStore    *person.Store
-	spatialStore   *spatial.Store
+// --- Thin per-domain adapters feeding storage.NewCompositeMigrationSource ---
+
+type recordMigrationAdapter struct{ store *record.Store }
+
+func (a recordMigrationAdapter) Tables() []string {
+	return []string{"recognitions", "captures", "alarms"}
 }
 
-type sqliteStorageMigrationSource struct {
-	stores         storageMigrationSourceStores
-	namespaceRoots map[string]string
-}
-
-func newSQLiteStorageMigrationSource(
-	stores storageMigrationSourceStores,
-	namespaceRoots map[string]string,
-) storage.MigrationSource {
-	copied := make(map[string]string, len(namespaceRoots))
-	for k, v := range namespaceRoots {
-		copied[k] = v
-	}
-	return &sqliteStorageMigrationSource{
-		stores:         stores,
-		namespaceRoots: copied,
-	}
-}
-
-func (s *sqliteStorageMigrationSource) NamespaceRoots() map[string]string {
-	out := make(map[string]string, len(s.namespaceRoots))
-	for k, v := range s.namespaceRoots {
-		out[k] = v
-	}
-	return out
-}
-
-func (s *sqliteStorageMigrationSource) ListLocalAssets(ctx context.Context) ([]storage.MigrationAsset, error) {
+func (a recordMigrationAdapter) ListLocalAssets(ctx context.Context) ([]storage.MigrationAsset, error) {
 	assets := make([]storage.MigrationAsset, 0)
-	if s.stores.recordStore != nil {
-		recs, err := s.stores.recordStore.ListLocalRecognitions(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range recs {
-			keys := normalizeObjectKeys(filestore.NamespaceSnapshots, r.ImagePath, r.FaceImagePath)
-			if len(keys) > 0 {
-				assets = append(assets, storage.MigrationAsset{Table: "recognitions", ID: r.ID, Keys: keys})
-			}
-		}
-		caps, err := s.stores.recordStore.ListLocalCaptures(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range caps {
-			keys := normalizeObjectKeys(filestore.NamespaceSnapshots, c.ImagePath, c.CropPath)
-			if len(keys) > 0 {
-				assets = append(assets, storage.MigrationAsset{Table: "captures", ID: c.ID, Keys: keys})
-			}
-		}
-		alarms, err := s.stores.recordStore.ListLocalAlarms(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, a := range alarms {
-			keys := normalizeObjectKeys(filestore.NamespaceSnapshots, a.ImagePath, a.CropPath)
-			if len(keys) > 0 {
-				assets = append(assets, storage.MigrationAsset{Table: "alarms", ID: a.ID, Keys: keys})
-			}
+	recs, err := a.store.ListLocalRecognitions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range recs {
+		if keys := filestore.NormalizeObjectKeys(filestore.NamespaceSnapshots, r.ImagePath, r.FaceImagePath); len(keys) > 0 {
+			assets = append(assets, storage.MigrationAsset{Table: "recognitions", ID: r.ID, Keys: keys})
 		}
 	}
-	if s.stores.recordingStore != nil {
-		clips, err := s.stores.recordingStore.ListLocalFinishedClips(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range clips {
-			keys := normalizeObjectKeys(filestore.NamespaceRecordings, c.Path)
-			if len(keys) > 0 {
-				assets = append(assets, storage.MigrationAsset{Table: "event_clips", ID: c.ID, Keys: keys, IsClip: true})
-			}
+	caps, err := a.store.ListLocalCaptures(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range caps {
+		if keys := filestore.NormalizeObjectKeys(filestore.NamespaceSnapshots, c.ImagePath, c.CropPath); len(keys) > 0 {
+			assets = append(assets, storage.MigrationAsset{Table: "captures", ID: c.ID, Keys: keys})
 		}
 	}
-	if s.stores.personStore != nil {
-		faces, err := s.stores.personStore.ListLocalFaces(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range faces {
-			if key := normalizeNamespacedKey(f.ImagePath, filestore.NamespaceFaces); key != "" {
-				assets = append(assets, storage.MigrationAsset{Table: "person_faces", ID: f.ID, Keys: []string{key}})
-			}
-		}
+	alarms, err := a.store.ListLocalAlarms(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if s.stores.spatialStore != nil {
-		maps, err := s.stores.spatialStore.ListLocalMaps(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range maps {
-			if key := normalizeNamespacedKey(m.ImagePath, filestore.NamespaceMaps); key != "" {
-				assets = append(assets, storage.MigrationAsset{Table: "canvas_maps", ID: m.ID, Keys: []string{key}})
-			}
+	for _, al := range alarms {
+		if keys := filestore.NormalizeObjectKeys(filestore.NamespaceSnapshots, al.ImagePath, al.CropPath); len(keys) > 0 {
+			assets = append(assets, storage.MigrationAsset{Table: "alarms", ID: al.ID, Keys: keys})
 		}
 	}
 	return assets, nil
 }
 
-func normalizeNamespacedKey(raw, namespace string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	slash := filepath.ToSlash(trimmed)
-	prefix := namespace + "/"
-	if strings.HasPrefix(strings.TrimPrefix(slash, "/"), prefix) {
-		return strings.TrimPrefix(slash, "/")
-	}
-	return path.Join(namespace, filepath.Base(trimmed))
+func (a recordMigrationAdapter) MarkAssetMigrated(ctx context.Context, asset storage.MigrationAsset, backend string) error {
+	return a.store.MarkSnapshotMigrated(ctx, asset.Table, asset.ID, backend)
 }
 
-func (s *sqliteStorageMigrationSource) MarkAssetMigrated(ctx context.Context, asset storage.MigrationAsset) error {
-	switch asset.Table {
-	case "recognitions", "captures", "alarms":
-		if s.stores.recordStore == nil {
-			return fmt.Errorf("record store unavailable for migration table %q", asset.Table)
-		}
-		return s.stores.recordStore.MarkSnapshotMigrated(ctx, asset.Table, asset.ID, storage.BackendS3)
-	case "person_faces":
-		if s.stores.personStore == nil {
-			return fmt.Errorf("person store unavailable for migration table %q", asset.Table)
-		}
-		return s.stores.personStore.MarkFaceMigrated(ctx, asset.ID, storage.BackendS3)
-	case "canvas_maps":
-		if s.stores.spatialStore == nil {
-			return fmt.Errorf("spatial store unavailable for migration table %q", asset.Table)
-		}
-		return s.stores.spatialStore.MarkMapMigrated(ctx, asset.ID, storage.BackendS3)
-	case "event_clips":
-		if s.stores.recordingStore == nil {
-			return fmt.Errorf("recording store unavailable for migration table %q", asset.Table)
-		}
-		return s.stores.recordingStore.MarkClipMigrated(ctx, asset.ID, storage.BackendS3)
-	default:
-		return fmt.Errorf("unsupported migration table %q", asset.Table)
+type eventClipMigrationAdapter struct{ store *eventclip.Store }
+
+func (a eventClipMigrationAdapter) Tables() []string { return []string{"event_clips"} }
+
+func (a eventClipMigrationAdapter) ListLocalAssets(ctx context.Context) ([]storage.MigrationAsset, error) {
+	clips, err := a.store.ListLocalFinishedClips(ctx)
+	if err != nil {
+		return nil, err
 	}
+	assets := make([]storage.MigrationAsset, 0, len(clips))
+	for _, c := range clips {
+		if keys := filestore.NormalizeObjectKeys(filestore.NamespaceRecordings, c.Path); len(keys) > 0 {
+			assets = append(assets, storage.MigrationAsset{Table: "event_clips", ID: c.ID, Keys: keys, IsClip: true})
+		}
+	}
+	return assets, nil
+}
+
+func (a eventClipMigrationAdapter) MarkAssetMigrated(ctx context.Context, asset storage.MigrationAsset, backend string) error {
+	return a.store.MarkClipMigrated(ctx, asset.ID, backend)
+}
+
+type personFaceMigrationAdapter struct{ store *person.Store }
+
+func (a personFaceMigrationAdapter) Tables() []string { return []string{"person_faces"} }
+
+func (a personFaceMigrationAdapter) ListLocalAssets(ctx context.Context) ([]storage.MigrationAsset, error) {
+	faces, err := a.store.ListLocalFaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	assets := make([]storage.MigrationAsset, 0, len(faces))
+	for _, f := range faces {
+		if key := filestore.NormalizeNamespacedKey(f.ImagePath, filestore.NamespaceFaces); key != "" {
+			assets = append(assets, storage.MigrationAsset{Table: "person_faces", ID: f.ID, Keys: []string{key}})
+		}
+	}
+	return assets, nil
+}
+
+func (a personFaceMigrationAdapter) MarkAssetMigrated(ctx context.Context, asset storage.MigrationAsset, backend string) error {
+	return a.store.MarkFaceMigrated(ctx, asset.ID, backend)
+}
+
+type spatialMapMigrationAdapter struct{ store *spatial.Store }
+
+func (a spatialMapMigrationAdapter) Tables() []string { return []string{"canvas_maps"} }
+
+func (a spatialMapMigrationAdapter) ListLocalAssets(ctx context.Context) ([]storage.MigrationAsset, error) {
+	maps, err := a.store.ListLocalMaps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	assets := make([]storage.MigrationAsset, 0, len(maps))
+	for _, m := range maps {
+		if key := filestore.NormalizeNamespacedKey(m.ImagePath, filestore.NamespaceMaps); key != "" {
+			assets = append(assets, storage.MigrationAsset{Table: "canvas_maps", ID: m.ID, Keys: []string{key}})
+		}
+	}
+	return assets, nil
+}
+
+func (a spatialMapMigrationAdapter) MarkAssetMigrated(ctx context.Context, asset storage.MigrationAsset, backend string) error {
+	return a.store.MarkMapMigrated(ctx, asset.ID, backend)
+}
+
+func newRemotePruneProvider(
+	recordStore *record.Store,
+	recordingStore *eventclip.Store,
+) storage.RemotePruneProvider {
+	deps := storage.RemotePrunePlanDeps{}
+	if recordStore != nil {
+		deps.Snapshots = recordRemoteSnapshotSource{store: recordStore}
+		deps.ClipRefs = recordClipRefChecker{store: recordStore}
+	}
+	if recordingStore != nil {
+		deps.Clips = eventClipRemoteSource{store: recordingStore}
+	}
+	return storage.NewRemotePruneProvider(deps)
+}
+
+func newSQLiteStorageMigrationSource(
+	recordStore *record.Store,
+	recordingStore *eventclip.Store,
+	personStore *person.Store,
+	spatialStore *spatial.Store,
+	namespaceRoots map[string]string,
+) storage.MigrationSource {
+	stores := make([]storage.MigrationAssetStore, 0, 4)
+	if recordStore != nil {
+		stores = append(stores, recordMigrationAdapter{store: recordStore})
+	}
+	if recordingStore != nil {
+		stores = append(stores, eventClipMigrationAdapter{store: recordingStore})
+	}
+	if personStore != nil {
+		stores = append(stores, personFaceMigrationAdapter{store: personStore})
+	}
+	if spatialStore != nil {
+		stores = append(stores, spatialMapMigrationAdapter{store: spatialStore})
+	}
+	return storage.NewCompositeMigrationSource(namespaceRoots, stores...)
 }

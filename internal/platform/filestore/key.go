@@ -131,6 +131,43 @@ func SplitKey(key string) (string, string) {
 	return ns, rest
 }
 
+// NormalizeObjectKeys cleans, namespaces (using defaultNamespace when no known
+// namespace prefix is present), and deduplicates logical object keys.
+func NormalizeObjectKeys(defaultNamespace string, rawPaths ...string) []string {
+	keys := make([]string, 0, len(rawPaths))
+	seen := make(map[string]struct{}, len(rawPaths))
+	for _, raw := range rawPaths {
+		cleaned := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(raw)), "/")
+		if cleaned == "" || cleaned == "." {
+			continue
+		}
+		ns, _ := SplitKey(cleaned)
+		if !strings.Contains(cleaned, "/") || !IsKnownNamespace(ns) {
+			cleaned = path.Join(defaultNamespace, cleaned)
+		}
+		if _, dup := seen[cleaned]; dup {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		keys = append(keys, cleaned)
+	}
+	return keys
+}
+
+// NormalizeNamespacedKey places raw under namespace unless it already carries the prefix.
+func NormalizeNamespacedKey(raw, namespace string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	slash := filepath.ToSlash(trimmed)
+	prefix := namespace + "/"
+	if strings.HasPrefix(strings.TrimPrefix(slash, "/"), prefix) {
+		return strings.TrimPrefix(slash, "/")
+	}
+	return path.Join(namespace, filepath.Base(trimmed))
+}
+
 // ContentTypeForKey maps well-known asset extensions to deterministic MIME types.
 func ContentTypeForKey(key string) string {
 	switch strings.ToLower(path.Ext(key)) {

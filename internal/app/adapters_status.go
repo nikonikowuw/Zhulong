@@ -1,29 +1,21 @@
 package app
 
-// Northbound device liveness and health snapshot adapter.
+// Northbound device status source adapters and payload projections.
 
 import (
 	"context"
-	"math"
-	"runtime"
-	"strings"
-	"time"
+	"errors"
 
 	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
 	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
+	hoststatus "github.com/nikonikowuw/Zhulong/internal/host/status"
 	"github.com/nikonikowuw/Zhulong/internal/host/systeminfo"
 	"github.com/nikonikowuw/Zhulong/internal/modules/alertpush"
 	"github.com/nikonikowuw/Zhulong/internal/modules/camera"
 	"github.com/nikonikowuw/Zhulong/internal/modules/openapi"
 	"github.com/nikonikowuw/Zhulong/internal/modules/storage"
 )
-
-// --- Northbound Device Liveness & Health Snapshot Adapter ---
-
-type statusIdentitySource interface {
-	DeviceID() string
-}
 
 type statusHardwareSource interface {
 	GetHardwareStatus(ctx context.Context) (*systeminfo.SystemHardwareResponse, error)
@@ -47,107 +39,157 @@ type statusAlgorithmSource interface {
 	ListAlgorithms(ctx context.Context) ([]algorithm.Algorithm, error)
 }
 
-type statusTaskSource interface {
-	CountEnabledTasks(ctx context.Context) (int, error)
-}
-
 type statusDecodeSource interface {
 	Ready() bool
 	GetDecodeStats() (engine.DecodeStats, error)
 }
 
-type statusLogSource interface {
-	Health() (error, uint64)
+type statusHardwareAdapter struct{ src statusHardwareSource }
+
+func (a statusHardwareAdapter) HardwareMetrics(ctx context.Context) (hoststatus.HardwareMetrics, error) {
+	hw, err := a.src.GetHardwareStatus(ctx)
+	if err != nil {
+		return hoststatus.HardwareMetrics{}, err
+	}
+	if hw == nil {
+		return hoststatus.HardwareMetrics{}, errors.New("hardware status is nil")
+	}
+	hottest := max(hw.CPU.Temperature, hw.Heterogeneous.NPU.Temperature)
+	for _, z := range hw.Heterogeneous.Temperatures {
+		hottest = max(hottest, z.Temperature)
+	}
+	return hoststatus.HardwareMetrics{
+		Arch:              hw.Host.Arch,
+		UptimeSeconds:     hw.Host.UptimeSeconds,
+		CPUUsagePercent:   hw.CPU.UsagePercent,
+		MemoryUsedPercent: hw.Memory.UsedPercent,
+		NPUSupported:      hw.Heterogeneous.NPU.Supported,
+		NPULoadPercent:    hw.Heterogeneous.NPU.LoadPercent,
+		MaxTemperatureC:   hottest,
+	}, nil
 }
 
-// statusSnapshotAdapter builds one authoritative, sanitized operational snapshot and
-// projects it into both alertpush's snake_case HeartbeatSnapshot and openapi's
-// camelCase DeviceStatusResponse without letting either domain import siblings.
+type statusStorageAdapter struct{ src statusStorageSource }
+
+func (a statusStorageAdapter) StorageHealth(ctx context.Context) (hoststatus.StorageHealth, error) {
+	st, err := a.src.GetStatus(ctx)
+	if err != nil {
+		return hoststatus.StorageHealth{}, err
+	}
+	if st == nil {
+		return hoststatus.StorageHealth{}, errors.New("storage status is nil")
+	}
+	return hoststatus.StorageHealth{
+		Status:       string(st.Status),
+		CanWrite:     st.CanWrite,
+		Halted:       st.Status == storage.StatusEmergencyStopped || st.Status == storage.StatusError,
+		UsagePercent: st.UsagePercent,
+		FreeMB:       int64(st.FreeBytes / (1024 * 1024)),
+	}, nil
+}
+
+func (a statusStorageAdapter) CanWrite() bool { return a.src.CanWrite() }
+
+type statusCameraAdapter struct{ src statusCameraSource }
+
+func (a statusCameraAdapter) CameraSummary() hoststatus.CameraSummary {
+	s := a.src.HealthSummary()
+	return hoststatus.CameraSummary{
+		Enabled:  s.Enabled,
+		Online:   s.Online,
+		Offline:  s.Offline,
+		Degraded: s.Degraded,
+	}
+}
+
+type statusRunnerAdapter struct{ src statusRunnerSource }
+
+func (a statusRunnerAdapter) SummaryCounts() (int, int) { return a.src.SummaryCounts() }
+func (a statusRunnerAdapter) IsFailed(id string) bool {
+	live := a.src.GetStatus(id)
+	return live == algorunner.StatusCrashed || live == algorunner.StatusCrashLoop
+}
+
+type statusAlgorithmAdapter struct{ src statusAlgorithmSource }
+
+func (a statusAlgorithmAdapter) CrashLoopAlgorithmIDs(ctx context.Context) ([]string, error) {
+	list, err := a.src.ListAlgorithms(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, algo := range list {
+		if algo.Status == algorithm.StatusCrashLoop {
+			ids = append(ids, algo.ID)
+		}
+	}
+	return ids, nil
+}
+
+type statusDecodeAdapter struct{ src statusDecodeSource }
+
+func (a statusDecodeAdapter) Ready() bool { return a.src.Ready() }
+func (a statusDecodeAdapter) DecodeMetrics() (hoststatus.DecodeMetrics, error) {
+	stats, err := a.src.GetDecodeStats()
+	if err != nil {
+		return hoststatus.DecodeMetrics{}, err
+	}
+	return hoststatus.DecodeMetrics{
+		HardwareAvailable: stats.HardwareAvailable,
+		ActiveSessions:    stats.ActiveSessions,
+		MaxSessions:       stats.MaxSessions,
+	}, nil
+}
+
+// statusSnapshotAdapter projects one authoritative hoststatus.Snapshot into both
+// alertpush's snake_case HeartbeatSnapshot and openapi's camelCase DeviceStatusResponse.
 type statusSnapshotAdapter struct {
-	identity              statusIdentitySource
-	hardware              statusHardwareSource
-	storage               statusStorageSource
-	cameras               statusCameraSource
-	runners               statusRunnerSource
-	algorithms            statusAlgorithmSource
-	tasks                 statusTaskSource
-	decode                statusDecodeSource
-	logSink               statusLogSource
-	decodeBackend         string
-	allowSoftwareFallback bool
-	publicBaseURL         string
-}
-
-type unifiedStatusSnapshot struct {
-	deviceID          string
-	reportedAt        time.Time
-	status            string
-	reasons           []string
-	arch              string
-	uptimeSeconds     uint64
-	publicBaseURL     string
-	cpuUsagePercent   float64
-	memoryUsedPercent float64
-	npuSupported      bool
-	npuLoadPercent    float64
-	maxTemperatureC   float64
-	storageStatus     string
-	storageWritable   bool
-	storageUsedPct    int
-	storageFreeMB     int64
-	cameras           camera.CameraHealthSummary
-	enabledTasks      int
-	runnersActive     int
-	runnersFailed     int
-	decodeBackend     string
-	decodeHWAvailable bool
-	decodeActive      int
-	decodeMax         int
+	collector *hoststatus.Collector
 }
 
 func (a *statusSnapshotAdapter) Snapshot(ctx context.Context) alertpush.HeartbeatSnapshot {
-	raw := a.collect(ctx)
+	raw := a.collector.Collect(ctx)
 	return alertpush.HeartbeatSnapshot{
-		ReportedAt: raw.reportedAt,
-		Status:     raw.status,
-		Reasons:    raw.reasons,
+		ReportedAt: raw.ReportedAt,
+		Status:     raw.Status,
+		Reasons:    raw.Reasons,
 		Host: alertpush.HeartbeatHostPayload{
-			Arch:          raw.arch,
-			UptimeSeconds: raw.uptimeSeconds,
-			PublicBaseURL: raw.publicBaseURL,
+			Arch:          raw.Arch,
+			UptimeSeconds: raw.UptimeSeconds,
+			PublicBaseURL: raw.PublicBaseURL,
 		},
 		Resources: alertpush.HeartbeatResourcesPayload{
-			CPUUsagePercent:   raw.cpuUsagePercent,
-			MemoryUsedPercent: raw.memoryUsedPercent,
-			NPUSupported:      raw.npuSupported,
-			NPULoadPercent:    raw.npuLoadPercent,
-			MaxTemperatureC:   raw.maxTemperatureC,
+			CPUUsagePercent:   raw.CPUUsagePercent,
+			MemoryUsedPercent: raw.MemoryUsedPercent,
+			NPUSupported:      raw.NPUSupported,
+			NPULoadPercent:    raw.NPULoadPercent,
+			MaxTemperatureC:   raw.MaxTemperatureC,
 		},
 		Storage: alertpush.HeartbeatStoragePayload{
-			Status:      raw.storageStatus,
-			Writable:    raw.storageWritable,
-			UsedPercent: raw.storageUsedPct,
-			FreeMB:      raw.storageFreeMB,
+			Status:      raw.StorageStatus,
+			Writable:    raw.StorageWritable,
+			UsedPercent: raw.StorageUsedPct,
+			FreeMB:      raw.StorageFreeMB,
 		},
 		Workload: alertpush.HeartbeatWorkloadPayload{
 			Cameras: alertpush.HeartbeatCamerasPayload{
-				Enabled:  raw.cameras.Enabled,
-				Online:   raw.cameras.Online,
-				Offline:  raw.cameras.Offline,
-				Degraded: raw.cameras.Degraded,
+				Enabled:  raw.Cameras.Enabled,
+				Online:   raw.Cameras.Online,
+				Offline:  raw.Cameras.Offline,
+				Degraded: raw.Cameras.Degraded,
 			},
 			Tasks: alertpush.HeartbeatTasksPayload{
-				Enabled: raw.enabledTasks,
+				Enabled: raw.EnabledTasks,
 			},
 			Runners: alertpush.HeartbeatRunnersPayload{
-				Active: raw.runnersActive,
-				Failed: raw.runnersFailed,
+				Active: raw.RunnersActive,
+				Failed: raw.RunnersFailed,
 			},
 			Decode: alertpush.HeartbeatDecodePayload{
-				Backend:           raw.decodeBackend,
-				HardwareAvailable: raw.decodeHWAvailable,
-				ActiveSessions:    raw.decodeActive,
-				MaxSessions:       raw.decodeMax,
+				Backend:           raw.DecodeBackend,
+				HardwareAvailable: raw.DecodeHWAvailable,
+				ActiveSessions:    raw.DecodeActive,
+				MaxSessions:       raw.DecodeMax,
 			},
 		},
 	}
@@ -156,230 +198,50 @@ func (a *statusSnapshotAdapter) Snapshot(ctx context.Context) alertpush.Heartbea
 func (a *statusSnapshotAdapter) DeviceStatus(
 	ctx context.Context,
 ) (openapi.DeviceStatusResponse, error) {
-	raw := a.collect(ctx)
+	raw := a.collector.Collect(ctx)
 	return openapi.DeviceStatusResponse{
-		DeviceID:   raw.deviceID,
-		ReportedAt: raw.reportedAt,
-		Status:     raw.status,
-		Reasons:    raw.reasons,
+		DeviceID:   raw.DeviceID,
+		ReportedAt: raw.ReportedAt,
+		Status:     raw.Status,
+		Reasons:    raw.Reasons,
 		Host: openapi.DeviceHostInfo{
-			Arch:          raw.arch,
-			UptimeSeconds: raw.uptimeSeconds,
-			PublicBaseURL: raw.publicBaseURL,
+			Arch:          raw.Arch,
+			UptimeSeconds: raw.UptimeSeconds,
+			PublicBaseURL: raw.PublicBaseURL,
 		},
 		Resources: openapi.DeviceResourcesInfo{
-			CPUUsagePercent:   raw.cpuUsagePercent,
-			MemoryUsedPercent: raw.memoryUsedPercent,
-			NPUSupported:      raw.npuSupported,
-			NPULoadPercent:    raw.npuLoadPercent,
-			MaxTemperatureC:   raw.maxTemperatureC,
+			CPUUsagePercent:   raw.CPUUsagePercent,
+			MemoryUsedPercent: raw.MemoryUsedPercent,
+			NPUSupported:      raw.NPUSupported,
+			NPULoadPercent:    raw.NPULoadPercent,
+			MaxTemperatureC:   raw.MaxTemperatureC,
 		},
 		Storage: openapi.DeviceStorageInfo{
-			Status:      raw.storageStatus,
-			Writable:    raw.storageWritable,
-			UsedPercent: raw.storageUsedPct,
-			FreeMB:      raw.storageFreeMB,
+			Status:      raw.StorageStatus,
+			Writable:    raw.StorageWritable,
+			UsedPercent: raw.StorageUsedPct,
+			FreeMB:      raw.StorageFreeMB,
 		},
 		Workload: openapi.DeviceWorkloadInfo{
 			Cameras: openapi.DeviceCamerasSummaryInfo{
-				Enabled:  raw.cameras.Enabled,
-				Online:   raw.cameras.Online,
-				Offline:  raw.cameras.Offline,
-				Degraded: raw.cameras.Degraded,
+				Enabled:  raw.Cameras.Enabled,
+				Online:   raw.Cameras.Online,
+				Offline:  raw.Cameras.Offline,
+				Degraded: raw.Cameras.Degraded,
 			},
 			Tasks: openapi.DeviceTasksSummaryInfo{
-				Enabled: raw.enabledTasks,
+				Enabled: raw.EnabledTasks,
 			},
 			Runners: openapi.DeviceRunnersSummaryInfo{
-				Active: raw.runnersActive,
-				Failed: raw.runnersFailed,
+				Active: raw.RunnersActive,
+				Failed: raw.RunnersFailed,
 			},
 			Decode: openapi.DeviceDecodeSummaryInfo{
-				Backend:           raw.decodeBackend,
-				HardwareAvailable: raw.decodeHWAvailable,
-				ActiveSessions:    raw.decodeActive,
-				MaxSessions:       raw.decodeMax,
+				Backend:           raw.DecodeBackend,
+				HardwareAvailable: raw.DecodeHWAvailable,
+				ActiveSessions:    raw.DecodeActive,
+				MaxSessions:       raw.DecodeMax,
 			},
 		},
 	}, nil
-}
-
-const statusSnapshotCollectTimeout = 200 * time.Millisecond
-
-func (a *statusSnapshotAdapter) collect(ctx context.Context) unifiedStatusSnapshot {
-	collectCtx, cancel := context.WithTimeout(ctx, statusSnapshotCollectTimeout)
-	defer cancel()
-
-	decodeBackend := strings.ToLower(strings.TrimSpace(a.decodeBackend))
-	if decodeBackend == "" {
-		decodeBackend = "auto"
-	}
-
-	out := unifiedStatusSnapshot{
-		reportedAt:      time.Now().UTC(),
-		status:          "ready",
-		reasons:         []string{},
-		arch:            runtime.GOARCH,
-		publicBaseURL:   strings.TrimSpace(a.publicBaseURL),
-		storageStatus:   string(storage.StatusHealthy),
-		storageWritable: true,
-		decodeBackend:   decodeBackend,
-	}
-
-	if a.identity != nil {
-		out.deviceID = strings.TrimSpace(a.identity.DeviceID())
-	}
-
-	a.collectHardware(collectCtx, &out)
-	storageDegraded := a.collectStorage(collectCtx, &out)
-
-	if a.cameras != nil {
-		out.cameras = a.cameras.HealthSummary()
-	}
-	if a.tasks != nil {
-		if cnt, err := a.tasks.CountEnabledTasks(collectCtx); err == nil {
-			out.enabledTasks = cnt
-		}
-	}
-
-	a.collectRunners(collectCtx, &out)
-	decodeDegraded := a.collectDecode(decodeBackend, &out)
-	logDegraded := a.isLogDegraded()
-
-	// Deterministic reason order:
-	// storage_unavailable -> camera_offline -> runner_failed -> decode_degraded -> log_degraded
-	if storageDegraded {
-		out.reasons = append(out.reasons, "storage_unavailable")
-	}
-	if out.cameras.Offline > 0 {
-		out.reasons = append(out.reasons, "camera_offline")
-	}
-	if out.runnersFailed > 0 {
-		out.reasons = append(out.reasons, "runner_failed")
-	}
-	if decodeDegraded {
-		out.reasons = append(out.reasons, "decode_degraded")
-	}
-	if logDegraded {
-		out.reasons = append(out.reasons, "log_degraded")
-	}
-
-	if len(out.reasons) > 0 {
-		out.status = "degraded"
-	}
-	return out
-}
-
-func (a *statusSnapshotAdapter) collectHardware(ctx context.Context, out *unifiedStatusSnapshot) {
-	if a.hardware == nil {
-		return
-	}
-	hw, err := a.hardware.GetHardwareStatus(ctx)
-	if err != nil || hw == nil {
-		return
-	}
-
-	if arch := strings.TrimSpace(hw.Host.Arch); arch != "" {
-		out.arch = arch
-	}
-	out.uptimeSeconds = hw.Host.UptimeSeconds
-	out.cpuUsagePercent = round1Finite(hw.CPU.UsagePercent)
-	out.memoryUsedPercent = round1Finite(hw.Memory.UsedPercent)
-	out.npuSupported = hw.Heterogeneous.NPU.Supported
-	out.npuLoadPercent = round1Finite(hw.Heterogeneous.NPU.LoadPercent)
-
-	hottest := max(hw.CPU.Temperature, hw.Heterogeneous.NPU.Temperature)
-	for _, z := range hw.Heterogeneous.Temperatures {
-		hottest = max(hottest, z.Temperature)
-	}
-	out.maxTemperatureC = round1Finite(hottest)
-}
-
-func (a *statusSnapshotAdapter) collectStorage(
-	ctx context.Context,
-	out *unifiedStatusSnapshot,
-) bool {
-	if a.storage == nil {
-		return false
-	}
-
-	out.storageWritable = a.storage.CanWrite()
-	st, err := a.storage.GetStatus(ctx)
-	if err != nil || st == nil {
-		out.storageStatus = string(storage.StatusError)
-		out.storageWritable = false
-		return true
-	}
-
-	out.storageStatus = string(st.Status)
-	out.storageWritable = st.CanWrite && out.storageWritable
-	out.storageUsedPct = st.UsagePercent
-	out.storageFreeMB = int64(st.FreeBytes / (1024 * 1024))
-
-	isHaltedStatus := st.Status == storage.StatusEmergencyStopped || st.Status == storage.StatusError
-	return !out.storageWritable || isHaltedStatus
-}
-
-func (a *statusSnapshotAdapter) collectRunners(ctx context.Context, out *unifiedStatusSnapshot) {
-	if a.runners != nil {
-		out.runnersActive, out.runnersFailed = a.runners.SummaryCounts()
-	}
-	if a.algorithms == nil {
-		return
-	}
-	list, err := a.algorithms.ListAlgorithms(ctx)
-	if err != nil {
-		return
-	}
-	for _, algo := range list {
-		if algo.Status != algorithm.StatusCrashLoop {
-			continue
-		}
-		if a.runners != nil {
-			live := a.runners.GetStatus(algo.ID)
-			if live == algorunner.StatusCrashed || live == algorunner.StatusCrashLoop {
-				continue
-			}
-		}
-		out.runnersFailed++
-	}
-}
-
-func (a *statusSnapshotAdapter) collectDecode(
-	decodeBackend string,
-	out *unifiedStatusSnapshot,
-) bool {
-	if a.decode == nil {
-		return false
-	}
-	if !a.decode.Ready() {
-		return true
-	}
-	stats, err := a.decode.GetDecodeStats()
-	if err != nil {
-		return true
-	}
-
-	out.decodeHWAvailable = stats.HardwareAvailable
-	out.decodeActive = stats.ActiveSessions
-	out.decodeMax = stats.MaxSessions
-
-	requiresHardware := decodeBackend == "mpp" || decodeBackend == "ascend" || !a.allowSoftwareFallback
-	return requiresHardware && !stats.HardwareAvailable
-}
-
-func (a *statusSnapshotAdapter) isLogDegraded() bool {
-	if a.logSink == nil {
-		return false
-	}
-	sinkErr, dropped := a.logSink.Health()
-	return sinkErr != nil || dropped > 0
-}
-
-func round1Finite(v float64) float64 {
-	isInvalid := math.IsNaN(v) || math.IsInf(v, 0)
-	if isInvalid || v < 0 {
-		return 0
-	}
-	return math.Round(v*10) / 10
 }

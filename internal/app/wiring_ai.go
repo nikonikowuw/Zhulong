@@ -69,11 +69,11 @@ func provideAlgorithm(p algorithmParams) (algorithmOut, error) {
 		algorithm.DetectHostPlatform(p.Config.AlgorithmTarget),
 		p.Logger,
 	)
-	taskBrokerResolver := &appBrokerPathResolver{
-		taskStore: p.TaskStore,
-		streamHub: p.StreamHub,
-		logger:    p.Logger,
+	var streamHub task.AIStreamHub
+	if p.StreamHub != nil {
+		streamHub = p.StreamHub
 	}
+	taskBrokerResolver := task.NewBrokerSubscriptionResolver(p.TaskStore, streamHub, p.Logger)
 	if err := comp.Supervisor.AttachBrokerSubscriptionResolver(taskBrokerResolver); err != nil {
 		return algorithmOut{}, fmt.Errorf("attach broker subscription resolver: %w", err)
 	}
@@ -148,7 +148,11 @@ func provideTaskComponents(p taskParams) (taskOut, error) {
 		return taskOut{}, fmt.Errorf("attach task crop provider: %w", err)
 	}
 	service := task.NewService(p.Store, algorithmSpecAdapter{svc: p.AlgoService}, listeners, p.Logger)
-	if err := service.AttachTaskSavedListener(taskCropListener{hub: p.StreamHub, logger: p.Logger}); err != nil {
+	var cropRefresher task.CropRefresher
+	if p.StreamHub != nil {
+		cropRefresher = p.StreamHub
+	}
+	if err := service.AttachTaskSavedListener(task.NewCropRefreshListener(cropRefresher, p.Logger)); err != nil {
 		return taskOut{}, fmt.Errorf("attach task saved listener: %w", err)
 	}
 	// The worker is started and stopped by lifecycleRuntime: it must observe an

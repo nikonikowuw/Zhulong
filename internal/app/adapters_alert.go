@@ -1,13 +1,12 @@
 package app
 
-// Alert source metadata cache and signed gallery media adapters.
+// Alert source metadata adapters and signed gallery media adapters.
 
 import (
 	"context"
 	"errors"
 	"io"
 	"strings"
-	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -20,179 +19,52 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 
-// alertSourceCameraReader and alertSourceAlgorithmReader are the narrow read paths the
-// alert source resolver needs; *camera.CameraService and *algorithm.Service satisfy them.
-type alertSourceCameraReader interface {
-	Get(ctx context.Context, id string) (*camera.CameraResponse, error)
+type alertCameraSourceAdapter struct {
+	svc *camera.CameraService
 }
 
-type alertSourceAlgorithmReader interface {
-	GetAlgorithm(ctx context.Context, id string) (*algorithm.Algorithm, error)
+func (a alertCameraSourceAdapter) GetCameraName(ctx context.Context, id string) (string, error) {
+	cam, err := a.svc.Get(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if cam == nil {
+		return "", nil
+	}
+	return cam.Name, nil
 }
 
-const (
-	defaultAlertSourceCacheTTL = 15 * time.Second
-	maxAlertSourceCacheEntries = 512
-)
-
-type cachedCameraSource struct {
-	name      string
-	expiresAt time.Time
+type alertAlgorithmSourceAdapter struct {
+	svc *algorithm.Service
 }
 
-type cachedAlgorithmSource struct {
-	name      string
-	version   string
-	expiresAt time.Time
-}
-
-// alertSourceResolver implements alertpush.SourceResolver from camera and algorithm data.
-// Successful lookups are cached with a short bounded TTL so multi-destination fan-out
-// does not repeat identical SQLite queries; errors are never cached and degrade to empty names.
-type alertSourceResolver struct {
-	cameras    alertSourceCameraReader
-	algorithms alertSourceAlgorithmReader
-	logger     *zap.Logger
-
-	cacheTTL time.Duration
-	now      func() time.Time
-
-	mu          sync.RWMutex
-	cameraCache map[string]cachedCameraSource
-	algoCache   map[string]cachedAlgorithmSource
+func (a alertAlgorithmSourceAdapter) GetAlgorithmMeta(ctx context.Context, id string) (string, string, error) {
+	algo, err := a.svc.GetAlgorithm(ctx, id)
+	if err != nil {
+		return "", "", err
+	}
+	if algo == nil {
+		return "", "", nil
+	}
+	return algo.Name, algo.Version, nil
 }
 
 func newAlertSourceResolver(
 	cameras *camera.CameraService,
 	algorithms *algorithm.Service,
 	logger *zap.Logger,
-) *alertSourceResolver {
-	if logger == nil {
-		logger = zap.NewNop()
-	}
-	r := &alertSourceResolver{
-		logger:      logger.Named("alertpush.source"),
-		cacheTTL:    defaultAlertSourceCacheTTL,
-		now:         time.Now,
-		cameraCache: make(map[string]cachedCameraSource),
-		algoCache:   make(map[string]cachedAlgorithmSource),
-	}
+) alertpush.SourceResolver {
 	// Assign only non-nil concrete pointers so a missing optional dependency stays a
 	// true nil interface instead of a typed nil that would panic on call.
+	var camReader alertpush.CameraSourceReader
 	if cameras != nil {
-		r.cameras = cameras
+		camReader = alertCameraSourceAdapter{svc: cameras}
 	}
+	var algoReader alertpush.AlgorithmSourceReader
 	if algorithms != nil {
-		r.algorithms = algorithms
+		algoReader = alertAlgorithmSourceAdapter{svc: algorithms}
 	}
-	return r
-}
-
-func (r *alertSourceResolver) currentTime() time.Time {
-	if r.now != nil {
-		return r.now()
-	}
-	return time.Now()
-}
-
-func (r *alertSourceResolver) ttl() time.Duration {
-	if r.cacheTTL > 0 {
-		return r.cacheTTL
-	}
-	return defaultAlertSourceCacheTTL
-}
-
-func (r *alertSourceResolver) ResolveSource(
-	ctx context.Context,
-	cameraID, algorithmID string,
-) alertpush.SourceInfo {
-	src := alertpush.SourceInfo{
-		Camera: &alertpush.CameraSourceInfo{ID: cameraID},
-	}
-	if name, ok := r.resolveCameraName(ctx, strings.TrimSpace(cameraID)); ok {
-		src.Camera.Name = name
-	}
-
-	algoID := strings.TrimSpace(algorithmID)
-	if algoID == "" {
-		return src
-	}
-	src.Algorithm = &alertpush.AlgorithmSourceInfo{ID: algorithmID}
-	if name, version, ok := r.resolveAlgorithmMeta(ctx, algoID); ok {
-		src.Algorithm.Name = name
-		src.Algorithm.Version = version
-	}
-	return src
-}
-
-func (r *alertSourceResolver) resolveCameraName(ctx context.Context, cameraID string) (string, bool) {
-	if r.cameras == nil || cameraID == "" {
-		return "", false
-	}
-	now := r.currentTime()
-
-	r.mu.RLock()
-	if entry, ok := r.cameraCache[cameraID]; ok && now.Before(entry.expiresAt) {
-		r.mu.RUnlock()
-		return entry.name, entry.name != ""
-	}
-	r.mu.RUnlock()
-
-	cam, err := r.cameras.Get(ctx, cameraID)
-	if err != nil || cam == nil {
-		if r.logger != nil {
-			r.logger.Debug("resolve alert camera name", zap.String("camera_id", cameraID), zap.Error(err))
-		}
-		return "", false
-	}
-
-	r.mu.Lock()
-	if r.cameraCache == nil || len(r.cameraCache) >= maxAlertSourceCacheEntries {
-		r.cameraCache = make(map[string]cachedCameraSource)
-	}
-	r.cameraCache[cameraID] = cachedCameraSource{
-		name:      cam.Name,
-		expiresAt: now.Add(r.ttl()),
-	}
-	r.mu.Unlock()
-	return cam.Name, cam.Name != ""
-}
-
-func (r *alertSourceResolver) resolveAlgorithmMeta(
-	ctx context.Context,
-	algorithmID string,
-) (string, string, bool) {
-	if r.algorithms == nil || algorithmID == "" {
-		return "", "", false
-	}
-	now := r.currentTime()
-
-	r.mu.RLock()
-	if entry, ok := r.algoCache[algorithmID]; ok && now.Before(entry.expiresAt) {
-		r.mu.RUnlock()
-		return entry.name, entry.version, true
-	}
-	r.mu.RUnlock()
-
-	algo, err := r.algorithms.GetAlgorithm(ctx, algorithmID)
-	if err != nil || algo == nil {
-		if r.logger != nil {
-			r.logger.Debug("resolve alert algorithm", zap.String("algorithm_id", algorithmID), zap.Error(err))
-		}
-		return "", "", false
-	}
-
-	r.mu.Lock()
-	if r.algoCache == nil || len(r.algoCache) >= maxAlertSourceCacheEntries {
-		r.algoCache = make(map[string]cachedAlgorithmSource)
-	}
-	r.algoCache[algorithmID] = cachedAlgorithmSource{
-		name:      algo.Name,
-		version:   algo.Version,
-		expiresAt: now.Add(r.ttl()),
-	}
-	r.mu.Unlock()
-	return algo.Name, algo.Version, true
+	return alertpush.NewCachingSourceResolver(camReader, algoReader, logger)
 }
 
 var alertGalleryNamespaces = map[string]bool{

@@ -1,4 +1,4 @@
-package app
+package task
 
 import (
 	"context"
@@ -6,17 +6,28 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
-	"github.com/nikonikowuw/Zhulong/internal/modules/camera"
-	"github.com/nikonikowuw/Zhulong/internal/modules/task"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
+
+type stubAIStreamHub struct{}
+
+func (stubAIStreamHub) ResolveAIStreamID(context.Context, string) (uint64, error) { return 0, nil }
+func (stubAIStreamHub) ResolveAIStreamBrokerPath(context.Context, string) (string, error) {
+	return "", nil
+}
+func (stubAIStreamHub) ReleaseUnsubscribedAIStream(string)     {}
+func (stubAIStreamHub) AICameraIDs() []string                  { return nil }
+func (stubAIStreamHub) AttachAIStreamSubscriber(string, string) {}
+func (stubAIStreamHub) ReleaseAIStreamSubscriber(string, string) {}
+func (stubAIStreamHub) SetAIPublishRate(context.Context, string, uint32) error {
+	return nil
+}
 
 // TestSyncBrokerSubscriptionsRequiresWiring guards the defensive path: an unwired
 // resolver must not fabricate broker paths, otherwise the supervisor would pass
 // bogus --broker arguments to the runner.
 func TestSyncBrokerSubscriptionsRequiresWiring(t *testing.T) {
-	resolver := &appBrokerPathResolver{}
+	resolver := NewBrokerSubscriptionResolver(nil, nil, nil)
 	paths, err := resolver.SyncBrokerSubscriptions(context.Background(), "algo_a")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -40,9 +51,8 @@ func TestSyncBrokerSubscriptionsPropagatesTaskLookupFailure(t *testing.T) {
 	}
 
 	// A closed database makes ListTasksByAlgorithm fail.
-	taskStore := task.NewStore(dbStore)
-	hub := camera.NewStreamHub(nil, nil, nil, nil, nil, zap.NewNop())
-	resolver := &appBrokerPathResolver{taskStore: taskStore, streamHub: hub}
+	taskStore := NewStore(dbStore)
+	resolver := NewBrokerSubscriptionResolver(taskStore, stubAIStreamHub{}, zap.NewNop())
 
 	if _, err := resolver.SyncBrokerSubscriptions(context.Background(), "algo_a"); err == nil {
 		t.Fatal("expected SyncBrokerSubscriptions to fail when the task lookup fails")
@@ -64,26 +74,19 @@ func TestPublishRateUsesCrossPackageMax(t *testing.T) {
 		}
 	}()
 
-	store := algorithm.NewStore(dbStore)
-	taskStore := task.NewStore(dbStore)
-	resolver := &appBrokerPathResolver{taskStore: taskStore, streamHub: nil}
+	taskStore := NewStore(dbStore)
+	resolver := NewBrokerSubscriptionResolver(taskStore, nil, zap.NewNop())
 	ctx := context.Background()
 
 	for _, id := range []string{"algo_fast", "algo_slow"} {
-		algo := &algorithm.Algorithm{
-			ID:           id,
-			Name:         id,
-			Version:      "1.0.0",
-			TaskType:     algorithm.TaskTypeDetection,
-			Category:     algorithm.CategorySafety,
-			TargetArch:   "x86_64",
-			TargetDevice: "onnx",
-			ComputeCost:  1,
-			MemoryMB:     64,
-			Status:       algorithm.StatusActive,
-		}
-		if err := store.CreateAlgorithm(ctx, algo); err != nil {
-			t.Fatalf("create algorithm %s: %v", id, err)
+		if err := dbStore.DB().Exec(
+			`INSERT INTO algorithms (
+				id, name, version, task_type, category, target_arch, target_device,
+				compute_cost, memory_mb, status, created_at, updated_at
+			) VALUES (?, ?, '1.0.0', 'detection', 'safety', 'x86_64', 'onnx', 1, 64, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+			id, id,
+		).Error; err != nil {
+			t.Fatalf("seed algorithm %s: %v", id, err)
 		}
 	}
 
@@ -97,23 +100,21 @@ func TestPublishRateUsesCrossPackageMax(t *testing.T) {
 		}
 	}
 
-	// Two algorithms configured on cam_1 with different sample rates.
-	tasks := []*task.Task{
+	tasks := []*Task{
 		{
 			ID:       "t_cam1",
 			CameraID: "cam_1",
 			Enabled:  true,
-			Algorithms: []task.TaskAlgorithm{
+			Algorithms: []TaskAlgorithm{
 				{ID: "sub_slow", AlgorithmID: "algo_slow", Enabled: true, SampleFPS: 5},
 				{ID: "sub_fast", AlgorithmID: "algo_fast", Enabled: true, SampleFPS: 25},
 			},
 		},
-		// A disabled task on a distinct camera must not influence any rate.
 		{
 			ID:       "t_cam2",
 			CameraID: "cam_2",
 			Enabled:  false,
-			Algorithms: []task.TaskAlgorithm{
+			Algorithms: []TaskAlgorithm{
 				{ID: "sub_disabled", AlgorithmID: "algo_slow", Enabled: true, SampleFPS: 100},
 			},
 		},

@@ -281,10 +281,7 @@ func TestAppRemotePruneProviderAndReconciler(t *testing.T) {
 	cfg.RecordingsRetentionDays = 7
 	cfg.SnapshotsRetentionDays = 7
 
-	provider := &appRemotePruneProvider{
-		recordStore:    record.NewStore(dbStore),
-		recordingStore: eventclip.NewStore(dbStore),
-	}
+	provider := newRemotePruneProvider(record.NewStore(dbStore), eventclip.NewStore(dbStore))
 	plan, err := provider.BuildRemotePrunePlan(ctx, &cfg, now)
 	if err != nil {
 		t.Fatalf("BuildRemotePrunePlan failed: %v", err)
@@ -365,15 +362,16 @@ func TestSQLiteStorageMigrationSource(t *testing.T) {
 		t.Fatalf("insert canvas_map: %v", err)
 	}
 
-	src := newSQLiteStorageMigrationSource(storageMigrationSourceStores{
-		recordStore:    record.NewStore(dbStore),
-		recordingStore: eventclip.NewStore(dbStore),
-		personStore:    person.NewStore(dbStore),
-		spatialStore:   spatial.NewStore(dbStore),
-	}, map[string]string{
-		filestore.NamespaceFaces: filepath.Join(tempDir, "faces"),
-		filestore.NamespaceMaps:  filepath.Join(tempDir, "maps"),
-	})
+	src := newSQLiteStorageMigrationSource(
+		record.NewStore(dbStore),
+		eventclip.NewStore(dbStore),
+		person.NewStore(dbStore),
+		spatial.NewStore(dbStore),
+		map[string]string{
+			filestore.NamespaceFaces: filepath.Join(tempDir, "faces"),
+			filestore.NamespaceMaps:  filepath.Join(tempDir, "maps"),
+		},
+	)
 	assets, err := src.ListLocalAssets(ctx)
 	if err != nil {
 		t.Fatalf("ListLocalAssets failed: %v", err)

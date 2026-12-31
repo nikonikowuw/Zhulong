@@ -9,6 +9,7 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
 	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
+	hoststatus "github.com/nikonikowuw/Zhulong/internal/host/status"
 	"github.com/nikonikowuw/Zhulong/internal/host/systeminfo"
 	"github.com/nikonikowuw/Zhulong/internal/modules/alertpush"
 	"github.com/nikonikowuw/Zhulong/internal/modules/camera"
@@ -84,20 +85,39 @@ type statusSnapshotParams struct {
 }
 
 func provideStatusSnapshotAdapter(p statusSnapshotParams) *statusSnapshotAdapter {
-	return &statusSnapshotAdapter{
-		identity:              p.Identity,
-		hardware:              p.Hardware,
-		storage:               p.Storage,
-		cameras:               p.CameraService,
-		runners:               p.Supervisor,
-		algorithms:            p.AlgorithmStore,
-		tasks:                 p.TaskStore,
-		decode:                p.Engine,
-		logSink:               p.LogSink,
-		decodeBackend:         p.Config.Decode.Backend,
-		allowSoftwareFallback: p.Config.Decode.AllowSoftwareFallback,
-		publicBaseURL:         p.Config.AlertPushPublicBaseURL,
+	cfg := hoststatus.Config{
+		DecodeBackend:         p.Config.Decode.Backend,
+		AllowSoftwareFallback: p.Config.Decode.AllowSoftwareFallback,
+		PublicBaseURL:         p.Config.AlertPushPublicBaseURL,
 	}
+	if p.Identity != nil {
+		cfg.Identity = p.Identity
+	}
+	if p.Hardware != nil {
+		cfg.Hardware = statusHardwareAdapter{src: p.Hardware}
+	}
+	if p.Storage != nil {
+		cfg.Storage = statusStorageAdapter{src: p.Storage}
+	}
+	if p.CameraService != nil {
+		cfg.Cameras = statusCameraAdapter{src: p.CameraService}
+	}
+	if p.Supervisor != nil {
+		cfg.Runners = statusRunnerAdapter{src: p.Supervisor}
+	}
+	if p.AlgorithmStore != nil {
+		cfg.Algorithms = statusAlgorithmAdapter{src: p.AlgorithmStore}
+	}
+	if p.TaskStore != nil {
+		cfg.Tasks = p.TaskStore
+	}
+	if p.Engine != nil {
+		cfg.Decode = statusDecodeAdapter{src: p.Engine}
+	}
+	if p.LogSink != nil {
+		cfg.LogSink = p.LogSink
+	}
+	return &statusSnapshotAdapter{collector: hoststatus.NewCollector(cfg)}
 }
 
 // --- OpenAPI ---

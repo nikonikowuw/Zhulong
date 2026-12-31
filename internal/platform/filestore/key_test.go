@@ -83,3 +83,41 @@ func TestValidateMediaKey_RejectsFacesAndMaps(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeObjectKeys(t *testing.T) {
+	got := NormalizeObjectKeys(
+		NamespaceSnapshots,
+		"",
+		"  snapshots/cam1/a.jpg ",
+		"cam1/a.jpg",
+		"snapshots/cam1/a.jpg",
+		"face.jpg",
+	)
+	want := []string{
+		"snapshots/cam1/a.jpg",
+		"snapshots/cam1/a.jpg",
+		"snapshots/face.jpg",
+	}
+	// Duplicate snapshots/cam1/a.jpg must be collapsed.
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[2] {
+		t.Fatalf("got %v, want %v", got, []string{"snapshots/cam1/a.jpg", "snapshots/face.jpg"})
+	}
+}
+
+func TestNormalizeNamespacedKey(t *testing.T) {
+	tests := []struct {
+		raw  string
+		ns   string
+		want string
+	}{
+		{raw: "", ns: NamespaceFaces, want: ""},
+		{raw: "alice.jpg", ns: NamespaceFaces, want: "faces/alice.jpg"},
+		{raw: "/faces/alice.jpg", ns: NamespaceFaces, want: "faces/alice.jpg"},
+		{raw: "/tmp/upload/map-1.svg", ns: NamespaceMaps, want: "maps/map-1.svg"},
+	}
+	for _, tc := range tests {
+		if got := NormalizeNamespacedKey(tc.raw, tc.ns); got != tc.want {
+			t.Fatalf("NormalizeNamespacedKey(%q, %q) = %q, want %q", tc.raw, tc.ns, got, tc.want)
+		}
+	}
+}

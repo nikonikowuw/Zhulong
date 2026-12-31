@@ -10,6 +10,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/nikonikowuw/Zhulong/internal/host/status"
 	"github.com/nikonikowuw/Zhulong/internal/modules/apitoken"
 	"github.com/nikonikowuw/Zhulong/internal/modules/audit"
 	"github.com/nikonikowuw/Zhulong/internal/modules/openapi"
@@ -63,8 +64,10 @@ func TestOpenAPIAndTokenWiring(t *testing.T) {
 	})
 
 	statusAdapter := &statusSnapshotAdapter{
-		publicBaseURL:         "http://10.0.0.50:8000",
-		allowSoftwareFallback: true,
+		collector: status.NewCollector(status.Config{
+			PublicBaseURL:         "http://10.0.0.50:8000",
+			AllowSoftwareFallback: true,
+		}),
 	}
 
 	limiter := openapi.NewUploadLimiter()

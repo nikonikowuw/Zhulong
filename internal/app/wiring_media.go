@@ -226,17 +226,15 @@ type storageRemoteWiring struct {
 func attachStorageRemoteDependencies(p storageRemoteWiring) error {
 	if err := p.storageOut.Service.AttachRemoteDependencies(storage.RemoteDependencies{
 		Store: p.storageOut.FileStore,
-		PruneProvider: &appRemotePruneProvider{
-			recordStore:    p.recordStore,
-			recordingStore: p.recordingStore,
-		},
+		PruneProvider:  newRemotePruneProvider(p.recordStore, p.recordingStore),
 		ClipReconciler: reconcileRemoteDeletedClips(p.recordingStore, p.logger),
-		MigrationSource: newSQLiteStorageMigrationSource(storageMigrationSourceStores{
-			recordStore:    p.recordStore,
-			recordingStore: p.recordingStore,
-			personStore:    p.personStore,
-			spatialStore:   p.spatialStore,
-		}, p.storageOut.namespaceRoots),
+		MigrationSource: newSQLiteStorageMigrationSource(
+			p.recordStore,
+			p.recordingStore,
+			p.personStore,
+			p.spatialStore,
+			p.storageOut.namespaceRoots,
+		),
 		AsyncJobs: p.storageOut.asyncJobs,
 		ConfigChanged: makeFileStoreConfigSync(fileStoreConfigSyncDeps{
 			mgr:            p.storageOut.FileStore,
