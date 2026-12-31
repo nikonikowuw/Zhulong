@@ -4305,6 +4305,39 @@ paths:
       summary: Subscribe to camera state events via SSE
       tags:
       - camera
+  /client-logs:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Client error batch
+        in: body
+        name: payload
+        required: true
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "413":
+          description: Body exceeds 64 KiB
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "422":
+          description: Schema validation failed
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httputil.Response'
+      summary: Ingest browser error events
+      tags:
+      - clientlog
   /gb28181/config:
     get:
       description: Returns the persisted GB28181 target configuration plus the configuration
