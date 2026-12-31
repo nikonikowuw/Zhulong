@@ -102,7 +102,7 @@ type gb28181Out struct {
 }
 
 type gb28181Params struct {
-	DBProvider    database.DBProvider
+	DBProvider    database.SQLProvider
 	CameraCipher  *camera.LazyCipher
 	CameraManager *camera.LifecycleManager
 	CameraService *camera.CameraService

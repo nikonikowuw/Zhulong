@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -21,29 +21,19 @@ func TestServiceUpdateTaskPropagatesWriteFailure(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	insertMockAlgorithm(
-		t,
-		db,
-		"algo_fault",
-		"fault_detector",
-		10,
-	)
+	insertMockAlgorithm(t, db, "algo_fault", "fault_detector", 10)
 	seeded := seedTask(t, store, "cam_update_fault", "algo_fault")
 
-	svc := task.NewService(
-		store,
-		nil,
-		nil,
-		zap.NewNop(),
-	)
+	svc := task.NewService(store, nil, nil, zap.NewNop())
 
-	fault := errors.New("injected: update failure")
-	injectFault(t, db, faultSpec{processor: faultUpdate, nth: 1, err: fault})
+	const msg = "injected: update failure"
+	execSQLTrigger(t, db, "trg_fault_update_task",
+		`CREATE TRIGGER trg_fault_update_task BEFORE UPDATE ON analysis_tasks BEGIN SELECT RAISE(ABORT, '`+msg+`'); END`)
 
 	_, err := svc.UpdateTask(ctx, seeded.ID, &task.UpdateTaskRequest{Name: stringPtr("renamed")})
 	assertAppErrCode(t, err, "TASK_UPDATE_FAILED")
-	if !errors.Is(err, fault) {
-		t.Fatalf("expected the cause to stay in the error chain, got %v", err)
+	if !strings.Contains(err.Error(), msg) {
+		t.Fatalf("expected the cause %q to stay in the error chain, got %v", msg, err)
 	}
 }
 
@@ -52,31 +42,28 @@ func TestServiceDeleteTaskPropagatesWriteFailure(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	svc := task.NewService(
-		store,
-		nil,
-		nil,
-		zap.NewNop(),
-	)
+	svc := task.NewService(store, nil, nil, zap.NewNop())
 
 	t.Run("driver failure", func(t *testing.T) {
 		seeded := seedTask(t, store, "cam_delete_fail")
 
-		fault := errors.New("injected: delete failure")
-		injectFault(t, db, faultSpec{processor: faultDelete, nth: 1, err: fault})
+		const msg = "injected: delete failure"
+		execSQLTrigger(t, db, "trg_fault_delete_task",
+			`CREATE TRIGGER trg_fault_delete_task BEFORE DELETE ON analysis_tasks BEGIN SELECT RAISE(ABORT, '`+msg+`'); END`)
 
 		err := svc.DeleteTask(ctx, seeded.ID)
 		assertAppErrCode(t, err, "TASK_DELETE_FAILED")
-		if !errors.Is(err, fault) {
-			t.Fatalf("expected the cause to stay in the error chain, got %v", err)
+		if !strings.Contains(err.Error(), msg) {
+			t.Fatalf("expected the cause %q to stay in the error chain, got %v", msg, err)
 		}
 	})
 
 	t.Run("row vanished between read and delete", func(t *testing.T) {
 		seeded := seedTask(t, store, "cam_delete_race")
 
-		// DELETE 变成空操作：读取成功但删除影响 0 行，必须映射成 404 而不是 500。
-		neutralizeDeletes(t, db)
+		// RAISE(IGNORE) 让 DELETE 静默跳过并返回 RowsAffected == 0，模拟读写之间行被删掉。
+		execSQLTrigger(t, db, "trg_ignore_delete_task",
+			`CREATE TRIGGER trg_ignore_delete_task BEFORE DELETE ON analysis_tasks BEGIN SELECT RAISE(IGNORE); END`)
 		assertAppErrCode(t, svc.DeleteTask(ctx, seeded.ID), "TASK_NOT_FOUND")
 	})
 }
@@ -87,12 +74,7 @@ func TestHandlerListTasksReportsStoreFailure(t *testing.T) {
 	store, db, cleanup := setupTestStore(t)
 	defer cleanup()
 
-	svc := task.NewService(
-		store,
-		nil,
-		nil,
-		zap.NewNop(),
-	)
+	svc := task.NewService(store, nil, nil, zap.NewNop())
 	handler := task.NewHandler(svc)
 
 	router := gin.New()

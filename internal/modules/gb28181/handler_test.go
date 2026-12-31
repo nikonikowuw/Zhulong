@@ -711,12 +711,12 @@ func TestHandlerChannelAndCatalogEndpoints(t *testing.T) {
 	}
 
 	// 4. Mark device online and set syncer return
-	db := dbStore.DB()
+	db := dbStore.SQLDB()
 	remoteAddr := "192.168.1.100:5060"
-	if err := db.Model(&Device{}).Where("device_id = ?", devID).Updates(map[string]any{
-		"state":       "online",
-		"remote_addr": remoteAddr,
-	}).Error; err != nil {
+	if _, err := db.Exec(
+		"UPDATE gb_devices SET state = ?, remote_addr = ? WHERE device_id = ?",
+		"online", remoteAddr, devID,
+	); err != nil {
 		t.Fatalf("mark device online: %v", err)
 	}
 

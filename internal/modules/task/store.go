@@ -2,14 +2,15 @@ package task
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/modules/task/schedule"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 	"github.com/nikonikowuw/Zhulong/internal/platform/idutil"
-	"gorm.io/gorm"
 )
 
 var (
@@ -29,11 +30,11 @@ var (
 
 // Store handles persistence operations for analysis tasks.
 type Store struct {
-	dbProvider database.DBProvider
+	dbProvider database.SQLProvider
 }
 
 // NewStore creates a new Task Store instance.
-func NewStore(dbProvider database.DBProvider) *Store {
+func NewStore(dbProvider database.SQLProvider) *Store {
 	return &Store{dbProvider: dbProvider}
 }
 
@@ -45,16 +46,24 @@ func (s *Store) CreateTask(ctx context.Context, t *Task) error {
 	if t == nil {
 		return errNilTask
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
 	initTaskTimestamps(t)
 	assignIDs(t)
-	if err := gorm.G[Task](db).Create(ctx, t); err != nil {
-		return fmt.Errorf("create analysis task: %w", err)
-	}
-	return nil
+	return database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		if err := insertTaskRow(ctx, q, t); err != nil {
+			return fmt.Errorf("create analysis task: %w", err)
+		}
+		for i := range t.Algorithms {
+			if err := insertTaskAlgorithm(ctx, q, &t.Algorithms[i]); err != nil {
+				return fmt.Errorf("create analysis task algorithm %q: %w", t.Algorithms[i].AlgorithmID, err)
+			}
+		}
+		return nil
+	})
 }
 
 // CreateTaskWithinBudget creates a task ensuring total compute points do not exceed maxPoints.
@@ -62,30 +71,30 @@ func (s *Store) CreateTaskWithinBudget(ctx context.Context, task *Task, maxPoint
 	if task == nil {
 		return errNilTask
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
 	initTaskTimestamps(task)
 
-	return db.Transaction(func(tx *gorm.DB) error {
+	return database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
 		assignIDs(task)
-		if err := validateComputeBudget(
-			ctx,
-			tx,
-			task,
-			"",
-			maxPoints,
-		); err != nil {
+		if err := validateComputeBudget(ctx, q, task, "", maxPoints); err != nil {
 			return err
 		}
-		if err := gorm.G[Task](tx).Create(ctx, task); err != nil {
-			// camera_id 唯一约束只有在并发建同摄像头任务时才会暴露：事务外的预检查不是权威，
-			// 这里靠一次探针查询归因，而不是匹配 SQLite 的错误字符串。
-			if taken, probeErr := cameraTaskTaken(ctx, tx, task.CameraID); probeErr == nil && taken {
-				return ErrTaskAlreadyExists
+		if err := insertTaskRow(ctx, q, task); err != nil {
+			if database.IsUniqueConstraintError(err) {
+				if taken, probeErr := cameraTaskTaken(ctx, q, task.CameraID); probeErr == nil && taken {
+					return ErrTaskAlreadyExists
+				}
 			}
 			return fmt.Errorf("create analysis task: %w", err)
+		}
+		for i := range task.Algorithms {
+			if err := insertTaskAlgorithm(ctx, q, &task.Algorithms[i]); err != nil {
+				return fmt.Errorf("create analysis task algorithm %q: %w", task.Algorithms[i].AlgorithmID, err)
+			}
 		}
 		return nil
 	})
@@ -100,23 +109,19 @@ func (s *Store) SaveTaskWithinBudget(ctx context.Context, task *Task, maxPoints 
 	if task == nil {
 		return errNilTask
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
 	initTaskTimestamps(task)
 
-	return db.Transaction(func(tx *gorm.DB) error {
-		existing, err := locateTask(ctx, tx, task)
+	return database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		existing, err := locateTask(ctx, q, task)
 		if err != nil {
 			return err
 		}
-		if err := ensureCameraAvailable(
-			ctx,
-			tx,
-			task,
-			existing,
-		); err != nil {
+		if err := ensureCameraAvailable(ctx, q, task, existing); err != nil {
 			return err
 		}
 
@@ -128,128 +133,114 @@ func (s *Store) SaveTaskWithinBudget(ctx context.Context, task *Task, maxPoints 
 		}
 		assignIDs(task)
 
-		if err := validateComputeBudget(
-			ctx,
-			tx,
-			task,
-			excludeID,
-			maxPoints,
-		); err != nil {
+		if err := validateComputeBudget(ctx, q, task, excludeID, maxPoints); err != nil {
 			return err
 		}
 
 		now := time.Now().UTC()
 		task.UpdatedAt = now
-		if err := writeTaskRow(
-			ctx,
-			tx,
-			task,
-			existing != nil,
-		); err != nil {
+		if err := writeTaskRow(ctx, q, task, existing != nil); err != nil {
 			return err
 		}
-		return syncTaskAlgorithms(
-			ctx,
-			tx,
-			task,
-			now,
-		)
+		return syncTaskAlgorithms(ctx, q, task, now)
 	})
 }
 
 // GetTask returns a task by its primary key ID with algorithms preloaded.
 func (s *Store) GetTask(ctx context.Context, id string) (*Task, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	t, err := gorm.G[Task](db).Preload("Algorithms", nil).Where("id = ?", id).First(ctx)
+	q := sqlcgen.New(db)
+	row, err := q.GetTaskByID(ctx, id)
 	switch {
-	case errors.Is(err, gorm.ErrRecordNotFound):
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrNotFound
 	case err != nil:
 		return nil, err
 	}
+	algRows, err := q.ListTaskAlgorithmsByTaskID(ctx, row.ID)
+	if err != nil {
+		return nil, err
+	}
+	t := mapTask(row)
+	t.Algorithms = mapTaskAlgorithms(algRows)
 	return &t, nil
 }
 
 // GetTaskByCamera returns a task by its camera ID with algorithms preloaded.
 func (s *Store) GetTaskByCamera(ctx context.Context, cameraID string) (*Task, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	t, err := gorm.G[Task](db).Preload("Algorithms", nil).Where("camera_id = ?", cameraID).First(ctx)
+	q := sqlcgen.New(db)
+	row, err := q.GetTaskByCameraID(ctx, cameraID)
 	switch {
-	case errors.Is(err, gorm.ErrRecordNotFound):
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrNotFound
 	case err != nil:
 		return nil, err
 	}
+	algRows, err := q.ListTaskAlgorithmsByTaskID(ctx, row.ID)
+	if err != nil {
+		return nil, err
+	}
+	t := mapTask(row)
+	t.Algorithms = mapTaskAlgorithms(algRows)
 	return &t, nil
 }
 
 // ListTasks returns all tasks ordered by created_at with algorithms preloaded.
 func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	list, err := gorm.G[Task](db).Preload("Algorithms", nil).Order("created_at ASC").Find(ctx)
+	q := sqlcgen.New(db)
+	rows, err := q.ListTasks(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if list == nil {
-		list = []Task{}
-	}
-	return list, nil
+	return attachTaskAlgorithms(ctx, q, rows)
 }
 
 // ListTasksByCamera returns tasks for a specific camera with algorithms preloaded.
 func (s *Store) ListTasksByCamera(ctx context.Context, cameraID string) ([]Task, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	list, err := gorm.G[Task](db).Preload("Algorithms", nil).
-		Where("camera_id = ?", cameraID).
-		Order("created_at ASC").
-		Find(ctx)
+	q := sqlcgen.New(db)
+	rows, err := q.ListTasksByCameraID(ctx, cameraID)
 	if err != nil {
 		return nil, err
 	}
-	if list == nil {
-		list = []Task{}
-	}
-	return list, nil
+	return attachTaskAlgorithms(ctx, q, rows)
 }
 
 // ListTasksByAlgorithm returns tasks containing a specific algorithm with algorithms preloaded.
 func (s *Store) ListTasksByAlgorithm(ctx context.Context, algorithmID string) ([]Task, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	list := []Task{}
-	err = db.Preload("Algorithms").
-		Joins("JOIN task_algorithms ON task_algorithms.task_id = analysis_tasks.id").
-		Where("task_algorithms.algorithm_id = ?", algorithmID).
-		Distinct().
-		Order("analysis_tasks.created_at ASC").
-		Find(&list).Error
+	q := sqlcgen.New(db)
+	rows, err := q.ListTasksByAlgorithmID(ctx, algorithmID)
 	if err != nil {
 		return nil, err
 	}
-	return list, nil
+	return attachTaskAlgorithms(ctx, q, rows)
 }
 
 // DeleteTask removes a task by ID (cascades to task_algorithms).
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
-	rows, err := gorm.G[Task](db).Where("id = ?", id).Delete(ctx)
+	rows, err := sqlcgen.New(db).DeleteTaskByID(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -261,30 +252,26 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 
 // CountEnabledTasks returns the count of enabled channel tasks that hold at least one enabled algorithm binding.
 func (s *Store) CountEnabledTasks(ctx context.Context) (int, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
-	activeAlgoSubquery := "SELECT 1 FROM task_algorithms " +
-		"WHERE task_algorithms.task_id = analysis_tasks.id AND task_algorithms.enabled = ?"
-	count, err := gorm.G[Task](db).
-		Where("enabled = ? AND EXISTS ("+activeAlgoSubquery+")", true, true).
-		Count(ctx, "*")
+	count, err := sqlcgen.New(db).CountEnabledTasksWithActiveAlgorithm(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("count enabled analysis tasks: %w", err)
 	}
 	return int(count), nil
 }
 
-func (s *Store) db(ctx context.Context) (*gorm.DB, error) {
+func (s *Store) db() (*sql.DB, error) {
 	if s.dbProvider == nil {
 		return nil, errStoreUnavailable
 	}
-	db := s.dbProvider.DB()
+	db := s.dbProvider.SQLDB()
 	if db == nil {
 		return nil, errStoreUnavailable
 	}
-	return db.WithContext(ctx), nil
+	return db, nil
 }
 
 // initTaskTimestamps 把主表与算法子项的时间戳统一收敛到 UTC，缺省时填当前时间。
@@ -318,20 +305,68 @@ func assignIDs(t *Task) {
 	}
 }
 
-// locateTask 按显式 ID（优先）或 camera_id 定位待更新的既有任务，未命中返回 (nil, nil)。
-func locateTask(ctx context.Context, tx *gorm.DB, task *Task) (*Task, error) {
-	g := gorm.G[Task](tx).Scopes()
-	switch {
-	case task.ID != "":
-		g = g.Where("id = ?", task.ID)
-	default:
-		g = g.Where("camera_id = ?", task.CameraID)
+func insertTaskRow(ctx context.Context, q *sqlcgen.Queries, task *Task) error {
+	if task.CropJSON == "" {
+		task.CropJSON = defaultConfigJSON
 	}
-	existing, err := g.First(ctx)
+	return q.CreateTask(ctx, sqlcgen.CreateTaskParams{
+		ID:        task.ID,
+		CameraID:  task.CameraID,
+		Enabled:   task.Enabled,
+		Name:      task.Name,
+		CropJson:  task.CropJSON,
+		CreatedAt: task.CreatedAt,
+		UpdatedAt: task.UpdatedAt,
+	})
+}
+
+func insertTaskAlgorithm(ctx context.Context, q *sqlcgen.Queries, sub *TaskAlgorithm) error {
+	if sub.SampleFPS == 0 {
+		sub.SampleFPS = DefaultSampleFPS
+	}
+	if sub.ConfigJSON == "" {
+		sub.ConfigJSON = defaultConfigJSON
+	}
+	if sub.RegionConfigJSON == "" {
+		sub.RegionConfigJSON = defaultConfigJSON
+	}
+	if sub.ScheduleJSON == "" {
+		sub.ScheduleJSON = defaultConfigJSON
+	}
+	if sub.ClipConfigJSON == "" {
+		sub.ClipConfigJSON = defaultConfigJSON
+	}
+	return q.CreateTaskAlgorithm(ctx, sqlcgen.CreateTaskAlgorithmParams{
+		ID:               sub.ID,
+		TaskID:           sub.TaskID,
+		AlgorithmID:      sub.AlgorithmID,
+		Enabled:          sub.Enabled,
+		SampleFps:        int64(sub.SampleFPS),
+		ConfigJson:       sub.ConfigJSON,
+		RegionConfigJson: sub.RegionConfigJSON,
+		CreatedAt:        sub.CreatedAt,
+		UpdatedAt:        sub.UpdatedAt,
+		ScheduleJson:     sub.ScheduleJSON,
+		ClipConfigJson:   sub.ClipConfigJSON,
+	})
+}
+
+// locateTask 按显式 ID（优先）或 camera_id 定位待更新的既有任务，未命中返回 (nil, nil)。
+func locateTask(ctx context.Context, q *sqlcgen.Queries, task *Task) (*Task, error) {
+	var (
+		row sqlcgen.AnalysisTask
+		err error
+	)
+	if task.ID != "" {
+		row, err = q.GetTaskByID(ctx, task.ID)
+	} else {
+		row, err = q.GetTaskByCameraID(ctx, task.CameraID)
+	}
 	switch {
 	case err == nil:
-		return &existing, nil
-	case errors.Is(err, gorm.ErrRecordNotFound):
+		t := mapTask(row)
+		return &t, nil
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, nil
 	}
 	return nil, fmt.Errorf("locate analysis task: %w", err)
@@ -340,13 +375,13 @@ func locateTask(ctx context.Context, tx *gorm.DB, task *Task) (*Task, error) {
 // ensureCameraAvailable 拦住"一对多"写入：目标 camera_id 已被另一个任务占用。
 func ensureCameraAvailable(
 	ctx context.Context,
-	tx *gorm.DB,
+	q *sqlcgen.Queries,
 	task *Task,
 	existing *Task,
 ) error {
-	owner, err := gorm.G[Task](tx).Where("camera_id = ?", task.CameraID).First(ctx)
+	owner, err := q.GetTaskByCameraID(ctx, task.CameraID)
 	switch {
-	case errors.Is(err, gorm.ErrRecordNotFound):
+	case errors.Is(err, sql.ErrNoRows):
 		return nil
 	case err != nil:
 		return fmt.Errorf("locate camera task owner: %w", err)
@@ -356,29 +391,30 @@ func ensureCameraAvailable(
 	return ErrTaskAlreadyExists
 }
 
-// writeTaskRow 写主表行。更新走 map 形式，否则 enabled=false 会被 GORM 零值机制省略。
+// writeTaskRow 写主表行。
 func writeTaskRow(
 	ctx context.Context,
-	tx *gorm.DB,
+	q *sqlcgen.Queries,
 	task *Task,
 	update bool,
 ) error {
 	if !update {
-		parent := *task
-		parent.Algorithms = nil
-		if err := gorm.G[Task](tx).Create(ctx, &parent); err != nil {
+		if err := insertTaskRow(ctx, q, task); err != nil {
 			return fmt.Errorf("insert analysis task: %w", err)
 		}
 		return nil
 	}
-	err := tx.Model(&Task{}).Where("id = ?", task.ID).Updates(map[string]any{
-		"camera_id":  task.CameraID,
-		"enabled":    task.Enabled,
-		"name":       task.Name,
-		"crop_json":  task.CropJSON,
-		"updated_at": task.UpdatedAt,
-	}).Error
-	if err != nil {
+	if task.CropJSON == "" {
+		task.CropJSON = defaultConfigJSON
+	}
+	if err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
+		CameraID:  task.CameraID,
+		Enabled:   task.Enabled,
+		Name:      task.Name,
+		CropJson:  task.CropJSON,
+		UpdatedAt: task.UpdatedAt,
+		ID:        task.ID,
+	}); err != nil {
 		return fmt.Errorf("update analysis task: %w", err)
 	}
 	return nil
@@ -387,7 +423,7 @@ func writeTaskRow(
 // syncTaskAlgorithms 先删除已移除的算法子项，再 upsert 保留下来的与新增的子项。
 func syncTaskAlgorithms(
 	ctx context.Context,
-	tx *gorm.DB,
+	q *sqlcgen.Queries,
 	task *Task,
 	now time.Time,
 ) error {
@@ -396,19 +432,24 @@ func syncTaskAlgorithms(
 		keepIDs = append(keepIDs, sub.AlgorithmID)
 	}
 
-	prune := gorm.G[TaskAlgorithm](tx).Where("task_id = ?", task.ID)
 	if len(keepIDs) > 0 {
-		prune = prune.Where("algorithm_id NOT IN ?", keepIDs)
-	}
-	if _, err := prune.Delete(ctx); err != nil {
-		return fmt.Errorf("prune removed task algorithms: %w", err)
+		if err := q.DeleteTaskAlgorithmsExcluding(ctx, sqlcgen.DeleteTaskAlgorithmsExcludingParams{
+			TaskID:  task.ID,
+			KeepIds: keepIDs,
+		}); err != nil {
+			return fmt.Errorf("prune removed task algorithms: %w", err)
+		}
+	} else {
+		if err := q.DeleteTaskAlgorithmsByTaskID(ctx, task.ID); err != nil {
+			return fmt.Errorf("prune removed task algorithms: %w", err)
+		}
 	}
 
-	existingList, err := gorm.G[TaskAlgorithm](tx).Where("task_id = ?", task.ID).Find(ctx)
+	existingList, err := q.ListTaskAlgorithmsByTaskID(ctx, task.ID)
 	if err != nil {
 		return fmt.Errorf("locate existing task algorithms: %w", err)
 	}
-	existingMap := make(map[string]TaskAlgorithm, len(existingList))
+	existingMap := make(map[string]sqlcgen.TaskAlgorithm, len(existingList))
 	for _, item := range existingList {
 		existingMap[item.AlgorithmID] = item
 	}
@@ -419,25 +460,35 @@ func syncTaskAlgorithms(
 			sub.ID = existing.ID
 			sub.CreatedAt = existing.CreatedAt
 			sub.UpdatedAt = now
-			columns := map[string]any{
-				"enabled":            sub.Enabled,
-				"sample_fps":         sub.SampleFPS,
-				"config_json":        sub.ConfigJSON,
-				"region_config_json": sub.RegionConfigJSON,
-				"schedule_json":      sub.ScheduleJSON,
-				"clip_config_json":   sub.ClipConfigJSON,
-				"updated_at":         sub.UpdatedAt,
+			if sub.ConfigJSON == "" {
+				sub.ConfigJSON = defaultConfigJSON
 			}
-			err := tx.Model(&TaskAlgorithm{}).Where("id = ?", sub.ID).Updates(columns).Error
-			if err != nil {
+			if sub.RegionConfigJSON == "" {
+				sub.RegionConfigJSON = defaultConfigJSON
+			}
+			if sub.ScheduleJSON == "" {
+				sub.ScheduleJSON = defaultConfigJSON
+			}
+			if sub.ClipConfigJSON == "" {
+				sub.ClipConfigJSON = defaultConfigJSON
+			}
+			if err := q.UpdateTaskAlgorithm(ctx, sqlcgen.UpdateTaskAlgorithmParams{
+				Enabled:          sub.Enabled,
+				SampleFps:        int64(sub.SampleFPS),
+				ConfigJson:       sub.ConfigJSON,
+				RegionConfigJson: sub.RegionConfigJSON,
+				ScheduleJson:     sub.ScheduleJSON,
+				ClipConfigJson:   sub.ClipConfigJSON,
+				UpdatedAt:        sub.UpdatedAt,
+				ID:               sub.ID,
+			}); err != nil {
 				return fmt.Errorf("update task algorithm %q: %w", sub.AlgorithmID, err)
 			}
 			continue
 		}
-		// 主键已由 assignIDs 在事务开头补全（syncTaskAlgorithms 只处理已登记的子项）。
 		sub.CreatedAt = now
 		sub.UpdatedAt = now
-		if err := gorm.G[TaskAlgorithm](tx).Create(ctx, sub); err != nil {
+		if err := insertTaskAlgorithm(ctx, q, sub); err != nil {
 			return fmt.Errorf("insert task algorithm %q: %w", sub.AlgorithmID, err)
 		}
 	}
@@ -445,8 +496,8 @@ func syncTaskAlgorithms(
 }
 
 // cameraTaskTaken 报告该摄像头是否已存在分析任务。
-func cameraTaskTaken(ctx context.Context, tx *gorm.DB, cameraID string) (bool, error) {
-	count, err := gorm.G[Task](tx).Where("camera_id = ?", cameraID).Count(ctx, "*")
+func cameraTaskTaken(ctx context.Context, q *sqlcgen.Queries, cameraID string) (bool, error) {
+	count, err := q.CountTasksByCameraID(ctx, cameraID)
 	if err != nil {
 		return false, err
 	}
@@ -457,16 +508,16 @@ func cameraTaskTaken(ctx context.Context, tx *gorm.DB, cameraID string) (bool, e
 // 并按时间切片校验瞬时峰值。
 func validateComputeBudget(
 	ctx context.Context,
-	tx *gorm.DB,
+	q *sqlcgen.Queries,
 	task *Task,
 	excludeTaskID string,
 	maxPoints int64,
 ) error {
-	items, err := otherTasksSchedulableItems(ctx, tx, excludeTaskID)
+	items, err := otherTasksSchedulableItems(ctx, q, excludeTaskID)
 	if err != nil {
 		return err
 	}
-	currentItems, err := taskSchedulableItems(ctx, tx, task)
+	currentItems, err := taskSchedulableItems(ctx, q, task)
 	if err != nil {
 		return err
 	}
@@ -478,7 +529,7 @@ func validateComputeBudget(
 	return nil
 }
 
-func taskSchedulableItems(ctx context.Context, tx *gorm.DB, task *Task) ([]schedule.SchedulableItem, error) {
+func taskSchedulableItems(ctx context.Context, q *sqlcgen.Queries, task *Task) ([]schedule.SchedulableItem, error) {
 	if !task.Enabled {
 		return []schedule.SchedulableItem{}, nil
 	}
@@ -491,26 +542,18 @@ func taskSchedulableItems(ctx context.Context, tx *gorm.DB, task *Task) ([]sched
 		if sub.SampleFPS < 0 {
 			return nil, fmt.Errorf("%w: sample_fps %d cannot be negative", errInvalidTaskConfig, sub.SampleFPS)
 		}
-		var algorithm struct {
-			ID          string `gorm:"column:id"`
-			ComputeCost int    `gorm:"column:compute_cost"`
-		}
-		err := tx.WithContext(ctx).
-			Table("algorithms").
-			Select("id, compute_cost").
-			Where("id = ?", sub.AlgorithmID).
-			First(&algorithm).Error
+		alg, err := q.GetAlgorithmComputeCost(ctx, sub.AlgorithmID)
 		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
+		case errors.Is(err, sql.ErrNoRows):
 			return nil, ErrNotFound
 		case err != nil:
 			return nil, err
 		}
-		if algorithm.ComputeCost < 0 {
-			return nil, fmt.Errorf("algorithm %q has negative compute_cost %d", sub.AlgorithmID, algorithm.ComputeCost)
+		if alg.ComputeCost < 0 {
+			return nil, fmt.Errorf("algorithm %q has negative compute_cost %d", sub.AlgorithmID, alg.ComputeCost)
 		}
 		items = append(items, schedule.SchedulableItem{
-			Points:   int64(algorithm.ComputeCost) * int64(sub.SampleFPS),
+			Points:   alg.ComputeCost * int64(sub.SampleFPS),
 			Schedule: parseScheduleOrAlwaysActive(sub.ScheduleJSON),
 		})
 	}
@@ -520,38 +563,32 @@ func taskSchedulableItems(ctx context.Context, tx *gorm.DB, task *Task) ([]sched
 // otherTasksSchedulableItems 汇总除 excludeTaskID 之外、所有启用中任务的算力调度项。
 func otherTasksSchedulableItems(
 	ctx context.Context,
-	tx *gorm.DB,
+	q *sqlcgen.Queries,
 	excludeTaskID string,
 ) ([]schedule.SchedulableItem, error) {
-	query := tx.WithContext(ctx).
-		Table("task_algorithms").
-		Select(
-			"task_algorithms.id AS sub_id, task_algorithms.sample_fps, "+
-				"algorithms.compute_cost, task_algorithms.schedule_json",
-		).
-		Joins("JOIN analysis_tasks ON analysis_tasks.id = task_algorithms.task_id").
-		Joins("JOIN algorithms ON algorithms.id = task_algorithms.algorithm_id").
-		Where("analysis_tasks.enabled = ? AND task_algorithms.enabled = ?", true, true)
-
 	if excludeTaskID != "" {
-		query = query.Where("analysis_tasks.id != ?", excludeTaskID)
+		rows, err := q.ListActiveAlgorithmAllocationsExcluding(ctx, excludeTaskID)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]schedule.SchedulableItem, 0, len(rows))
+		for _, a := range rows {
+			items = append(items, schedule.SchedulableItem{
+				Points:   a.ComputeCost * a.SampleFps,
+				Schedule: parseScheduleOrAlwaysActive(a.ScheduleJson),
+			})
+		}
+		return items, nil
 	}
-
-	var allocations []struct {
-		SubID        string `gorm:"column:sub_id"`
-		SampleFPS    int    `gorm:"column:sample_fps"`
-		ComputeCost  int    `gorm:"column:compute_cost"`
-		ScheduleJSON string `gorm:"column:schedule_json"`
-	}
-	if err := query.Scan(&allocations).Error; err != nil {
+	rows, err := q.ListActiveAlgorithmAllocations(ctx)
+	if err != nil {
 		return nil, err
 	}
-
-	items := make([]schedule.SchedulableItem, 0, len(allocations))
-	for _, allocation := range allocations {
+	items := make([]schedule.SchedulableItem, 0, len(rows))
+	for _, a := range rows {
 		items = append(items, schedule.SchedulableItem{
-			Points:   int64(allocation.ComputeCost) * int64(allocation.SampleFPS),
-			Schedule: parseScheduleOrAlwaysActive(allocation.ScheduleJSON),
+			Points:   a.ComputeCost * a.SampleFps,
+			Schedule: parseScheduleOrAlwaysActive(a.ScheduleJson),
 		})
 	}
 	return items, nil
@@ -565,4 +602,64 @@ func parseScheduleOrAlwaysActive(raw string) *schedule.WeekSchedule {
 		return nil
 	}
 	return sched
+}
+
+func attachTaskAlgorithms(ctx context.Context, q *sqlcgen.Queries, rows []sqlcgen.AnalysisTask) ([]Task, error) {
+	if len(rows) == 0 {
+		return []Task{}, nil
+	}
+	taskIDs := make([]string, len(rows))
+	tasks := make([]Task, len(rows))
+	for i, row := range rows {
+		tasks[i] = mapTask(row)
+		taskIDs[i] = row.ID
+	}
+	algRows, err := q.ListTaskAlgorithmsByTaskIDs(ctx, taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	algByTask := make(map[string][]TaskAlgorithm, len(rows))
+	for _, aRow := range algRows {
+		algByTask[aRow.TaskID] = append(algByTask[aRow.TaskID], mapTaskAlgorithm(aRow))
+	}
+	for i := range tasks {
+		tasks[i].Algorithms = algByTask[tasks[i].ID]
+	}
+	return tasks, nil
+}
+
+func mapTask(row sqlcgen.AnalysisTask) Task {
+	return Task{
+		ID:        row.ID,
+		CameraID:  row.CameraID,
+		Enabled:   row.Enabled,
+		Name:      row.Name,
+		CropJSON:  row.CropJson,
+		CreatedAt: row.CreatedAt,
+		UpdatedAt: row.UpdatedAt,
+	}
+}
+
+func mapTaskAlgorithm(row sqlcgen.TaskAlgorithm) TaskAlgorithm {
+	return TaskAlgorithm{
+		ID:               row.ID,
+		TaskID:           row.TaskID,
+		AlgorithmID:      row.AlgorithmID,
+		Enabled:          row.Enabled,
+		SampleFPS:        int(row.SampleFps),
+		ConfigJSON:       row.ConfigJson,
+		RegionConfigJSON: row.RegionConfigJson,
+		ScheduleJSON:     row.ScheduleJson,
+		ClipConfigJSON:   row.ClipConfigJson,
+		CreatedAt:        row.CreatedAt,
+		UpdatedAt:        row.UpdatedAt,
+	}
+}
+
+func mapTaskAlgorithms(rows []sqlcgen.TaskAlgorithm) []TaskAlgorithm {
+	out := make([]TaskAlgorithm, len(rows))
+	for i, row := range rows {
+		out[i] = mapTaskAlgorithm(row)
+	}
+	return out
 }

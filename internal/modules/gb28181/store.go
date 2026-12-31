@@ -2,6 +2,7 @@ package gb28181
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,11 +10,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-
 	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 )
 
 // maxPasswordLength bounds the Digest secret before encryption, counted in
@@ -40,42 +39,31 @@ type EncryptedDataProbe interface {
 
 // Device is a pre-provisioned GB28181 device. The encrypted password is never part
 // of this struct's API projection: it does not cross the API boundary or reach logs.
-//
-// The GORM models in this package deliberately carry no json tags: the HTTP layer
-// answers with the *Response/*Info projections, and a tag would let someone serialize
-// a row — ciphertext included — straight onto the wire.
 type Device struct {
-	DeviceID     string  `gorm:"column:device_id;primaryKey"`
-	Name         string  `gorm:"column:name;type:text;not null;default:''"`
-	Manufacturer *string `gorm:"column:manufacturer;type:text"`
-	Model        *string `gorm:"column:model;type:text"`
-	Firmware     *string `gorm:"column:firmware;type:text"`
-	Transport    string  `gorm:"column:transport;type:text;not null;default:'udp'"`
-	RemoteAddr   *string `gorm:"column:remote_addr;type:text"`
+	DeviceID     string
+	Name         string
+	Manufacturer *string
+	Model        *string
+	Firmware     *string
+	Transport    string
+	RemoteAddr   *string
 	// ExpiresSeconds is the lease in force: the pre-provisioned value acts as the
 	// default when a device omits Expires, and every accepted REGISTER overwrites it
 	// with what the device actually asked for (the sweeper enforces this value).
-	ExpiresSeconds int    `gorm:"column:expires_seconds;not null;default:3600"`
-	State          string `gorm:"column:state;type:text;not null;default:'offline'"`
+	ExpiresSeconds int
+	State          string
 	// ChannelCount is a projection, not a column: only the list endpoint fills it, so
-	// the SIP path does not pay for a count nobody reads. A failed count is returned as
-	// an error rather than reported as 0, because "no channels" and "we could not count"
-	// must not look the same to an operator.
-	ChannelCount    int        `gorm:"-"`
-	LastKeepaliveAt *time.Time `gorm:"column:last_keepalive_at"`
-	RegisteredAt    *time.Time `gorm:"column:registered_at"`
-	EncryptedPass   []byte     `gorm:"column:encrypted_password"`
-	CreatedAt       time.Time  `gorm:"column:created_at;not null"`
-	UpdatedAt       time.Time  `gorm:"column:updated_at;not null"`
+	// the SIP path does not pay for a count nobody reads.
+	ChannelCount    int
+	LastKeepaliveAt *time.Time
+	RegisteredAt    *time.Time
+	EncryptedPass   []byte
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
-// TableName pins the table so a future model rename cannot silently retarget it.
-func (Device) TableName() string { return "gb_devices" }
-
 // DeviceUpsert is one pre-provisioning write. Pointer fields distinguish "not
-// provided" (keep the stored value) from "provided" (overwrite), which the REST
-// layer needs so updating a device name does not require re-typing the password —
-// and rotating the password does not wipe the name.
+// provided" (keep the stored value) from "provided" (overwrite).
 type DeviceUpsert struct {
 	DeviceID       string
 	Name           *string
@@ -102,9 +90,6 @@ type DeviceStore interface {
 
 // ChannelStore persists device channels and manages camera bindings.
 type ChannelStore interface {
-	// SyncChannels reconciles the stored catalog of one device with the catalog it
-	// just reported: rows are upserted, and channels the device no longer reports are
-	// deleted unless a camera is still bound to them.
 	SyncChannels(ctx context.Context, deviceID string, channels []Channel) error
 	ListChannels(ctx context.Context, deviceID string) ([]Channel, error)
 	GetChannel(ctx context.Context, deviceID, channelID string) (*Channel, error)
@@ -112,51 +97,48 @@ type ChannelStore interface {
 }
 
 type Store struct {
-	dbProvider database.DBProvider
+	dbProvider database.SQLProvider
 	cipher     Cipher
 }
 
 // NewStore constructs the repository. It performs no I/O: the database may not be
 // open yet, and the cipher is not initialized until the runtime lifecycle starts.
-func NewStore(dbProvider database.DBProvider, cipher Cipher) *Store {
+func NewStore(dbProvider database.SQLProvider, cipher Cipher) *Store {
 	return &Store{dbProvider: dbProvider, cipher: cipher}
 }
 
-func (s *Store) db(ctx context.Context) (*gorm.DB, error) {
+func (s *Store) db() (*sql.DB, error) {
 	if s.dbProvider == nil {
 		return nil, errors.New("database provider is nil")
 	}
-	db := s.dbProvider.DB()
+	db := s.dbProvider.SQLDB()
 	if db == nil {
 		return nil, errors.New("database is not ready")
 	}
-	return db.WithContext(ctx), nil
+	return db, nil
 }
 
-// GetConfig reads the singleton row. A missing row (never migrated or manually
-// deleted) falls back to DefaultConfig without writing, so a read never mutates.
+// GetConfig reads the singleton row. A missing row falls back to DefaultConfig without writing.
 func (s *Store) GetConfig(ctx context.Context) (*Config, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := gorm.G[Config](db).Where("id = ?", ConfigSingletonID).First(ctx)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	row, err := sqlcgen.New(db).GetGB28181Config(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
 		fallback := DefaultConfig()
 		return &fallback, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read gb28181 config: %w", err)
 	}
+	cfg := mapGBConfig(row)
 	return &cfg, nil
 }
 
-// SaveConfig writes the whole configuration atomically. The caller has already
-// normalized and validated it; this layer only guarantees the row exists exactly
-// once (id = 1). GORM's Save updates the existing row and inserts it when the
-// singleton row is missing, so no explicit transaction is needed for one write.
+// SaveConfig writes the whole configuration atomically.
 func (s *Store) SaveConfig(ctx context.Context, cfg Config) (*Config, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
@@ -165,20 +147,31 @@ func (s *Store) SaveConfig(ctx context.Context, cfg Config) (*Config, error) {
 	cfg.ID = ConfigSingletonID
 	cfg.UpdatedAt = now
 
-	if err := db.Save(&cfg).Error; err != nil {
+	if err := sqlcgen.New(db).UpsertGB28181Config(ctx, sqlcgen.UpsertGB28181ConfigParams{
+		Enabled:                 boolToInt64(cfg.Enabled),
+		SipID:                   cfg.SIPID,
+		SipRealm:                cfg.SIPRealm,
+		SipListen:               cfg.SIPListen,
+		SipTransport:            cfg.SIPTransport,
+		SecurityProfile:         cfg.SecurityProfile,
+		MediaBindAddress:        cfg.MediaBindAddress,
+		MediaAdvertisedIp:       cfg.MediaAdvertisedIP,
+		RtpPortMin:              int64(cfg.RTPPortMin),
+		RtpPortMax:              int64(cfg.RTPPortMax),
+		RequireRegisteredDevice: boolToInt64(cfg.RequireRegisteredDevice),
+		UpdatedAt:               cfg.UpdatedAt,
+	}); err != nil {
 		return nil, fmt.Errorf("save gb28181 config: %w", err)
 	}
 	return &cfg, nil
 }
 
-// UpsertDevice creates or updates a pre-provisioned device. An omitted password
-// keeps the stored ciphertext; a new device without one is rejected, because an
-// allowlist entry nobody can authenticate against is a trap rather than a draft.
+// UpsertDevice creates or updates a pre-provisioned device.
 func (s *Store) UpsertDevice(ctx context.Context, upd DeviceUpsert) (*Device, error) {
 	if err := validateDeviceUpsert(upd); err != nil {
 		return nil, err
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
@@ -187,8 +180,8 @@ func (s *Store) UpsertDevice(ctx context.Context, upd DeviceUpsert) (*Device, er
 	}
 
 	var saved Device
-	err = db.Transaction(func(tx *gorm.DB) error {
-		return s.upsertDeviceTx(ctx, tx, upd, &saved)
+	err = database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		return s.upsertDeviceTx(ctx, sqlcgen.New(tx), upd, &saved)
 	})
 	if err != nil {
 		return nil, err
@@ -196,7 +189,6 @@ func (s *Store) UpsertDevice(ctx context.Context, upd DeviceUpsert) (*Device, er
 	return &saved, nil
 }
 
-// validateDeviceUpsert checks the write shape before any row is touched.
 func validateDeviceUpsert(upd DeviceUpsert) error {
 	if err := validateDeviceID(strings.TrimSpace(upd.DeviceID)); err != nil {
 		return err
@@ -215,15 +207,14 @@ func validateDeviceUpsert(upd DeviceUpsert) error {
 	return nil
 }
 
-// upsertDeviceTx reads, merges, and writes one device inside a transaction.
 func (s *Store) upsertDeviceTx(
 	ctx context.Context,
-	tx *gorm.DB,
+	q *sqlcgen.Queries,
 	upd DeviceUpsert,
 	saved *Device,
 ) error {
 	deviceID := strings.TrimSpace(upd.DeviceID)
-	existing, exists, err := readDeviceForUpdate(ctx, tx, deviceID)
+	existing, exists, err := readDeviceForUpdate(ctx, q, deviceID)
 	if err != nil {
 		return err
 	}
@@ -231,28 +222,39 @@ func (s *Store) upsertDeviceTx(
 	if err := s.applyDevicePassword(&next, upd, exists); err != nil {
 		return err
 	}
-	if err := tx.Save(&next).Error; err != nil {
+	if err := q.UpsertGBDevice(ctx, sqlcgen.UpsertGBDeviceParams{
+		DeviceID:          next.DeviceID,
+		Name:              next.Name,
+		Manufacturer:      toNullString(next.Manufacturer),
+		Model:             toNullString(next.Model),
+		Firmware:          toNullString(next.Firmware),
+		Transport:         next.Transport,
+		RemoteAddr:        toNullString(next.RemoteAddr),
+		ExpiresSeconds:    int64(next.ExpiresSeconds),
+		State:             next.State,
+		LastKeepaliveAt:   toNullTime(next.LastKeepaliveAt),
+		RegisteredAt:      toNullTime(next.RegisteredAt),
+		EncryptedPassword: next.EncryptedPass,
+		CreatedAt:         next.CreatedAt,
+		UpdatedAt:         next.UpdatedAt,
+	}); err != nil {
 		return fmt.Errorf("save gb device %s: %w", deviceID, err)
 	}
 	*saved = next
 	return nil
 }
 
-// readDeviceForUpdate loads the current row, reporting whether it exists.
-func readDeviceForUpdate(ctx context.Context, tx *gorm.DB, deviceID string) (Device, bool, error) {
-	existing, err := gorm.G[Device](tx).Where("device_id = ?", deviceID).First(ctx)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+func readDeviceForUpdate(ctx context.Context, q *sqlcgen.Queries, deviceID string) (Device, bool, error) {
+	row, err := q.GetGBDeviceByID(ctx, deviceID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return Device{}, false, nil
 	}
 	if err != nil {
 		return Device{}, false, fmt.Errorf("read gb device %s: %w", deviceID, err)
 	}
-	return existing, true, nil
+	return mapGBDevice(row), true, nil
 }
 
-// mergeDeviceWrite applies the fields a provisioning request can change. A nil
-// pointer keeps the stored value; only an explicitly provided value overwrites it,
-// so rotating the Digest password does not erase the operator-facing label.
 func mergeDeviceWrite(existing Device, upd DeviceUpsert, exists bool, now time.Time) Device {
 	merged := existing
 	merged.DeviceID = strings.TrimSpace(upd.DeviceID)
@@ -274,9 +276,6 @@ func mergeDeviceWrite(existing Device, upd DeviceUpsert, exists bool, now time.T
 	return merged
 }
 
-// applyDevicePassword encrypts a provided password under the device's AAD. An
-// omitted password keeps the stored ciphertext; a new device without one is
-// rejected, because an allowlist entry nobody can authenticate against is a trap.
 func (s *Store) applyDevicePassword(device *Device, upd DeviceUpsert, exists bool) error {
 	if upd.Password == nil {
 		if exists {
@@ -301,8 +300,6 @@ func (s *Store) applyDevicePassword(device *Device, upd DeviceUpsert, exists boo
 	return nil
 }
 
-// applyDefaults fills the columns the migration defaults would apply, so the
-// object returned to the caller matches what was persisted.
 func (d *Device) applyDefaults() {
 	if d.Transport == "" {
 		d.Transport = TransportUDP
@@ -312,92 +309,79 @@ func (d *Device) applyDefaults() {
 	}
 }
 
-// GetDevice returns one device without its ciphertext. It is the read used by the SIP
-// path (every keepalive), so it stays a single row read: the channel count is a UI
-// projection and only the list endpoint pays for it.
+// GetDevice returns one device without its ciphertext.
 func (s *Store) GetDevice(ctx context.Context, deviceID string) (*Device, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	device, err := gorm.G[Device](db).Where("device_id = ?", deviceID).First(ctx)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	row, err := sqlcgen.New(db).GetGBDeviceByID(ctx, deviceID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, apperr.NotFound(CodeDeviceNotFound, "GB28181 device not found", nil)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read gb device %s: %w", deviceID, err)
 	}
+	device := mapGBDevice(row)
 	device.EncryptedPass = nil
 	return &device, nil
 }
 
-// ListDevices returns the allowlist ordered by device ID (stable for UI tables).
+// ListDevices returns the allowlist ordered by device ID.
 func (s *Store) ListDevices(ctx context.Context) ([]Device, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	devices, err := gorm.G[Device](db).Order("device_id ASC").Find(ctx)
+	q := sqlcgen.New(db)
+	rows, err := q.ListGBDevices(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list gb devices: %w", err)
 	}
-
-	type countResult struct {
-		DeviceID string
-		Count    int
-	}
-	counts := []countResult{}
-	if err := db.Model(&Channel{}).
-		Select("device_id, count(*) as count").
-		Group("device_id").
-		Scan(&counts).Error; err != nil {
+	counts, err := q.CountGBChannelsByDevice(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("count gb channels per device: %w", err)
 	}
 	countMap := make(map[string]int, len(counts))
 	for _, c := range counts {
-		countMap[c.DeviceID] = c.Count
+		countMap[c.DeviceID] = int(c.Count)
 	}
 
-	for i := range devices {
-		devices[i].EncryptedPass = nil
-		devices[i].ChannelCount = countMap[devices[i].DeviceID]
+	devices := make([]Device, len(rows))
+	for i, row := range rows {
+		d := mapGBDevice(row)
+		d.EncryptedPass = nil
+		d.ChannelCount = countMap[d.DeviceID]
+		devices[i] = d
 	}
 	return devices, nil
 }
 
 // HasExistingEncryptedData reports whether any device password ciphertext exists.
-// The host consults every probe before it allows a missing camera.key to be
-// regenerated; a GB-only database must block that path just as camera streams do.
 func (s *Store) HasExistingEncryptedData(ctx context.Context) (bool, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return false, err
 	}
-	count, err := gorm.G[Device](db).
-		Where("encrypted_password IS NOT NULL AND length(encrypted_password) > 0").
-		Count(ctx, "*")
+	count, err := sqlcgen.New(db).CountGBDevicesWithPassword(ctx)
 	if err != nil {
 		return false, fmt.Errorf("check gb device credentials: %w", err)
 	}
 	return count > 0, nil
 }
 
-// DeviceCounts returns the allowlist size and how many devices are currently
-// registered, for the runtime snapshot.
-//
-// The two counts are separate statements on purpose: they only feed diagnostics, so
-// a total that lags an online count by one refresh is harmless, whereas folding them
-// into one row would need SQLite-specific conditional aggregation.
+// DeviceCounts returns the allowlist size and how many devices are currently registered.
 func (s *Store) DeviceCounts(ctx context.Context) (total, online int64, err error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, 0, err
 	}
-	total, err = gorm.G[Device](db).Count(ctx, "*")
+	q := sqlcgen.New(db)
+	total, err = q.CountGBDevices(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("count gb devices: %w", err)
 	}
-	online, err = gorm.G[Device](db).Where("state = ?", DeviceStateOnline).Count(ctx, "*")
+	online, err = q.CountOnlineGBDevices(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("count online gb devices: %w", err)
 	}
@@ -413,133 +397,107 @@ type Registration struct {
 	RegisteredAt   time.Time
 }
 
-// MarkRegistered records a successful REGISTER. It only updates an existing
-// allowlist row: provisioning stays an explicit operator action, so a device that is
-// not in gb_devices can never appear in the table through SIP.
+// MarkRegistered records a successful REGISTER.
 func (s *Store) MarkRegistered(ctx context.Context, registration Registration) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
-	result := db.Model(&Device{}).
-		Where("device_id = ?", registration.DeviceID).
-		Updates(map[string]any{
-			"state":           DeviceStateOnline,
-			"remote_addr":     registration.RemoteAddr,
-			"transport":       registration.Transport,
-			"expires_seconds": registration.ExpiresSeconds,
-			"registered_at":   registration.RegisteredAt.UTC(),
-			"updated_at":      registration.RegisteredAt.UTC(),
-		})
-	if result.Error != nil {
-		return fmt.Errorf("mark gb device %s registered: %w", registration.DeviceID, result.Error)
+	at := registration.RegisteredAt.UTC()
+	affected, err := sqlcgen.New(db).MarkGBDeviceRegistered(ctx, sqlcgen.MarkGBDeviceRegisteredParams{
+		RemoteAddr:     sql.NullString{String: registration.RemoteAddr, Valid: true},
+		Transport:      registration.Transport,
+		ExpiresSeconds: int64(registration.ExpiresSeconds),
+		RegisteredAt:   sql.NullTime{Time: at, Valid: true},
+		UpdatedAt:      at,
+		DeviceID:       registration.DeviceID,
+	})
+	if err != nil {
+		return fmt.Errorf("mark gb device %s registered: %w", registration.DeviceID, err)
 	}
-	if result.RowsAffected == 0 {
+	if affected == 0 {
 		return apperr.NotFound(CodeDeviceNotFound, "GB28181 device not found", nil)
 	}
 	return nil
 }
 
-// MarkUnregistered clears a registration (EXPIRES=0 or an expired lease). The remote
-// address is cleared with it so a stale address cannot be used for outbound requests.
+// MarkUnregistered clears a registration.
 func (s *Store) MarkUnregistered(ctx context.Context, deviceID string, at time.Time) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
-	result := db.Model(&Device{}).
-		Where("device_id = ?", deviceID).
-		Updates(map[string]any{
-			"state":       DeviceStateOffline,
-			"remote_addr": nil,
-			"updated_at":  at.UTC(),
-		})
-	if result.Error != nil {
-		return fmt.Errorf("mark gb device %s unregistered: %w", deviceID, result.Error)
+	if err := sqlcgen.New(db).MarkGBDeviceUnregistered(ctx, sqlcgen.MarkGBDeviceUnregisteredParams{
+		UpdatedAt: at.UTC(),
+		DeviceID:  deviceID,
+	}); err != nil {
+		return fmt.Errorf("mark gb device %s unregistered: %w", deviceID, err)
 	}
 	return nil
 }
 
-// TouchKeepalive records a keepalive for an online device. It reports whether a row
-// matched: a keepalive from a device that the sweeper already took offline must not
-// silently revive it, because only a REGISTER proves liveness.
+// TouchKeepalive records a keepalive for an online device.
 func (s *Store) TouchKeepalive(ctx context.Context, deviceID string, at time.Time) (bool, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return false, err
 	}
-	result := db.Model(&Device{}).
-		Where("device_id = ? AND state = ?", deviceID, DeviceStateOnline).
-		Updates(map[string]any{
-			"last_keepalive_at": at.UTC(),
-			"updated_at":        at.UTC(),
-		})
-	if result.Error != nil {
-		return false, fmt.Errorf("record gb device %s keepalive: %w", deviceID, result.Error)
+	ts := at.UTC()
+	affected, err := sqlcgen.New(db).TouchGBDeviceKeepalive(ctx, sqlcgen.TouchGBDeviceKeepaliveParams{
+		LastKeepaliveAt: sql.NullTime{Time: ts, Valid: true},
+		UpdatedAt:       ts,
+		DeviceID:        deviceID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("record gb device %s keepalive: %w", deviceID, err)
 	}
-	return result.RowsAffected > 0, nil
+	return affected > 0, nil
 }
 
-// ResetOnlineStates clears registrations left behind by a previous process. Persisted
-// "online" is not evidence of liveness after a restart: only a fresh REGISTER is.
+// ResetOnlineStates clears registrations left behind by a previous process.
 func (s *Store) ResetOnlineStates(ctx context.Context, at time.Time) (int64, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
-	result := db.Model(&Device{}).
-		Where("state = ?", DeviceStateOnline).
-		Updates(map[string]any{
-			"state":       DeviceStateOffline,
-			"remote_addr": nil,
-			"updated_at":  at.UTC(),
-		})
-	if result.Error != nil {
-		return 0, fmt.Errorf("reset online gb devices: %w", result.Error)
+	affected, err := sqlcgen.New(db).ResetOnlineGBDevices(ctx, at.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("reset online gb devices: %w", err)
 	}
-	return result.RowsAffected, nil
+	return affected, nil
 }
 
-// SweepStale takes devices offline whose registration expired or whose keepalives
-// stopped. The comparison runs in Go against an injected clock so the sweeper is
-// testable without waiting for wall time, and the allowlist is small enough (hundreds
-// of devices at most) that a full scan is cheaper than SQLite datetime arithmetic on
-// driver-formatted timestamps.
+// SweepStale takes devices offline whose registration expired or whose keepalives stopped.
 func (s *Store) SweepStale(
 	ctx context.Context,
 	now time.Time,
 	keepaliveTimeout time.Duration,
 	grace time.Duration,
 ) (int64, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
-	var online []Device
-	if err := db.Select(
-		"device_id", "registered_at", "expires_seconds", "last_keepalive_at",
-	).Where("state = ?", DeviceStateOnline).Find(&online).Error; err != nil {
+	q := sqlcgen.New(db)
+	online, err := q.ListOnlineGBDevicesForSweep(ctx)
+	if err != nil {
 		return 0, fmt.Errorf("list online gb devices: %w", err)
 	}
 
 	stale := make([]string, 0, len(online))
 	for _, device := range online {
-		if device.RegisteredAt == nil {
+		if !device.RegisteredAt.Valid {
 			stale = append(stale, device.DeviceID)
 			continue
 		}
-		expiry := device.RegisteredAt.Add(time.Duration(device.ExpiresSeconds)*time.Second + grace)
+		expiry := device.RegisteredAt.Time.Add(time.Duration(device.ExpiresSeconds)*time.Second + grace)
 		if !now.Before(expiry) {
 			stale = append(stale, device.DeviceID)
 			continue
 		}
-		// A device must keep proving liveness even while its lease is valid: silence
-		// means the link is down, not that it will come back. The clock starts at the
-		// REGISTER, so a device that registers and then never sends a keepalive ages
-		// out just like one that stopped sending them.
-		lastSeen := *device.RegisteredAt
-		if device.LastKeepaliveAt != nil && device.LastKeepaliveAt.After(lastSeen) {
-			lastSeen = *device.LastKeepaliveAt
+		lastSeen := device.RegisteredAt.Time
+		if device.LastKeepaliveAt.Valid && device.LastKeepaliveAt.Time.After(lastSeen) {
+			lastSeen = device.LastKeepaliveAt.Time
 		}
 		if keepaliveTimeout > 0 && now.Sub(lastSeen) > keepaliveTimeout {
 			stale = append(stale, device.DeviceID)
@@ -548,83 +506,54 @@ func (s *Store) SweepStale(
 	if len(stale) == 0 {
 		return 0, nil
 	}
-	result := db.Model(&Device{}).
-		Where("device_id IN ?", stale).
-		Where("state = ?", DeviceStateOnline).
-		Updates(map[string]any{
-			"state":       DeviceStateOffline,
-			"remote_addr": nil,
-			"updated_at":  now.UTC(),
-		})
-	if result.Error != nil {
-		return 0, fmt.Errorf("mark stale gb devices offline: %w", result.Error)
+	affected, err := q.MarkGBDevicesOfflineByIDs(ctx, sqlcgen.MarkGBDevicesOfflineByIDsParams{
+		UpdatedAt: now.UTC(),
+		DeviceIds: stale,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("mark stale gb devices offline: %w", err)
 	}
-	return result.RowsAffected, nil
+	return affected, nil
 }
 
-// deviceForAuthentication returns one provisioned device together with its plaintext
-// Digest secret.
-//
-// This is the only path that materialises the secret, it is called from the SIP
-// ingress on REGISTER, and the value never leaves this package: the API returns
-// DeviceResponse, which has no field for it. The device row comes back with the
-// ciphertext cleared, because the caller only needs its provisioned lease.
 func (s *Store) deviceForAuthentication(
 	ctx context.Context,
 	deviceID string,
 ) (*Device, string, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, "", err
 	}
 	if s.cipher == nil {
 		return nil, "", apperr.Internal(CodeRuntimeNotReady, "encryption cipher is not initialized", nil)
 	}
-	device, err := gorm.G[Device](db).
-		Select("device_id", "expires_seconds", "encrypted_password").
-		Where("device_id = ?", deviceID).
-		First(ctx)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	row, err := sqlcgen.New(db).GetGBDeviceAuthByID(ctx, deviceID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", apperr.NotFound(CodeDeviceNotFound, "GB28181 device not found", nil)
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("read gb device %s credential: %w", deviceID, err)
 	}
-	if len(device.EncryptedPass) == 0 {
+	if len(row.EncryptedPassword) == 0 {
 		return nil, "", apperr.Internal(
 			CodePasswordRequired,
 			"GB28181 device has no Digest password",
 			nil,
 		)
 	}
-	plaintext, decErr := s.cipher.Decrypt(device.EncryptedPass, deviceCredentialsAAD(deviceID))
+	plaintext, decErr := s.cipher.Decrypt(row.EncryptedPassword, deviceCredentialsAAD(deviceID))
 	if decErr != nil {
 		return nil, "", fmt.Errorf("decrypt gb device %s credential: %w", deviceID, decErr)
 	}
-	device.EncryptedPass = nil
-	return &device, string(plaintext), nil
+	return &Device{
+		DeviceID:       row.DeviceID,
+		ExpiresSeconds: int(row.ExpiresSeconds),
+	}, string(plaintext), nil
 }
 
-const (
-	// SQLite's host-parameter limit varies with build options; 50 rows x 16 columns keeps
-	// every batch far below the conservative 999 interface value.
-	channelUpsertBatchSize = 50
-	// Delete chunks stay separate from the upsert batching: pruning is computed in Go
-	// (no NOT IN list), so the chunk only bounds the IN clause.
-	channelDeleteChunkSize = 200
-)
+const channelDeleteChunkSize = 200
 
-// SyncChannels reconciles the stored catalog of one device with the catalog it just
-// reported.
-//
-// Upsert alone would keep every channel the device ever had, so an operator could add
-// a channel the device no longer exposes as a camera. Channels that disappeared from
-// the report are therefore deleted — except the ones still bound to a camera: dropping
-// the device's list must not delete a camera behind the operator's back, and the FK
-// (ON DELETE SET NULL) already covers the opposite direction.
-//
-// The whole reconciliation is one transaction, so a partially applied catalog cannot
-// be observed by a concurrent list.
+// SyncChannels reconciles the stored catalog of one device with the catalog it just reported.
 func (s *Store) SyncChannels(ctx context.Context, deviceID string, channels []Channel) error {
 	for _, ch := range channels {
 		if ch.DeviceID != deviceID {
@@ -635,7 +564,7 @@ func (s *Store) SyncChannels(ctx context.Context, deviceID string, channels []Ch
 		}
 	}
 
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
@@ -646,34 +575,35 @@ func (s *Store) SyncChannels(ctx context.Context, deviceID string, channels []Ch
 		reported[ch.ChannelID] = struct{}{}
 	}
 
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for batch := range slices.Chunk(channels, channelUpsertBatchSize) {
-			stamped := make([]Channel, len(batch))
-			for j := range batch {
-				item := batch[j]
-				item.CreatedAt = now
-				item.UpdatedAt = now
-				stamped[j] = item
-			}
-
-			if err := tx.Clauses(clause.OnConflict{
-				Columns: []clause.Column{{Name: "device_id"}, {Name: "channel_id"}},
-				// camera_id and created_at are deliberately absent: a catalog refresh must
-				// not clear a binding, and the first import time is a fact.
-				DoUpdates: clause.AssignmentColumns([]string{
-					"name", "manufacturer", "model", "owner", "civil_code", "address",
-					"parental", "parent_id", "safety_way", "register_way", "ptz_type",
-					"resolution_width", "resolution_height", "updated_at",
-				}),
-			}).Create(&stamped).Error; err != nil {
-				return fmt.Errorf("upsert gb channels batch: %w", err)
+	return database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		for _, ch := range channels {
+			if err := q.UpsertGBChannel(ctx, sqlcgen.UpsertGBChannelParams{
+				DeviceID:         ch.DeviceID,
+				ChannelID:        ch.ChannelID,
+				Name:             ch.Name,
+				Manufacturer:     toNullString(ch.Manufacturer),
+				Model:            toNullString(ch.Model),
+				Owner:            toNullString(ch.Owner),
+				CivilCode:        toNullString(ch.CivilCode),
+				Address:          toNullString(ch.Address),
+				Parental:         int64(ch.Parental),
+				ParentID:         toNullString(ch.ParentID),
+				SafetyWay:        toNullInt64(ch.SafetyWay),
+				RegisterWay:      toNullInt64(ch.RegisterWay),
+				PtzType:          toNullInt64(ch.PTZType),
+				ResolutionWidth:  toNullInt64(ch.ResolutionWidth),
+				ResolutionHeight: toNullInt64(ch.ResolutionHeight),
+				CameraID:         toNullString(ch.CameraID),
+				CreatedAt:        now,
+				UpdatedAt:        now,
+			}); err != nil {
+				return fmt.Errorf("upsert gb channel %s/%s: %w", ch.DeviceID, ch.ChannelID, err)
 			}
 		}
 
-		boundFree := []string{}
-		if err := tx.Model(&Channel{}).
-			Where("device_id = ? AND camera_id IS NULL", deviceID).
-			Pluck("channel_id", &boundFree).Error; err != nil {
+		boundFree, err := q.ListUnboundGBChannelIDs(ctx, deviceID)
+		if err != nil {
 			return fmt.Errorf("list prunable gb channels for %s: %w", deviceID, err)
 		}
 
@@ -684,8 +614,10 @@ func (s *Store) SyncChannels(ctx context.Context, deviceID string, channels []Ch
 			}
 		}
 		for chunk := range slices.Chunk(stale, channelDeleteChunkSize) {
-			if err := tx.Where("device_id = ? AND camera_id IS NULL AND channel_id IN ?", deviceID, chunk).
-				Delete(&Channel{}).Error; err != nil {
+			if err := q.DeleteUnboundGBChannelsByIDs(ctx, sqlcgen.DeleteUnboundGBChannelsByIDsParams{
+				DeviceID:   deviceID,
+				ChannelIds: chunk,
+			}); err != nil {
 				return fmt.Errorf("prune stale gb channels for %s: %w", deviceID, err)
 			}
 		}
@@ -695,12 +627,13 @@ func (s *Store) SyncChannels(ctx context.Context, deviceID string, channels []Ch
 
 // ListChannels returns all channels for a given device ordered by channel_id.
 func (s *Store) ListChannels(ctx context.Context, deviceID string) ([]Channel, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
 
-	count, err := gorm.G[Device](db).Where("device_id = ?", deviceID).Count(ctx, "*")
+	q := sqlcgen.New(db)
+	count, err := q.CountGBDevicesByID(ctx, deviceID)
 	if err != nil {
 		return nil, fmt.Errorf("check device %s: %w", deviceID, err)
 	}
@@ -708,66 +641,63 @@ func (s *Store) ListChannels(ctx context.Context, deviceID string) ([]Channel, e
 		return nil, apperr.NotFound(CodeDeviceNotFound, "GB28181 device not found", nil)
 	}
 
-	channels, err := gorm.G[Channel](db).
-		Where("device_id = ?", deviceID).
-		Order("channel_id ASC").
-		Find(ctx)
+	rows, err := q.ListGBChannelsByDevice(ctx, deviceID)
 	if err != nil {
 		return nil, fmt.Errorf("list gb channels for %s: %w", deviceID, err)
+	}
+	channels := make([]Channel, len(rows))
+	for i, row := range rows {
+		channels[i] = mapGBChannel(row)
 	}
 	return channels, nil
 }
 
 // GetChannel returns a single channel by composite key.
 func (s *Store) GetChannel(ctx context.Context, deviceID, channelID string) (*Channel, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	ch, err := gorm.G[Channel](db).
-		Where("device_id = ? AND channel_id = ?", deviceID, channelID).
-		First(ctx)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	row, err := sqlcgen.New(db).GetGBChannel(ctx, sqlcgen.GetGBChannelParams{
+		DeviceID:  deviceID,
+		ChannelID: channelID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, apperr.NotFound(CodeChannelNotFound, "GB28181 channel not found", nil)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read gb channel %s/%s: %w", deviceID, channelID, err)
 	}
+	ch := mapGBChannel(row)
 	return &ch, nil
 }
 
 // BindChannelCamera associates a channel with a created camera record.
-//
-// The update is conditional on the channel still being unbound: the service already
-// serialises the read-then-write, and this makes the "one camera per channel"
-// invariant hold in SQL too, instead of resting on that serialisation alone.
 func (s *Store) BindChannelCamera(
 	ctx context.Context,
 	deviceID string,
 	channelID string,
 	cameraID string,
 ) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
-	res := db.Model(&Channel{}).
-		Where("device_id = ? AND channel_id = ? AND camera_id IS NULL", deviceID, channelID).
-		Updates(map[string]any{
-			"camera_id":  cameraID,
-			"updated_at": now,
-		})
-	if res.Error != nil {
-		return fmt.Errorf("bind gb channel camera: %w", res.Error)
+	q := sqlcgen.New(db)
+	affected, err := q.BindGBChannelCamera(ctx, sqlcgen.BindGBChannelCameraParams{
+		CameraID:  sql.NullString{String: cameraID, Valid: true},
+		UpdatedAt: time.Now().UTC(),
+		DeviceID:  deviceID,
+		ChannelID: channelID,
+	})
+	if err != nil {
+		return fmt.Errorf("bind gb channel camera: %w", err)
 	}
-	if res.RowsAffected == 0 {
-		// Either the channel is gone or another writer bound it first. The two mean
-		// different things to the operator, so they are told apart with one extra read
-		// on the sad path only.
-		exists, countErr := gorm.G[Channel](db).
-			Where("device_id = ? AND channel_id = ?", deviceID, channelID).
-			Count(ctx, "*")
+	if affected == 0 {
+		exists, countErr := q.CountGBChannel(ctx, sqlcgen.CountGBChannelParams{
+			DeviceID:  deviceID,
+			ChannelID: channelID,
+		})
 		if countErr != nil {
 			return fmt.Errorf("check gb channel %s/%s before binding: %w", deviceID, channelID, countErr)
 		}
@@ -782,14 +712,13 @@ func (s *Store) BindChannelCamera(
 // DeleteDevice removes a device, its catalog rows (FK ON DELETE CASCADE) and its
 // pre-provisioned credential, provided none of its channels are bound to a camera.
 func (s *Store) DeleteDevice(ctx context.Context, deviceID string) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		boundCount, err := gorm.G[Channel](tx).
-			Where("device_id = ? AND camera_id IS NOT NULL", deviceID).
-			Count(ctx, "*")
+	return database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		boundCount, err := q.CountBoundGBChannelsByDevice(ctx, deviceID)
 		if err != nil {
 			return fmt.Errorf("check bound cameras for %s: %w", deviceID, err)
 		}
@@ -801,13 +730,125 @@ func (s *Store) DeleteDevice(ctx context.Context, deviceID string) error {
 			)
 		}
 
-		rows, err := gorm.G[Device](tx).Where("device_id = ?", deviceID).Delete(ctx)
+		affected, err := q.DeleteGBDeviceByID(ctx, deviceID)
 		if err != nil {
 			return fmt.Errorf("delete gb device %s: %w", deviceID, err)
 		}
-		if rows == 0 {
+		if affected == 0 {
 			return apperr.NotFound(CodeDeviceNotFound, "GB28181 device not found", nil)
 		}
 		return nil
 	})
+}
+
+func mapGBConfig(row sqlcgen.Gb28181Config) Config {
+	return Config{
+		ID:                      row.ID,
+		Enabled:                 row.Enabled != 0,
+		SIPID:                   row.SipID,
+		SIPRealm:                row.SipRealm,
+		SIPListen:               row.SipListen,
+		SIPTransport:            row.SipTransport,
+		SecurityProfile:         row.SecurityProfile,
+		MediaBindAddress:        row.MediaBindAddress,
+		MediaAdvertisedIP:       row.MediaAdvertisedIp,
+		RTPPortMin:              int(row.RtpPortMin),
+		RTPPortMax:              int(row.RtpPortMax),
+		RequireRegisteredDevice: row.RequireRegisteredDevice != 0,
+		UpdatedAt:               row.UpdatedAt,
+	}
+}
+
+func mapGBDevice(row sqlcgen.GbDevice) Device {
+	return Device{
+		DeviceID:        row.DeviceID,
+		Name:            row.Name,
+		Manufacturer:    fromNullString(row.Manufacturer),
+		Model:           fromNullString(row.Model),
+		Firmware:        fromNullString(row.Firmware),
+		Transport:       row.Transport,
+		RemoteAddr:      fromNullString(row.RemoteAddr),
+		ExpiresSeconds:  int(row.ExpiresSeconds),
+		State:           row.State,
+		LastKeepaliveAt: fromNullTime(row.LastKeepaliveAt),
+		RegisteredAt:    fromNullTime(row.RegisteredAt),
+		EncryptedPass:   row.EncryptedPassword,
+		CreatedAt:       row.CreatedAt,
+		UpdatedAt:       row.UpdatedAt,
+	}
+}
+
+func mapGBChannel(row sqlcgen.GbChannel) Channel {
+	return Channel{
+		DeviceID:         row.DeviceID,
+		ChannelID:        row.ChannelID,
+		Name:             row.Name,
+		Manufacturer:     fromNullString(row.Manufacturer),
+		Model:            fromNullString(row.Model),
+		Owner:            fromNullString(row.Owner),
+		CivilCode:        fromNullString(row.CivilCode),
+		Address:          fromNullString(row.Address),
+		Parental:         int(row.Parental),
+		ParentID:         fromNullString(row.ParentID),
+		SafetyWay:        fromNullInt64(row.SafetyWay),
+		RegisterWay:      fromNullInt64(row.RegisterWay),
+		PTZType:          fromNullInt64(row.PtzType),
+		ResolutionWidth:  fromNullInt64(row.ResolutionWidth),
+		ResolutionHeight: fromNullInt64(row.ResolutionHeight),
+		CameraID:         fromNullString(row.CameraID),
+		CreatedAt:        row.CreatedAt,
+		UpdatedAt:        row.UpdatedAt,
+	}
+}
+
+func boolToInt64(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func toNullString(s *string) sql.NullString {
+	if s == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: *s, Valid: true}
+}
+
+func fromNullString(ns sql.NullString) *string {
+	if !ns.Valid {
+		return nil
+	}
+	v := ns.String
+	return &v
+}
+
+func toNullInt64(v *int) sql.NullInt64 {
+	if v == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: int64(*v), Valid: true}
+}
+
+func fromNullInt64(ni sql.NullInt64) *int {
+	if !ni.Valid {
+		return nil
+	}
+	v := int(ni.Int64)
+	return &v
+}
+
+func toNullTime(t *time.Time) sql.NullTime {
+	if t == nil {
+		return sql.NullTime{}
+	}
+	return sql.NullTime{Time: t.UTC(), Valid: true}
+}
+
+func fromNullTime(nt sql.NullTime) *time.Time {
+	if !nt.Valid {
+		return nil
+	}
+	t := nt.Time
+	return &t
 }

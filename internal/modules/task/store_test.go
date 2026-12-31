@@ -2,6 +2,7 @@ package task_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -482,12 +483,12 @@ func TestStoreListTasksReturnsEmptySlice(t *testing.T) {
 // nilDBProvider 模拟"数据库还没初始化"的装配顺序，用于验证 Store 的前置守卫。
 type nilDBProvider struct{}
 
-func (nilDBProvider) DB() *gorm.DB { return nil }
+func (nilDBProvider) SQLDB() *sql.DB { return nil }
 
 func TestStoreRequiresInitializedDatabase(t *testing.T) {
 	ctx := context.Background()
 
-	for name, provider := range map[string]database.DBProvider{
+	for name, provider := range map[string]database.SQLProvider{
 		"nil provider": nil,
 		"nil database": nilDBProvider{},
 	} {

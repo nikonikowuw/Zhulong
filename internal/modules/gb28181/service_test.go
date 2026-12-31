@@ -175,9 +175,10 @@ func TestSyncCatalogRecordsRuntimeCounters(t *testing.T) {
 	if _, err := store.UpsertDevice(ctx, upd); err != nil {
 		t.Fatalf("provision device: %v", err)
 	}
-	if err := store.dbProvider.DB().Model(&Device{}).
-		Where("device_id = ?", deviceID).
-		Update("state", DeviceStateOnline).Error; err != nil {
+	if _, err := store.dbProvider.SQLDB().Exec(
+		"UPDATE gb_devices SET state = ? WHERE device_id = ?",
+		DeviceStateOnline, deviceID,
+	); err != nil {
 		t.Fatalf("mark device online: %v", err)
 	}
 
@@ -251,9 +252,10 @@ func TestSyncCatalogCountsOneAttemptPerExchange(t *testing.T) {
 	if _, err := store.UpsertDevice(ctx, upd); err != nil {
 		t.Fatalf("provision device: %v", err)
 	}
-	if err := store.dbProvider.DB().Model(&Device{}).
-		Where("device_id = ?", deviceID).
-		Update("state", DeviceStateOnline).Error; err != nil {
+	if _, err := store.dbProvider.SQLDB().Exec(
+		"UPDATE gb_devices SET state = ? WHERE device_id = ?",
+		DeviceStateOnline, deviceID,
+	); err != nil {
 		t.Fatalf("mark device online: %v", err)
 	}
 

@@ -110,7 +110,7 @@ type taskOut struct {
 	ProtectedRoutes RouteRegistrar
 }
 
-func provideTaskStore(dbProvider database.DBProvider) *task.Store {
+func provideTaskStore(dbProvider database.SQLProvider) *task.Store {
 	return task.NewStore(dbProvider)
 }
 

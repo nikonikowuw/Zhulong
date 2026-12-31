@@ -25,7 +25,7 @@ type Components struct {
 
 // ComponentsOptions defines the host dependencies for the GB28181 domain.
 type ComponentsOptions struct {
-	DBProvider    database.DBProvider
+	DBProvider    database.SQLProvider
 	Cipher        Cipher
 	CameraCreator CameraCreator
 	CameraDeleter CameraDeleter

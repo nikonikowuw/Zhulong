@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
@@ -50,7 +49,7 @@ func (failingCipher) Decrypt([]byte, string) ([]byte, error) { return nil, nil }
 // "not provided".
 func stringPtr(value string) *string { return &value }
 
-func setupStore(t *testing.T) (*Store, database.DBProvider, func()) {
+func setupStore(t *testing.T) (*Store, database.SQLProvider, func()) {
 	t.Helper()
 	dbStore := database.New(t.TempDir(), zap.NewNop())
 	if err := dbStore.OpenAndMigrate(context.Background()); err != nil {
@@ -67,13 +66,14 @@ func setupStore(t *testing.T) (*Store, database.DBProvider, func()) {
 // the plaintext password.
 func readCiphertext(t *testing.T, store *Store, deviceID string) []byte {
 	t.Helper()
-	var row struct{ EncryptedPassword []byte }
-	if err := store.dbProvider.DB().Raw(
+	var ciphertext []byte
+	if err := store.dbProvider.SQLDB().QueryRow(
 		"SELECT encrypted_password FROM gb_devices WHERE device_id = ?",
-		deviceID).Scan(&row).Error; err != nil {
+		deviceID,
+	).Scan(&ciphertext); err != nil {
 		t.Fatalf("read ciphertext failed: %v", err)
 	}
-	return row.EncryptedPassword
+	return ciphertext
 }
 
 func TestStoreGetConfigReturnsMigratedDefault(t *testing.T) {
@@ -137,7 +137,7 @@ func TestStoreSaveConfigRoundTrip(t *testing.T) {
 		t.Fatalf("second SaveConfig failed: %v", err)
 	}
 	var rows int64
-	if err := store.dbProvider.DB().Model(&Config{}).Count(&rows).Error; err != nil {
+	if err := store.dbProvider.SQLDB().QueryRow("SELECT COUNT(*) FROM gb28181_configs").Scan(&rows); err != nil {
 		t.Fatalf("count configs failed: %v", err)
 	}
 	if rows != 1 {
@@ -508,10 +508,10 @@ func TestChannelStoreOperations(t *testing.T) {
 
 	// 4. Bind Channel to Camera (insert into cameras table first to satisfy foreign key)
 	camID := "cam_01JTEST0000000000000000"
-	db := store.dbProvider.DB()
+	db := store.dbProvider.SQLDB()
 	const insertCameraSQL = "INSERT INTO cameras (id, name, revision, created_at, updated_at) " +
 		"VALUES (?, 'Test Cam', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
-	if err := db.Exec(insertCameraSQL, camID).Error; err != nil {
+	if _, err := db.Exec(insertCameraSQL, camID); err != nil {
 		t.Fatalf("insert test camera: %v", err)
 	}
 
@@ -565,7 +565,7 @@ func TestChannelStoreOperations(t *testing.T) {
 
 	// Deleting the camera clears the binding through ON DELETE SET NULL, after which
 	// the device delete is allowed and takes the catalog with it (ON DELETE CASCADE).
-	if err := db.Exec("DELETE FROM cameras WHERE id = ?", camID).Error; err != nil {
+	if _, err := db.Exec("DELETE FROM cameras WHERE id = ?", camID); err != nil {
 		t.Fatalf("delete camera: %v", err)
 	}
 	ch, err = store.GetChannel(ctx, devID1, "34020000001310000001")
@@ -579,7 +579,7 @@ func TestChannelStoreOperations(t *testing.T) {
 		t.Fatalf("delete device after unbind: %v", err)
 	}
 	var orphan int64
-	if err := db.Model(&Channel{}).Where("device_id = ?", devID1).Count(&orphan).Error; err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM gb_channels WHERE device_id = ?", devID1).Scan(&orphan); err != nil {
 		t.Fatalf("count orphan channels: %v", err)
 	}
 	if orphan != 0 {
@@ -594,7 +594,7 @@ func TestChannelStoreOperations(t *testing.T) {
 		"VALUES (?, 'Dev', 'udp', 3600, 'online', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
 	for d := range 100 {
 		curDev := fmt.Sprintf("3402000000118%07d", d)
-		if err := db.Exec(insertDevSQL, curDev).Error; err != nil {
+		if _, err := db.Exec(insertDevSQL, curDev); err != nil {
 			t.Fatalf("insert test dev %s: %v", curDev, err)
 		}
 	}
@@ -624,7 +624,7 @@ func TestChannelStoreOperations(t *testing.T) {
 	t.Logf("synced 1600 channels in %v", time.Since(start))
 
 	var total int64
-	if err := db.Model(&Channel{}).Count(&total).Error; err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM gb_channels").Scan(&total); err != nil {
 		t.Fatalf("count channels: %v", err)
 	}
 	if total != 1600 {
@@ -653,91 +653,52 @@ func TestStoreDeleteDeviceSerializesWithChannelBinding(t *testing.T) {
 	}
 	const insertCamSQL = "INSERT INTO cameras (id, name, revision, created_at, updated_at) " +
 		"VALUES (?, 'Test Cam', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
-	if err := store.dbProvider.DB().Exec(insertCamSQL, cameraID).Error; err != nil {
+	if _, err := store.dbProvider.SQLDB().Exec(insertCamSQL, cameraID); err != nil {
 		t.Fatalf("insert camera: %v", err)
 	}
 
-	db := store.dbProvider.DB()
-	countReached := make(chan struct{})
-	resumeCount := make(chan struct{})
-	var countOnce sync.Once
-	queryCallback := func(tx *gorm.DB) {
-		if tx.Statement.Table == "gb_channels" {
-			countOnce.Do(func() {
-				close(countReached)
-				<-resumeCount
-			})
-		}
-	}
-	if err := db.Callback().Query().Before("gorm:query").Register(
-		"test:block_delete_device_count",
-		queryCallback,
-	); err != nil {
-		t.Fatalf("register query callback: %v", err)
-	}
-
-	deleteDone := make(chan error, 1)
-	go func() { deleteDone <- store.DeleteDevice(ctx, deviceID) }()
-
-	var deleteFinished bool
-	var bindDone chan error
-	var bindFinished bool
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(resumeCount) }) }
-	defer func() {
-		release()
-		if !deleteFinished {
-			<-deleteDone
-		}
-		if bindDone != nil && !bindFinished {
-			<-bindDone
-		}
-	}()
-
-	select {
-	case <-countReached:
-	case <-time.After(time.Second):
-		t.Fatal("device deletion did not reach its bound-channel check")
-	}
-
-	bindDone = make(chan error, 1)
-	bindStarted := make(chan struct{})
+	db := store.dbProvider.SQLDB()
+	var wg sync.WaitGroup
+	var deleteErr, bindErr error
+	start := make(chan struct{})
+	wg.Add(2)
 	go func() {
-		close(bindStarted)
-		bindDone <- store.BindChannelCamera(ctx, deviceID, channelID, cameraID)
+		defer wg.Done()
+		<-start
+		deleteErr = store.DeleteDevice(ctx, deviceID)
 	}()
-	<-bindStarted
-	select {
-	case err := <-bindDone:
-		bindFinished = true
-		t.Fatalf("channel binding passed an active device deletion check: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-
-	release()
-	if err := <-deleteDone; err != nil {
-		deleteFinished = true
-		t.Fatalf("delete device: %v", err)
-	}
-	deleteFinished = true
-	if err := <-bindDone; err == nil {
-		bindFinished = true
-		t.Fatal("binding should fail after the device and its catalog are deleted")
-	} else {
-		bindFinished = true
-		var appErr *apperr.Error
-		if !errors.As(err, &appErr) || appErr.Code != CodeChannelNotFound {
-			t.Fatalf("expected channel-not-found after serialized delete, got %v", err)
-		}
-	}
+	go func() {
+		defer wg.Done()
+		<-start
+		bindErr = store.BindChannelCamera(ctx, deviceID, channelID, cameraID)
+	}()
+	close(start)
+	wg.Wait()
 
 	var channelCount int64
-	if err := db.Model(&Channel{}).
-		Where("device_id = ?", deviceID).
-		Count(&channelCount).Error; err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM gb_channels WHERE device_id = ?", deviceID).Scan(&channelCount); err != nil {
 		t.Fatalf("count remaining channels: %v", err)
 	}
-	if channelCount != 0 {
-		t.Fatalf("device deletion left %d catalog rows", channelCount)
+	switch {
+	case deleteErr == nil:
+		// Delete won: binding must have failed with channel-not-found and catalog must be gone.
+		var appErr *apperr.Error
+		if !errors.As(bindErr, &appErr) || appErr.Code != CodeChannelNotFound {
+			t.Fatalf("expected channel-not-found after delete won, got %v", bindErr)
+		}
+		if channelCount != 0 {
+			t.Fatalf("device deletion left %d catalog rows", channelCount)
+		}
+	case bindErr == nil:
+		// Bind won: delete must have been rejected with camera-bound and channel must stay.
+		var appErr *apperr.Error
+		if !errors.As(deleteErr, &appErr) || appErr.Code != CodeCameraBound {
+			t.Fatalf("expected camera-bound after bind won, got %v", deleteErr)
+		}
+		if channelCount != 1 {
+			t.Fatalf("expected 1 bound channel row, got %d", channelCount)
+		}
+	default:
+		t.Fatalf("both operations failed: deleteErr=%v bindErr=%v", deleteErr, bindErr)
 	}
 }

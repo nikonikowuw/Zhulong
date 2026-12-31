@@ -62,7 +62,7 @@ func New(config Config) (application *App, err error) {
 	}
 
 	gbComp := provideGB28181(gb28181Params{
-		DBProvider:    dbComp.Provider,
+		DBProvider:    dbComp.SQLProvider,
 		CameraCipher:  cameraComp.Cipher,
 		CameraManager: cameraComp.Manager,
 		CameraService: cameraComp.Service,
@@ -92,7 +92,7 @@ func New(config Config) (application *App, err error) {
 		Logger:     logRes.Logger,
 	})
 
-	taskStore := provideTaskStore(dbComp.Provider)
+	taskStore := provideTaskStore(dbComp.SQLProvider)
 
 	algorithmComp, err := provideAlgorithm(algorithmParams{
 		DBProvider: dbComp.SQLProvider,
