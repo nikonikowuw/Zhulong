@@ -3,84 +3,59 @@ package database
 import (
 	"io/fs"
 	"regexp"
+	"strings"
 	"testing"
 )
 
-var migrationNamePattern = regexp.MustCompile(`^(\d{6})_(.+)\.(up|down)\.sql$`)
+var migrationNamePattern = regexp.MustCompile(`^(\d{6})_(.+)\.sql$`)
 
-// TestMigrationFilesArePairedAndUnique 钉死迁移目录的三条结构性约定：
+// TestMigrationFilesAreUniqueAndHaveGooseDirectives 钉死迁移目录的结构性约定：
 //
-//  1. 每个版本号恰有一对 .up.sql / .down.sql；
-//  2. 版本号唯一——同名不同编号、不同名同编号都会被 golang-migrate 静默踩平；
-//  3. 文件名只能是 6 位补零的 NNNNNN_name.(up|down).sql。这条同时保证目录遍历顺序
-//     等于版本序，所以不需要再单独比较文件名与版本号的排序。
+//  1. 文件名必须是 6 位补零的 NNNNNN_name.sql，保证目录遍历顺序等于版本序；
+//  2. 版本号唯一；
+//  3. 每个文件恰包含一个 `-- +goose Up` 与一个 `-- +goose Down`，且 Up 在 Down 之前。
 //
-// 版本号**不要求连续**：仓库里存在 000026 空洞，
-// 断言连续性会让正常的历史缺口把构建卡死。
-func TestMigrationFilesArePairedAndUnique(t *testing.T) {
+// 版本号**不要求连续**：仓库里存在 000026 空洞。
+func TestMigrationFilesAreUniqueAndHaveGooseDirectives(t *testing.T) {
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("read migrations: %v", err)
 	}
 
-	type pair struct {
-		up   bool
-		down bool
-	}
-
-	pairs := make(map[string]*pair)  // key = version + "_" + name
-	owner := make(map[string]string) // version -> key，用于抓版本号被两个名字复用
+	owner := make(map[string]string)
+	count := 0
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
+		count++
 		match := migrationNamePattern.FindStringSubmatch(entry.Name())
 		if match == nil {
-			t.Fatalf("unexpected migration filename %q (want NNNNNN_name.(up|down).sql)", entry.Name())
+			t.Fatalf("unexpected migration filename %q (want NNNNNN_name.sql)", entry.Name())
 		}
-		version, name, direction := match[1], match[2], match[3]
-		key := version + "_" + name
-
-		item := pairs[key]
-		if item == nil {
-			if other, exists := owner[version]; exists {
-				t.Fatalf(
-					"migration version %s is used by both %q and %q",
-					version,
-					other,
-					key,
-				)
-			}
-			owner[version] = key
-			item = &pair{}
-			pairs[key] = item
+		version := match[1]
+		if other, exists := owner[version]; exists {
+			t.Fatalf("migration version %s is used by both %q and %q", version, other, entry.Name())
 		}
+		owner[version] = entry.Name()
 
-		switch direction {
-		case "up":
-			if item.up {
-				t.Fatalf("duplicate up migration for %s", key)
-			}
-			item.up = true
-		case "down":
-			if item.down {
-				t.Fatalf("duplicate down migration for %s", key)
-			}
-			item.down = true
+		data, err := fs.ReadFile(migrationFiles, "migrations/"+entry.Name())
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		content := string(data)
+		upCount := strings.Count(content, "-- +goose Up")
+		downCount := strings.Count(content, "-- +goose Down")
+		if upCount != 1 || downCount != 1 {
+			t.Fatalf("migration %s must contain exactly one Up and one Down directive (up=%d down=%d)",
+				entry.Name(), upCount, downCount)
+		}
+		if strings.Index(content, "-- +goose Up") >= strings.Index(content, "-- +goose Down") {
+			t.Fatalf("migration %s must place '-- +goose Up' before '-- +goose Down'", entry.Name())
 		}
 	}
 
-	if len(pairs) == 0 {
+	if count == 0 {
 		t.Fatal("no migrations found")
-	}
-	for key, item := range pairs {
-		if !item.up || !item.down {
-			t.Fatalf(
-				"migration %s must have both .up.sql and .down.sql (up=%v down=%v)",
-				key,
-				item.up,
-				item.down,
-			)
-		}
 	}
 }

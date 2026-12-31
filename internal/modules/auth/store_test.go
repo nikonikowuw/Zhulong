@@ -2,11 +2,11 @@ package auth
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
@@ -29,7 +29,7 @@ func setupTestDB(t *testing.T) *database.Store {
 // single-user guard so tests can assert the invariant directly.
 func userCount(store *database.Store) (int64, error) {
 	var count int64
-	err := store.DB().Model(&User{}).Count(&count).Error
+	err := store.SQLDB().QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
 	return count, err
 }
 
@@ -118,7 +118,7 @@ func TestGORMUserStore_GetAndModify(t *testing.T) {
 
 type mockNilDBProvider struct{}
 
-func (mockNilDBProvider) DB() *gorm.DB { return nil }
+func (mockNilDBProvider) SQLDB() *sql.DB { return nil }
 
 func TestGORMUserStore_UnreadyDatabase(t *testing.T) {
 	ctx := context.Background()

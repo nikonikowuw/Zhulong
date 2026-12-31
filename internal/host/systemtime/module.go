@@ -49,7 +49,7 @@ type TimeComponents struct {
 
 // NewTimeComponents instantiates and wires system time components.
 func NewTimeComponents(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	recorder SystemEventRecorder,
 	logger *zap.Logger,
 ) TimeComponents {

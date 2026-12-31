@@ -2,14 +2,14 @@ package systemtime
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 )
 
 const (
@@ -28,23 +28,23 @@ type Repository interface {
 }
 
 type repositoryImpl struct {
-	dbProvider database.DBProvider
+	dbProvider database.SQLProvider
 }
 
 // NewRepository creates a new persistence repository for system time configs.
-func NewRepository(dbProvider database.DBProvider) Repository {
+func NewRepository(dbProvider database.SQLProvider) Repository {
 	return &repositoryImpl{dbProvider: dbProvider}
 }
 
-func (r *repositoryImpl) db(ctx context.Context) (*gorm.DB, error) {
+func (r *repositoryImpl) db() (*sql.DB, error) {
 	if r.dbProvider == nil {
 		return nil, errors.New("database provider is nil")
 	}
-	db := r.dbProvider.DB()
+	db := r.dbProvider.SQLDB()
 	if db == nil {
 		return nil, errors.New("database is not ready")
 	}
-	return db.WithContext(ctx), nil
+	return db, nil
 }
 
 func defaultServers() []string {
@@ -55,14 +55,14 @@ func defaultServers() []string {
 // missing it returns the in-memory defaults without writing them: the first
 // UpdateConfig is what persists the row.
 func (r *repositoryImpl) GetConfig(ctx context.Context) (*SystemTimeConfig, error) {
-	db, err := r.db(ctx)
+	db, err := r.db()
 	if err != nil {
 		return nil, err
 	}
 
-	var cfg SystemTimeConfig
-	if err := db.Where("id = ?", configSingletonID).First(&cfg).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	row, err := sqlcgen.New(db).GetSystemTimeConfig(ctx)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			return defaultConfig(), nil
 		}
 		return nil, fmt.Errorf("query system_time_configs: %w", err)
@@ -70,17 +70,24 @@ func (r *repositoryImpl) GetConfig(ctx context.Context) (*SystemTimeConfig, erro
 
 	// A corrupt or hand-edited column must not brick time management; fall back
 	// to the shipped pool and let the next write repair the row.
-	servers, err := decodeServers(cfg.NTPServersJSON)
+	servers, err := decodeServers(row.NtpServers)
 	if err != nil || len(servers) == 0 {
 		servers = defaultServers()
 	}
-	cfg.NTPServers = servers
-	return &cfg, nil
+	return &SystemTimeConfig{
+		ID:                  row.ID,
+		Mode:                row.Mode,
+		NTPServersJSON:      row.NtpServers,
+		SyncIntervalSeconds: int(row.SyncIntervalSeconds),
+		Timezone:            row.Timezone,
+		UpdatedAt:           row.UpdatedAt,
+		NTPServers:          servers,
+	}, nil
 }
 
 // UpdateConfig updates or creates the singleton time configuration.
 func (r *repositoryImpl) UpdateConfig(ctx context.Context, update TimeConfigUpdate) (*SystemTimeConfig, error) {
-	db, err := r.db(ctx)
+	db, err := r.db()
 	if err != nil {
 		return nil, err
 	}
@@ -89,28 +96,29 @@ func (r *repositoryImpl) UpdateConfig(ctx context.Context, update TimeConfigUpda
 	if len(servers) == 0 {
 		servers = defaultServers()
 	}
+	now := time.Now().UTC()
+	serversJSON := encodeServers(servers)
 
-	cfg := SystemTimeConfig{
-		ID:                  configSingletonID,
+	err = sqlcgen.New(db).UpsertSystemTimeConfig(ctx, sqlcgen.UpsertSystemTimeConfigParams{
 		Mode:                update.Mode,
-		NTPServersJSON:      encodeServers(servers),
-		SyncIntervalSeconds: update.SyncIntervalSeconds,
+		NtpServers:          serversJSON,
+		SyncIntervalSeconds: int64(update.SyncIntervalSeconds),
 		Timezone:            update.Timezone,
-		UpdatedAt:           time.Now().UTC(),
-		NTPServers:          servers,
-	}
-
-	err = db.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "id"}},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"mode", "ntp_servers", "sync_interval_seconds", "timezone", "updated_at",
-		}),
-	}).Create(&cfg).Error
+		UpdatedAt:           now,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("save system_time_configs: %w", err)
 	}
 
-	return &cfg, nil
+	return &SystemTimeConfig{
+		ID:                  configSingletonID,
+		Mode:                update.Mode,
+		NTPServersJSON:      serversJSON,
+		SyncIntervalSeconds: update.SyncIntervalSeconds,
+		Timezone:            update.Timezone,
+		UpdatedAt:           now,
+		NTPServers:          servers,
+	}, nil
 }
 
 // defaultConfig returns the shipped configuration for a database that has no

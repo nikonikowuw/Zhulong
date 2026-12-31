@@ -9,7 +9,7 @@ import (
 	"go.uber.org/zap"
 )
 
-func setupRepositoryDB(t *testing.T) (database.DBProvider, func()) {
+func setupRepositoryDB(t *testing.T) (database.SQLProvider, func()) {
 	t.Helper()
 
 	dbStore := database.New(t.TempDir(), zap.NewNop())
@@ -109,8 +109,7 @@ func TestRepositoryGetConfigWithoutRow(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
-	db := dbProvider.DB().WithContext(ctx)
-	if err := db.Where("id = ?", configSingletonID).Delete(&SystemTimeConfig{}).Error; err != nil {
+	if _, err := dbProvider.SQLDB().ExecContext(ctx, "DELETE FROM system_time_configs WHERE id = ?", configSingletonID); err != nil {
 		t.Fatalf("delete singleton row: %v", err)
 	}
 
@@ -123,15 +122,11 @@ func TestRepositoryGetConfigWithoutRow(t *testing.T) {
 	}
 }
 
-func corruptColumn(t *testing.T, dbProvider database.DBProvider, encoded string) {
+func corruptColumn(t *testing.T, dbProvider database.SQLProvider, encoded string) {
 	t.Helper()
 
 	ctx := context.Background()
-	err := dbProvider.DB().WithContext(ctx).
-		Model(&SystemTimeConfig{}).
-		Where("id = ?", configSingletonID).
-		Update("ntp_servers", encoded).Error
-	if err != nil {
+	if _, err := dbProvider.SQLDB().ExecContext(ctx, "UPDATE system_time_configs SET ntp_servers = ? WHERE id = ?", encoded, configSingletonID); err != nil {
 		t.Fatalf("corrupt the ntp_servers column: %v", err)
 	}
 }

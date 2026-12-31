@@ -12,9 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-migrate/migrate/v4"
-	migratesqlite3 "github.com/golang-migrate/migrate/v4/database/sqlite3"
-	"github.com/golang-migrate/migrate/v4/source/iofs"
+	"github.com/pressly/goose/v3"
 	"go.uber.org/zap"
 )
 
@@ -22,8 +20,57 @@ type failingMigrationRunner struct {
 	err error
 }
 
-func (r failingMigrationRunner) up(context.Context, string) error {
+func (r failingMigrationRunner) up(context.Context, *sql.DB) error {
 	return r.err
+}
+
+type testMigrator struct {
+	provider *goose.Provider
+}
+
+func newTestMigrator(t *testing.T, db *sql.DB) *testMigrator {
+	t.Helper()
+	provider, err := newMigrationProvider(db)
+	if err != nil {
+		t.Fatalf("create test migration provider: %v", err)
+	}
+	return &testMigrator{provider: provider}
+}
+
+func (m *testMigrator) Migrate(target uint) error {
+	ctx := context.Background()
+	current, err := m.provider.GetDBVersion(ctx)
+	if err != nil {
+		return err
+	}
+	targetVersion := int64(target)
+	switch {
+	case targetVersion > current:
+		_, err = m.provider.UpTo(ctx, targetVersion)
+	case targetVersion < current:
+		_, err = m.provider.DownTo(ctx, targetVersion)
+	}
+	return err
+}
+
+func (m *testMigrator) Steps(n int) error {
+	ctx := context.Background()
+	for i := 0; i < n; i++ {
+		if _, err := m.provider.UpByOne(ctx); err != nil {
+			return err
+		}
+	}
+	for i := 0; i > n; i-- {
+		if _, err := m.provider.Down(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *testMigrator) Close() (error, error) {
+	// Connection ownership belongs to the caller's db.Close().
+	return nil, nil
 }
 
 func TestOpenAndMigrateCreatesVersionedSchema(t *testing.T) {
@@ -168,29 +215,11 @@ func TestAuditLogsMigrationUpAndDownSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Run migrations up to 4
-	if err := migrator.Migrate(4); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(4); err != nil {
 		t.Fatalf("migrator Migrate(4): %v", err)
 	}
 
@@ -259,29 +288,11 @@ func TestSystemTimeConfigsMigrationUpAndDownSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Run migrations up to 5
-	if err := migrator.Migrate(5); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(5); err != nil {
 		t.Fatalf("migrator Migrate(5): %v", err)
 	}
 
@@ -333,29 +344,11 @@ func TestAlgorithmTablesMigrationUpAndDownSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Run migrations up to 7 (algorithm tables live in 000007)
-	if err := migrator.Migrate(7); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(7); err != nil {
 		t.Fatalf("migrator Migrate(7): %v", err)
 	}
 
@@ -416,29 +409,11 @@ func TestPersonsTablesMigrationUpAndDownSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Run migrations up to 6 (persons tables live in 000006)
-	if err := migrator.Migrate(6); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(6); err != nil {
 		t.Fatalf("migrator Migrate(6): %v", err)
 	}
 
@@ -499,29 +474,11 @@ func TestPrimaryFaceIDMigrationUpAndDownSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Run migrations up to 8
-	if err := migrator.Migrate(8); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(8); err != nil {
 		t.Fatalf("migrator Migrate(8): %v", err)
 	}
 
@@ -587,29 +544,11 @@ func TestMigration000009_DecouplePersonID(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Run migrations up to 8
-	if err := migrator.Migrate(8); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(8); err != nil {
 		t.Fatalf("migrator Migrate(8): %v", err)
 	}
 
@@ -634,7 +573,7 @@ func TestMigration000009_DecouplePersonID(t *testing.T) {
 	}
 
 	// 2. Apply migration 9
-	if err := migrator.Migrate(9); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(9); err != nil {
 		t.Fatalf("migrator Migrate(9): %v", err)
 	}
 
@@ -740,29 +679,11 @@ func TestMigration000010NormalizeAuditActions(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite driver: %v", err)
-	}
-
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Run migrations up to 9
-	if err := migrator.Migrate(9); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(9); err != nil {
 		t.Fatalf("migrator Migrate(9): %v", err)
 	}
 
@@ -854,29 +775,11 @@ func TestPerceptionAndAlarmTablesMigrationUpAndDownSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Run migrations up to 11
-	if err := migrator.Migrate(11); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(11); err != nil {
 		t.Fatalf("migrator Migrate(11): %v", err)
 	}
 
@@ -926,29 +829,11 @@ func TestRegionConfigMigrationUpAndDownSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Run migrations up to 12
-	if err := migrator.Migrate(12); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(12); err != nil {
 		t.Fatalf("migrator Migrate(12): %v", err)
 	}
 
@@ -1011,29 +896,11 @@ func TestChannelMultiAlgoTaskMigrationSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Run migrations up to 12
-	if err := migrator.Migrate(12); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(12); err != nil {
 		t.Fatalf("migrator Migrate(12): %v", err)
 	}
 
@@ -1179,27 +1046,11 @@ func TestMigration000014_PerceptionForeignKeys(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// Bring the schema to 13, i.e. the state that shipped with the defects.
-	if err := migrator.Migrate(13); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(13); err != nil {
 		t.Fatalf("migrator Migrate(13): %v", err)
 	}
 
@@ -1232,7 +1083,7 @@ func TestMigration000014_PerceptionForeignKeys(t *testing.T) {
 	// replaced its ON DELETE CASCADE with ON DELETE SET NULL and added the
 	// algorithm_name / algorithm_version snapshots. The assertions below target
 	// the post-15 schema, which is the one that ships.
-	if err := migrator.Migrate(16); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(16); err != nil {
 		t.Fatalf("migrator Migrate(16): %v", err)
 	}
 
@@ -1352,27 +1203,11 @@ func TestMigration000016_CaptureAlgorithmRef(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Schema to 15, seed a capture written before the column existed.
-	if err := migrator.Migrate(15); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(15); err != nil {
 		t.Fatalf("migrator Migrate(15): %v", err)
 	}
 	for _, stmt := range []string{
@@ -1392,7 +1227,7 @@ func TestMigration000016_CaptureAlgorithmRef(t *testing.T) {
 	}
 
 	// 2. Apply migration 16.
-	if err := migrator.Migrate(16); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(16); err != nil {
 		t.Fatalf("migrator Migrate(16): %v", err)
 	}
 
@@ -1472,27 +1307,11 @@ func TestMigration000017_PurgeNTPHeartbeat(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Schema to 16, then seed both kinds of time.ntp_sync plus a bystander.
-	if err := migrator.Migrate(16); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(16); err != nil {
 		t.Fatalf("migrator Migrate(16): %v", err)
 	}
 	seeds := []struct {
@@ -1522,7 +1341,7 @@ func TestMigration000017_PurgeNTPHeartbeat(t *testing.T) {
 	}
 
 	// 2. Apply migration 17.
-	if err := migrator.Migrate(17); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(17); err != nil {
 		t.Fatalf("migrator Migrate(17): %v", err)
 	}
 
@@ -1670,26 +1489,10 @@ func TestGB28181MigrationUpAndDownSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create source driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
-	if err := migrator.Migrate(20); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(20); err != nil {
 		t.Fatalf("migrator Migrate(20): %v", err)
 	}
 
@@ -1826,27 +1629,11 @@ func TestSpatialCanvasTablesMigrationUpAndDownSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create iofs driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// Apply migrations up to 22
-	if err := migrator.Migrate(22); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(22); err != nil {
 		t.Fatalf("migrator Migrate(22): %v", err)
 	}
 
@@ -1940,27 +1727,11 @@ func TestSupportsMotionGateMigrationUpAndDownSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("create sqlite3 driver: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("create iofs driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("create migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	defer migrator.Close()
 
 	// 1. Run migrations up to 23
-	if err := migrator.Migrate(23); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(23); err != nil {
 		t.Fatalf("migrator Migrate(23): %v", err)
 	}
 
@@ -2045,23 +1816,7 @@ func TestPersonSourceAndAPITokensMigrationSymmetry(t *testing.T) {
 		}
 	})
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("sqlite3 instance: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("iofs driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	t.Cleanup(func() {
 		srcErr, dbErr := migrator.Close()
 		if srcErr != nil {
@@ -2073,7 +1828,7 @@ func TestPersonSourceAndAPITokensMigrationSymmetry(t *testing.T) {
 	})
 
 	// 1. Run migrations through 29 (29 is rolled back first below)
-	if err := migrator.Migrate(29); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(29); err != nil {
 		t.Fatalf("migrator Migrate(29): %v", err)
 	}
 
@@ -2159,23 +1914,7 @@ func TestAlertDestinationsMigrationSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("sqlite3 instance: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("iofs driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	t.Cleanup(func() {
 		srcErr, dbErr := migrator.Close()
 		if srcErr != nil {
@@ -2187,7 +1926,7 @@ func TestAlertDestinationsMigrationSymmetry(t *testing.T) {
 	})
 
 	// 1. Run migrations through 30
-	if err := migrator.Migrate(30); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(30); err != nil {
 		t.Fatalf("migrator Migrate(30): %v", err)
 	}
 
@@ -2247,23 +1986,7 @@ func TestSystemSettingsMigrationSymmetry(t *testing.T) {
 	}
 	defer db.Close()
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("sqlite3 instance: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("iofs driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	t.Cleanup(func() {
 		srcErr, dbErr := migrator.Close()
 		if srcErr != nil {
@@ -2274,7 +1997,7 @@ func TestSystemSettingsMigrationSymmetry(t *testing.T) {
 		}
 	})
 
-	if err := migrator.Migrate(31); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(31); err != nil {
 		t.Fatalf("migrator Migrate(31): %v", err)
 	}
 
@@ -2330,23 +2053,7 @@ func TestMigration000035_AlertDestinationCapabilitiesSymmetry(t *testing.T) {
 		}
 	})
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("sqlite3 instance: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("iofs driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	t.Cleanup(func() {
 		srcErr, dbErr := migrator.Close()
 		if srcErr != nil {
@@ -2358,7 +2065,7 @@ func TestMigration000035_AlertDestinationCapabilitiesSymmetry(t *testing.T) {
 	})
 
 	// 1. Migrate to 34 and insert a legacy destination row before 35 runs.
-	if err := migrator.Migrate(34); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(34); err != nil {
 		t.Fatalf("migrator Migrate(34): %v", err)
 	}
 	legacyInsertSQL := `
@@ -2369,7 +2076,7 @@ func TestMigration000035_AlertDestinationCapabilitiesSymmetry(t *testing.T) {
 	}
 
 	// 2. Apply migration 35 and verify legacy defaults.
-	if err := migrator.Migrate(35); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(35); err != nil {
 		t.Fatalf("migrator Migrate(35): %v", err)
 	}
 
@@ -2456,23 +2163,7 @@ func TestMigration000039_EventClipsStorageStateSymmetry(t *testing.T) {
 		}
 	})
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("sqlite3 instance: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("iofs driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	t.Cleanup(func() {
 		srcErr, dbErr := migrator.Close()
 		if srcErr != nil {
@@ -2483,7 +2174,7 @@ func TestMigration000039_EventClipsStorageStateSymmetry(t *testing.T) {
 		}
 	})
 
-	if err := migrator.Migrate(38); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(38); err != nil {
 		t.Fatalf("migrator Migrate(38): %v", err)
 	}
 	if _, err := db.Exec(`
@@ -2499,7 +2190,7 @@ func TestMigration000039_EventClipsStorageStateSymmetry(t *testing.T) {
 		t.Fatalf("insert legacy map: %v", err)
 	}
 
-	if err := migrator.Migrate(39); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(39); err != nil {
 		t.Fatalf("migrator Migrate(39): %v", err)
 	}
 
@@ -2568,23 +2259,7 @@ func TestMigration000040_AlertFilterEventTypeSymmetry(t *testing.T) {
 		}
 	})
 
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("sqlite3 instance: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("iofs driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		srcDriver,
-		"sqlite3",
-		dbDriver,
-	)
-	if err != nil {
-		t.Fatalf("migrator: %v", err)
-	}
+	migrator := newTestMigrator(t, db)
 	t.Cleanup(func() {
 		srcErr, dbErr := migrator.Close()
 		if srcErr != nil {
@@ -2595,7 +2270,7 @@ func TestMigration000040_AlertFilterEventTypeSymmetry(t *testing.T) {
 		}
 	})
 
-	if err := migrator.Migrate(39); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(39); err != nil {
 		t.Fatalf("migrator Migrate(39): %v", err)
 	}
 
@@ -2672,7 +2347,7 @@ func TestMigration000040_AlertFilterEventTypeSymmetry(t *testing.T) {
 	}
 }
 
-func openMigrationTestDB(t *testing.T, name string) (*sql.DB, *migrate.Migrate) {
+func openMigrationTestDB(t *testing.T, name string) (*sql.DB, *testMigrator) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), name)
 	dsn := fmt.Sprintf("%s?_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL", dbPath)
@@ -2685,33 +2360,12 @@ func openMigrationTestDB(t *testing.T, name string) (*sql.DB, *migrate.Migrate) 
 			t.Errorf("db.Close: %v", closeErr)
 		}
 	})
-	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
-	if err != nil {
-		t.Fatalf("sqlite3 instance: %v", err)
-	}
-	srcDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("iofs driver: %v", err)
-	}
-	migrator, err := migrate.NewWithInstance("iofs", srcDriver, "sqlite3", dbDriver)
-	if err != nil {
-		t.Fatalf("migrator: %v", err)
-	}
-	t.Cleanup(func() {
-		srcErr, dbErr := migrator.Close()
-		if srcErr != nil {
-			t.Errorf("migrator source close: %v", srcErr)
-		}
-		if dbErr != nil {
-			t.Errorf("migrator db close: %v", dbErr)
-		}
-	})
-	return db, migrator
+	return db, newTestMigrator(t, db)
 }
 
 func TestMigration000041_AnalysisTasksCameraFKSymmetry(t *testing.T) {
 	db, migrator := openMigrationTestDB(t, "migration_symmetry_41.db")
-	if err := migrator.Migrate(40); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(40); err != nil {
 		t.Fatalf("migrator Migrate(40): %v", err)
 	}
 
@@ -2812,7 +2466,7 @@ func TestMigration000041_AnalysisTasksCameraFKSymmetry(t *testing.T) {
 
 func TestMigration000042_PendingMediaDeletesSymmetry(t *testing.T) {
 	db, migrator := openMigrationTestDB(t, "migration_symmetry_42.db")
-	if err := migrator.Migrate(41); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := migrator.Migrate(41); err != nil {
 		t.Fatalf("migrator Migrate(41): %v", err)
 	}
 

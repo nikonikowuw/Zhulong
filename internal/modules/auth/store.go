@@ -2,13 +2,13 @@ package auth
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
-	"gorm.io/gorm"
-
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 )
 
 var (
@@ -26,70 +26,76 @@ type UserStore interface {
 	Create(ctx context.Context, user *User) error
 }
 
-type gormUserStore struct {
-	dbProvider database.DBProvider
+type sqlcUserStore struct {
+	dbProvider database.SQLProvider
 }
 
-// NewUserStore constructs a UserStore backed by GORM.
-func NewUserStore(dbProvider database.DBProvider) UserStore {
-	return &gormUserStore{dbProvider: dbProvider}
+// NewUserStore constructs a UserStore backed by sqlc and database/sql.
+func NewUserStore(dbProvider database.SQLProvider) UserStore {
+	return &sqlcUserStore{dbProvider: dbProvider}
 }
 
-func (s *gormUserStore) db(ctx context.Context) (*gorm.DB, error) {
+func (s *sqlcUserStore) db() (*sql.DB, error) {
 	if s.dbProvider == nil {
 		return nil, database.ErrClosed
 	}
-	db := s.dbProvider.DB()
+	db := s.dbProvider.SQLDB()
 	if db == nil {
 		return nil, database.ErrClosed
 	}
-	return db.WithContext(ctx), nil
+	return db, nil
 }
 
-func (s *gormUserStore) HasUser(ctx context.Context) (bool, error) {
-	db, err := s.db(ctx)
+func (s *sqlcUserStore) HasUser(ctx context.Context) (bool, error) {
+	db, err := s.db()
 	if err != nil {
 		return false, err
 	}
-	count, err := gorm.G[User](db).Count(ctx, "*")
+	count, err := sqlcgen.New(db).CountUsers(ctx)
 	if err != nil {
 		return false, fmt.Errorf("count users: %w", err)
 	}
 	return count > 0, nil
 }
 
-func (s *gormUserStore) GetByUsername(ctx context.Context, username string) (*User, error) {
-	return s.firstUser(ctx, "username = ?", username)
-}
-
-func (s *gormUserStore) GetByID(ctx context.Context, id int64) (*User, error) {
-	return s.firstUser(ctx, "id = ?", id)
-}
-
-// firstUser runs a single-row lookup and translates GORM's sentinel into
-// errUserNotFound, so callers never import gorm just to classify a miss.
-func (s *gormUserStore) firstUser(ctx context.Context, where string, args ...any) (*User, error) {
-	db, err := s.db(ctx)
+func (s *sqlcUserStore) GetByUsername(ctx context.Context, username string) (*User, error) {
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	user, err := gorm.G[User](db).Where(where, args...).First(ctx)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	row, err := sqlcgen.New(db).GetUserByUsername(ctx, username)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errUserNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get user where %q: %w", where, err)
+		return nil, fmt.Errorf("get user by username: %w", err)
 	}
-	return &user, nil
+	return mapUser(row), nil
 }
 
-func (s *gormUserStore) Create(ctx context.Context, user *User) error {
-	db, err := s.db(ctx)
+func (s *sqlcUserStore) GetByID(ctx context.Context, id int64) (*User, error) {
+	db, err := s.db()
+	if err != nil {
+		return nil, err
+	}
+	row, err := sqlcgen.New(db).GetUserByID(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errUserNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get user by id: %w", err)
+	}
+	return mapUser(row), nil
+}
+
+func (s *sqlcUserStore) Create(ctx context.Context, user *User) error {
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		count, err := gorm.G[User](tx).Count(ctx, "*")
+	return database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		count, err := q.CountUsers(ctx)
 		if err != nil {
 			return fmt.Errorf("count existing users: %w", err)
 		}
@@ -97,11 +103,28 @@ func (s *gormUserStore) Create(ctx context.Context, user *User) error {
 			return errUserAlreadyExists
 		}
 		now := time.Now().UTC()
-		user.CreatedAt = now
-		user.UpdatedAt = now
-		if err := gorm.G[User](tx).Create(ctx, user); err != nil {
+		id, err := q.CreateUser(ctx, sqlcgen.CreateUserParams{
+			Username:     user.Username,
+			PasswordHash: user.PasswordHash,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		})
+		if err != nil {
 			return fmt.Errorf("insert user: %w", err)
 		}
+		user.ID = id
+		user.CreatedAt = now
+		user.UpdatedAt = now
 		return nil
 	})
+}
+
+func mapUser(row sqlcgen.User) *User {
+	return &User{
+		ID:           row.ID,
+		Username:     row.Username,
+		PasswordHash: row.PasswordHash,
+		CreatedAt:    row.CreatedAt,
+		UpdatedAt:    row.UpdatedAt,
+	}
 }

@@ -25,7 +25,7 @@ Zhulong（烛龙）把四件事编译进**同一个二进制**：
 | --- | --- |
 | **Go 宿主** | Gin + 手写显式装配的业务应用，按业务域分包 |
 | **内嵌控制台** | React 19 SPA，经 `//go:embed` 打包，浏览器直接访问 `/` |
-| **版本化数据库** | SQLite + `golang-migrate`，启动时自动迁移，禁用 `AutoMigrate` |
+| **版本化数据库** | SQLite + `goose` + `sqlc`（迁移中），启动时自动迁移，禁用 `AutoMigrate` |
 | **原生引擎** | C++17 + 静态链接 FFmpeg，经单一 C ABI（`engine.h`）暴露 |
 
 > **交付模型（方案 A）**：单个可执行文件，运行时**零 Node.js 依赖**，

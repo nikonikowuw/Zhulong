@@ -23,17 +23,19 @@ import (
 // --- Database ---
 
 type databaseOut struct {
-	Store     *database.Store
-	Provider  database.DBProvider
-	Lifecycle databaseLifecycle
+	Store       *database.Store
+	Provider    database.DBProvider
+	SQLProvider database.SQLProvider
+	Lifecycle   databaseLifecycle
 }
 
 func provideDatabase(config Config, logger *zap.Logger) databaseOut {
 	store := database.New(config.DataDir, logger)
 	return databaseOut{
-		Store:     store,
-		Provider:  store,
-		Lifecycle: store,
+		Store:       store,
+		Provider:    store,
+		SQLProvider: store,
+		Lifecycle:   store,
 	}
 }
 
@@ -110,7 +112,7 @@ type authOut struct {
 	PublicRoutes RouteRegistrar
 }
 
-func provideAuth(config Config, dbProvider database.DBProvider, logger *zap.Logger) authOut {
+func provideAuth(config Config, dbProvider database.SQLProvider, logger *zap.Logger) authOut {
 	userStore := auth.NewUserStore(dbProvider)
 	sessionStore := auth.NewMemorySessionStore(config.SessionTTL)
 	authSvc := auth.NewAuthService(userStore, sessionStore, nil, logger)
@@ -165,7 +167,7 @@ type systemTimeOut struct {
 }
 
 func provideSystemTime(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	auditSvc *audit.Service,
 	logger *zap.Logger,
 ) systemTimeOut {
@@ -234,7 +236,7 @@ type apiTokenOut struct {
 	ProtectedRoutes RouteRegistrar
 }
 
-func provideAPIToken(provider database.DBProvider, logger *zap.Logger) apiTokenOut {
+func provideAPIToken(provider database.SQLProvider, logger *zap.Logger) apiTokenOut {
 	store := apitoken.NewStore(provider)
 	svc := apitoken.NewService(store, logger)
 	handler := apitoken.NewHandler(svc, logger)

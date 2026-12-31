@@ -37,7 +37,7 @@ type spatialOut struct {
 }
 
 func provideSpatial(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	config Config,
 	fileStore *filestore.Manager,
 	camStore camera.CameraStore,

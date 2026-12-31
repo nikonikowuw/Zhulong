@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/url"
@@ -11,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	// Register SQLite3 driver for database/sql and golang-migrate.
+	// Register SQLite3 driver for database/sql and goose.
 	_ "github.com/mattn/go-sqlite3"
 	"go.uber.org/zap"
 	"gorm.io/driver/sqlite"
@@ -35,8 +36,9 @@ type Store struct {
 	logger        *zap.Logger
 	migrator      migrationRunner
 
-	mu sync.RWMutex
-	db *gorm.DB
+	mu    sync.RWMutex
+	db    *gorm.DB
+	sqlDB *sql.DB
 }
 
 var _ DBProvider = (*Store)(nil)
@@ -95,14 +97,16 @@ func (s *Store) OpenAndMigrate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("open GORM SQLite connection: %w", err)
 	}
-	if err := configureConnection(ctx, db); err != nil {
+	sqlDB, err := configureConnection(ctx, db)
+	if err != nil {
 		return errors.Join(err, closeGORM(db))
 	}
-	if err := s.migrator.up(ctx, dsn); err != nil {
+	if err := s.migrator.up(ctx, sqlDB); err != nil {
 		return errors.Join(fmt.Errorf("apply SQLite migrations: %w", err), closeGORM(db))
 	}
 
 	s.db = db
+	s.sqlDB = sqlDB
 	s.logger.Info("database ready")
 	return nil
 }
@@ -121,6 +125,13 @@ func (s *Store) DB() *gorm.DB {
 	return s.db
 }
 
+// SQLDB returns the underlying *sql.DB sharing the same connection pool, or nil when unready.
+func (s *Store) SQLDB() *sql.DB {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sqlDB
+}
+
 // Close closes the SQL connection pool. Calling Close more than once is safe.
 func (s *Store) Close() error {
 	s.mu.Lock()
@@ -131,6 +142,7 @@ func (s *Store) Close() error {
 	}
 	db := s.db
 	s.db = nil
+	s.sqlDB = nil
 	if err := closeGORM(db); err != nil {
 		return fmt.Errorf("close SQLite connection: %w", err)
 	}
@@ -138,17 +150,17 @@ func (s *Store) Close() error {
 	return nil
 }
 
-func configureConnection(ctx context.Context, db *gorm.DB) error {
+func configureConnection(ctx context.Context, db *gorm.DB) (*sql.DB, error) {
 	sqlDB, err := db.DB()
 	if err != nil {
-		return fmt.Errorf("get SQL connection pool: %w", err)
+		return nil, fmt.Errorf("get SQL connection pool: %w", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
 	if err := sqlDB.PingContext(ctx); err != nil {
-		return fmt.Errorf("ping SQLite: %w", err)
+		return nil, fmt.Errorf("ping SQLite: %w", err)
 	}
-	return nil
+	return sqlDB, nil
 }
 
 func closeGORM(db *gorm.DB) error {

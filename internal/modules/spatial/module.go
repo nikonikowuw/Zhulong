@@ -64,7 +64,7 @@ type RouteRegistrar interface {
 
 // NewSpatialComponents constructs all spatial domain singletons backed by LocalDriver on mapsDir.
 func NewSpatialComponents(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	mapsDir string,
 	logger *zap.Logger,
 ) *SpatialComponents {
@@ -78,7 +78,7 @@ func NewSpatialComponents(
 
 // NewSpatialComponentsWithOptions constructs spatial domain singletons with optional filestore injection.
 func NewSpatialComponentsWithOptions(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	mapsDir string,
 	logger *zap.Logger,
 	opts Options,

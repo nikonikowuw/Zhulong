@@ -46,7 +46,7 @@ func New(config Config) (application *App, err error) {
 	}
 
 	auditComp := provideAudit(dbComp.Provider, logRes.Logger)
-	authComp := provideAuth(config, dbComp.Provider, logRes.Logger)
+	authComp := provideAuth(config, dbComp.SQLProvider, logRes.Logger)
 	asyncJobsComp := provideAsyncJob(dbComp.Provider, logRes.Logger)
 
 	cameraComp, err := provideCamera(cameraParams{
@@ -70,7 +70,7 @@ func New(config Config) (application *App, err error) {
 	})
 
 	networkComp := provideNetwork(config, logRes.Logger)
-	sysTimeComp := provideSystemTime(dbComp.Provider, auditComp.Service, logRes.Logger)
+	sysTimeComp := provideSystemTime(dbComp.SQLProvider, auditComp.Service, logRes.Logger)
 	sysInfoComp := provideSystemInfo(dbComp.Provider, logRes.Logger)
 
 	storageComp, err := provideStorage(storageParams{
@@ -171,7 +171,7 @@ func New(config Config) (application *App, err error) {
 	}
 
 	spatialComp, err := provideSpatial(
-		dbComp.Provider,
+		dbComp.SQLProvider,
 		config,
 		storageComp.FileStore,
 		cameraComp.Store,
@@ -191,7 +191,7 @@ func New(config Config) (application *App, err error) {
 	}); err != nil {
 		return nil, err
 	}
-	apiTokenComp := provideAPIToken(dbComp.Provider, logRes.Logger)
+	apiTokenComp := provideAPIToken(dbComp.SQLProvider, logRes.Logger)
 
 	statusComp := provideStatusSnapshotAdapter(statusSnapshotParams{
 		Identity:       sysInfoComp.Identity,

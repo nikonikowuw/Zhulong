@@ -4,12 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"embed"
-	"errors"
 	"fmt"
+	"io/fs"
 
-	"github.com/golang-migrate/migrate/v4"
-	migratesqlite3 "github.com/golang-migrate/migrate/v4/database/sqlite3"
-	"github.com/golang-migrate/migrate/v4/source/iofs"
+	"github.com/pressly/goose/v3"
 	"go.uber.org/zap"
 )
 
@@ -17,52 +15,40 @@ import (
 var migrationFiles embed.FS
 
 type migrationRunner interface {
-	up(context.Context, string) error
+	up(context.Context, *sql.DB) error
 }
 
 type embeddedMigrationRunner struct {
 	logger *zap.Logger
 }
 
-func (r embeddedMigrationRunner) up(ctx context.Context, dsn string) error {
+func newMigrationProvider(db *sql.DB) (*goose.Provider, error) {
+	subFS, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("open embedded migrations directory: %w", err)
+	}
+	provider, err := goose.NewProvider(goose.DialectSQLite3, db, subFS)
+	if err != nil {
+		return nil, fmt.Errorf("create goose migration provider: %w", err)
+	}
+	return provider, nil
+}
+
+func (r embeddedMigrationRunner) up(ctx context.Context, db *sql.DB) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	database, err := sql.Open("sqlite3", dsn)
+	provider, err := newMigrationProvider(db)
 	if err != nil {
-		return fmt.Errorf("open SQLite migration connection: %w", err)
+		return err
 	}
-	database.SetMaxOpenConns(1)
-	databaseDriver, err := migratesqlite3.WithInstance(database, &migratesqlite3.Config{})
-	if err != nil {
-		return errors.Join(fmt.Errorf("create SQLite migration driver: %w", err), database.Close())
+	// Do not call provider.Close(): it closes the caller-owned *sql.DB.
+	if _, err := provider.Up(ctx); err != nil {
+		if r.logger != nil {
+			r.logger.Error("database migration failed", zap.Error(err))
+		}
+		return err
 	}
-
-	sourceDriver, err := iofs.New(migrationFiles, "migrations")
-	if err != nil {
-		return errors.Join(fmt.Errorf("create embedded migration source: %w", err), databaseDriver.Close())
-	}
-	migrator, err := migrate.NewWithInstance(
-		"iofs",
-		sourceDriver,
-		"sqlite3",
-		databaseDriver,
-	)
-	if err != nil {
-		return errors.Join(fmt.Errorf("create migration runner: %w", err), sourceDriver.Close(), databaseDriver.Close())
-	}
-
-	migrationErr := migrator.Up()
-	if errors.Is(migrationErr, migrate.ErrNoChange) {
-		migrationErr = nil
-	}
-	if err := ctx.Err(); err != nil {
-		migrationErr = errors.Join(migrationErr, err)
-	}
-	sourceErr, databaseErr := migrator.Close()
-	if migrationErr != nil && r.logger != nil {
-		r.logger.Error("database migration failed", zap.Error(migrationErr))
-	}
-	return errors.Join(migrationErr, sourceErr, databaseErr)
+	return nil
 }
