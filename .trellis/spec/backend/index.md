@@ -15,7 +15,7 @@
 | [宿主启动、显式装配与运行合同](./host-runtime-contract.md) | CLI、health/SPA/API 隔离、迁移、启动回滚与停机顺序（含原 `dependency-injection`）                        |
 | [HTTP API、Swagger 与中间件](./http-api-guidelines.md)     | Gin 路由、响应类型命名、Swaggo 文档、中间件分层与 1 MiB `MaxBodyLimit`（含原 `middleware-guidelines`）   |
 | [认证、OpenAPI 与异步任务](./authentication-guidelines.md) | 单用户认证/Session、M2M Bearer/上传并发限流、`asyncjob` 状态机（含原 `openapi-and-asyncjob-guidelines`） |
-| [数据库与版本化迁移](./database-guidelines.md)             | GORM+SQLite、WAL/Pragma、启动自动迁移、事务约束、`AutoMigrate` 禁令                                      |
+| [数据库与版本化迁移](./database-guidelines.md)             | `sqlc`+`goose`+SQLite（`database/sql`）、WAL/Pragma、启动自动迁移、事务约束、`AutoMigrate` 禁令          |
 | [错误处理与统一契约](./error-handling.md)                  | `AppError` / `apperr` 结构、必需三字段与 422 `details`、模块化 i18n 字典与脱敏                           |
 | [结构化日志规范](./logging-guidelines.md)                  | Uber Zap、`logctx` / `logsafe` / `nativelog` / `clientlog`、强类型字段与脱敏                             |
 | [Go 并发约束与测试接线](./quality-guidelines.md)           | `-race`、反模式、审计中间件接线、组件包构造期捕获与 GORM 回调注错                                        |

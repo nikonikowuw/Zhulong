@@ -21,7 +21,8 @@
 - **`*Components` 从输入侧注入**：构造函数已捕获协作者，**事后替换 `comp.Verifier`/`comp.Supervisor` 字段无效**；测不同行为须在构造前准备输入参数与盘上包桩（shell 桩配 `trap 'exit 0' TERM INT`）。
 - **Swagger 跨包类型解析**：`make api-docs` 报 `cannot find type definition: <pkg>.<Type>` 时，把被引用的包加进 `Makefile` 的 `api-docs --dir` 白名单。
 - **多路扇出必逐路断言**：对 `StreamHub.consumeAIResults` 等 1→N 分发点，须为**每一路**注册记录型替身并各自对硬编码期望值断言（加有界轮询等待），配合「临时破坏实现确认用例会失败」自检。
-- **存储层故障注入（不用 `go-sqlmock`）**：在真 SQLite 的同一个 `*gorm.DB` 上注册回调注入错误（参考 `internal/modules/task/store_fault_test.go`）：
-  - 普通 SELECT 挂 `Query()`，`Scan()` 挂 `Row()`，`Raw`/`Exec` 挂 `Raw()`（选错会假绿）；
-  - 优先按 `tx.Statement.Dest` 类型匹配；TOCTOU 竞态用 `Replace` 设 `tx.RowsAffected = 0`；
-  - 断言 `errors.Is(err, fault)` 与 `apperr.Error` 机器码，不断言包装文案。
+- **存储层故障注入（不用 `go-sqlmock`）**：在真 SQLite 的同一个 `*sql.DB` 上注入故障（参考 `internal/modules/task/store_fault_test.go`、`service_fault_test.go`）：
+  - 写路径故障用 `BEFORE INSERT/UPDATE/DELETE` 触发器执行 `SELECT RAISE(ABORT, '...')`；
+  - TOCTOU 行消失竞态（`RowsAffected == 0`）用 `BEFORE DELETE` 触发器执行 `SELECT RAISE(IGNORE)`；
+  - 读路径/连接断开故障直接关闭底层 `*sql.DB`；
+  - 断言 `apperr.Error` 机器码与底层错误消息传播，不断言包装文案。

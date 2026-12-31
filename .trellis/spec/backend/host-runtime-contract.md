@@ -32,7 +32,7 @@
   - `asyncjob` 先于 `storage`（否则 storage 的迁移 handler 静默丢失）；
   - `task.Store` 先于 `algorithm`（supervisor 读取任务配置）；
   - `record` 先于 `person`（person 的 record store 是必填项）。
-- **数据库接口**：领域 store 依赖 `database.DBProvider`（非裸闭包或 `*gorm.DB`）。
+- **数据库接口**：领域 store 依赖 `database.SQLProvider`（非裸闭包或 `*sql.DB` 构造，GORM 已移除）。
 - **长驻协程上下文**：必须基于应用根 Context，**严禁使用启动 ctx**（启动后即取消）。任务调度 worker 由 `lifecycleRuntime` 在 database/algorithm 就绪后启动、在 camera/algorithm 之前停止（其 clip-policy 监听会刷新 StreamHub）。
 - **路由切片**（`RouteRegistrar`）：`public` / `protected`（1 MiB `MaxBodyLimit`）/ `upload`（独立放宽限额，**勿**混入 protected）/ `openapi`（Bearer 鉴权，根 11 MiB、JSON 子组 1 MiB）。装配根固定四组顺序并记录 4/16/3/1 的组长度（`App.routes`），由 `TestNewRegistersAllRouteGroups` 与 AST 校验 `TestWiringRouteRegistrarsAllMounted` 守护。同一 Handler 可同时注册多组。
 

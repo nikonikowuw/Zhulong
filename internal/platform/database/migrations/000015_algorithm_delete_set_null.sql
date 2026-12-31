@@ -57,7 +57,7 @@ SET algorithm_name = COALESCE((SELECT name FROM algorithms WHERE id = alarms.alg
 WHERE algorithm_id IS NOT NULL;
 
 -- ── 2. 重建表，把外键从 CASCADE 改成 SET NULL ────────────────────────────
--- ⚠️ 不能写 `PRAGMA foreign_keys = OFF`：golang-migrate 在外层套了事务，
+-- ⚠️ 不能写 `PRAGMA foreign_keys = OFF`：goose 在外层套了事务，
 -- 该 pragma 在事务内是 no-op。因此这里靠「新表先建、旧表后删」的顺序保证
 -- 任一时刻都不存在悬空引用。
 

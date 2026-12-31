@@ -68,13 +68,15 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
   按 `Accept-Language` 选本地化文案、且只在服务端记录 cause；code 与文案在 `internal/platform/httputil/locale.go`。
 - 未匹配的 `/api/*` 与 `/swagger/*` 返回 JSON 错误信封，其余未匹配 GET/HEAD 回退到内嵌 SPA。
 - `internal/platform/httpmiddleware` 必须与业务无关。
-- **不直接收发 GORM Model。** 请求/响应类型名按位置取后缀：`*Request` / `*Response`（顶层载荷）/ `*Info`（嵌套投影）/ `*Status`（状态载荷）；**类型名不用 `*DTO`**。详见 [Go 宿主与 HTTP](.trellis/spec/backend/http-api-guidelines.md)。
+- **不直接收发持久化模型（`sqlcgen.*` / domain model）。** 请求/响应类型名按位置取后缀：`*Request` / `*Response`（顶层载荷）/ `*Info`（嵌套投影）/ `*Status`（状态载荷）；**类型名不用 `*DTO`**。详见 [Go 宿主与 HTTP](.trellis/spec/backend/http-api-guidelines.md)。
 
 **持久化**
 
-- **不用 `AutoMigrate`。** Schema 变更 = 在 `internal/platform/database/migrations/` 新增一对编号 SQL
-  （`00000N_name.up.sql` / `.down.sql`）；已应用的迁移绝不修改，只追加。
-- 领域 store 依赖 `database.DBProvider` 接口，不是 `*gorm.DB`。
+- **不用 `AutoMigrate`。** 迁移走 `pressly/goose/v3`：Schema 变更 = 在 `internal/platform/database/migrations/`
+  新增单个编号 SQL（`00000N_name.sql`，含 `-- +goose Up` / `-- +goose Down`）；已应用的迁移绝不修改，只追加。
+- 静态查询/写入走 `sqlc`（`internal/platform/database/queries/*.sql` → `sqlcgen/`）；动态筛选/CTE/带 `LIKE ? ESCAPE '\'`
+  查询保留参数化 `database/sql`。改完 SQL 执行 `sqlc generate`，`make go-check` 会跑 `sqlc diff`。
+- 领域 store 依赖 `database.SQLProvider` 接口，不是 `*sql.DB`（也已彻底移除 GORM）。
 
 **原生引擎边界**
 

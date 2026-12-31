@@ -3,7 +3,7 @@
 -- 为 analysis_tasks.camera_id 补齐 REFERENCES cameras(id) ON DELETE CASCADE 外键，
 -- 并清理历史孤儿任务及其 task_algorithms 绑定。
 --
--- ⚠️ 不能写 `PRAGMA foreign_keys = OFF`：golang-migrate 在外层套了事务，
+-- ⚠️ 不能写 `PRAGMA foreign_keys = OFF`：goose 在外层套了事务，
 -- SQLite 的 foreign_keys pragma 在事务内是 no-op。因此先备份 task_algorithms，
 -- 重建 analysis_tasks 后再按存活 task_id 恢复 task_algorithms（对齐 000009/000014）。
 

@@ -9,7 +9,7 @@
 -- The cycle is broken by inserting persons with primary_face_id NULL,
 -- restoring person_faces, then re-pointing primary_face_id.
 --
--- `PRAGMA foreign_keys = OFF` is NOT usable here: golang-migrate executes each
+-- `PRAGMA foreign_keys = OFF` is NOT usable here: goose executes each
 -- migration inside a transaction, and SQLite ignores that pragma inside one.
 CREATE TABLE temp_persons AS SELECT * FROM persons;
 CREATE TABLE temp_person_faces AS SELECT * FROM person_faces;
