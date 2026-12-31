@@ -99,7 +99,7 @@
 ## 10. 绊线配置与区域读取（SDK 1.2.0）
 
 - **触发与范围**：随任务参数播种时机下发（不承诺无重启热更新）；SDK 只提供配置与坐标转换，不做跟踪/越线/计数/告警。
-- **线格式**（详见 `native/sdk/include/zhulong/regions.hpp`、`internal/region/`）：`MSG_TASK_REGIONS=15`（复用 68 字节 `TaskConfigMsg` 头 + `region_config_json` 原文，禁止混入 `params.json`）；`FrameDispatchMsg::input_view[4]` 自 offset 168 起（总长 184，兼容旧 96/168 字节宿主，`known=false`）。
+- **线格式**（详见 `native/sdk/include/zhulong/regions.hpp`、`internal/contracts/region/`）：`MSG_TASK_REGIONS=15`（复用 68 字节 `TaskConfigMsg` 头 + `region_config_json` 原文，禁止混入 `params.json`）；`FrameDispatchMsg::input_view[4]` 自 offset 168 起（总长 184，兼容旧 96/168 字节宿主，`known=false`）。
 - **语义契约**：`tripwires` 为全幅归一化坐标，`direction ∈ {a_to_b, b_to_a, both}`，`(p1-p0) × (target-p0)` 负为 A、正为 B、零在线上（端点序禁重排）；Broker 按 `(流, 消息类型, algorithm_id)` 缓存最新（最多 256 项）并重放；worker 借用视图跨帧须拷贝；`revision` 仅在当前 worker 生命周期有意义（首收 0→1，内容不变不增，清空亦增）；`input_view` 为像素对齐后**实际窗口**，`to_input` 不 clamp；配置或窗口变化须重置历史状态。
 - **校验要点**：≤ 8 条、ID `[A-Za-z0-9_-]{1,64}` 唯一、名称 1..64 Unicode、线长 ≥ `0.01 - 1e-9`（失败返 `INVALID_REGION_CONFIG`）；IPC 长度/ID 不符或 > 64 KiB 时 SDK 忽略且不替换旧快照。
-- **必测**：`internal/region/tripwire_test.go`、`internal/algo/runner/taskconfig_test.go`、`native/tests/frame_broker_test.cpp`、`native/tests/motion_gate_test.cpp`。
+- **必测**：`internal/contracts/region/tripwire_test.go`、`internal/algo/runner/taskconfig_test.go`、`native/tests/frame_broker_test.cpp`、`native/tests/motion_gate_test.cpp`。

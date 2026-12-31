@@ -5,7 +5,7 @@
 > - 信封、分页、错误映射与 i18n：`internal/platform/httputil/{response,pagination,endpoint,errors,locale,bind,safeerror}.go`
 > - 中间件管道与限流：`internal/platform/httpmiddleware/`
 > - 上传/路由装配测试：`internal/app/upload_router_test.go`
-> - OpenAPI 契约对账：`internal/openapi/contract_test.go`
+> - OpenAPI 契约对账：`internal/modules/openapi/contract_test.go`
 > - 跨层门禁与 Swagger `--dir` 白名单：[quality-and-gates.md](../quality-and-gates.md)
 
 ---
@@ -53,10 +53,10 @@
 
 ## 5. Swagger 2.0 护栏
 
-- 宿主不挂载 Swagger UI，`internal/openapi/docs/` 供契约测试与外部文档生成（`make api-docs`）。
+- 宿主不挂载 Swagger UI，`internal/modules/openapi/docs/` 供契约测试与外部文档生成（`make api-docs`）。
 - **`@Router` 不带 `/api/v1` 前缀**（`SwaggerInfo.BasePath` 已含），否则生成 `/api/v1/api/v1/...` 导致外部 Try-it-out 404。
-- **显式 `--dir` 白名单**与已知 `internal/clientlog` 例外见 [quality-and-gates.md](../quality-and-gates.md)。
-- **自动对账**：参考 `internal/openapi/contract_test.go`，直接解析 `swag.ReadDoc()` 与 `gin.Engine.Routes()`、第三方文档及响应 JSON 字段交叉对账，禁止手抄第二份路径清单。
+- **显式 `--dir` 白名单**与已知 `internal/modules/clientlog` 例外见 [quality-and-gates.md](../quality-and-gates.md)。
+- **自动对账**：参考 `internal/modules/openapi/contract_test.go`，直接解析 `swag.ReadDoc()` 与 `gin.Engine.Routes()`、第三方文档及响应 JSON 字段交叉对账，禁止手抄第二份路径清单。
 
 ---
 
@@ -65,7 +65,7 @@
 - 挂载于 `upload` 路由切片（上限 10 MiB）；仅静态 JPEG/PNG/WebP 且单边 ≤ 4096 px（禁 GIF/SVG/BMP）。
 - **零持久化隐私红线**：查询图仅在单次请求内存处理，512 维特征即用即弃，严禁落盘、入库或写日志/审计明细（审计仅记操作人、耗时、参数与命中数）。
 - **单人多模板聚合**：同人仅返一条最高分且 `matchedFaceId` 指向该最高分模板；丢弃 `len != 512` 或含 `NaN`/`Inf` 的异常向量；严禁在响应中暴露服务器磁盘路径。
-- 具体请求/响应字段与错误码见 `internal/person/` 实现及测试。
+- 具体请求/响应字段与错误码见 `internal/modules/person/` 实现及测试。
 
 ---
 

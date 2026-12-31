@@ -18,8 +18,8 @@ import (
 
 	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
 	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
-	"github.com/nikonikowuw/Zhulong/internal/audit"
-	audithttp "github.com/nikonikowuw/Zhulong/internal/audit/http"
+	"github.com/nikonikowuw/Zhulong/internal/modules/audit"
+	audithttp "github.com/nikonikowuw/Zhulong/internal/modules/audit/http"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 

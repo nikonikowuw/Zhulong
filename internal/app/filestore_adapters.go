@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/eventclip"
-	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/modules/eventclip"
+	"github.com/nikonikowuw/Zhulong/internal/modules/person"
+	"github.com/nikonikowuw/Zhulong/internal/modules/record"
+	"github.com/nikonikowuw/Zhulong/internal/modules/spatial"
+	"github.com/nikonikowuw/Zhulong/internal/modules/storage"
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/record"
-	"github.com/nikonikowuw/Zhulong/internal/spatial"
-	"github.com/nikonikowuw/Zhulong/internal/storage"
 	"go.uber.org/zap"
 )
 

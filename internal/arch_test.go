@@ -67,11 +67,11 @@ func TestArchCGOBoundary(t *testing.T) {
 	}
 
 	// Transitive dependency on internal/engine (CGO + static FFmpeg) is locked
-	// strictly to engine, camera, and the composition root (app).
+	// strictly to engine, modules/camera, and the composition root (app).
 	engineAllow := map[string]bool{
-		"internal/engine": true,
-		"internal/camera": true,
-		"internal/app":    true,
+		"internal/engine":         true,
+		"internal/modules/camera": true,
+		"internal/app":            true,
 	}
 	enginePath := modulePrefix + "internal/engine"
 	memo := make(map[string]bool)
@@ -110,16 +110,16 @@ func TestArchImportBoundaries(t *testing.T) {
 
 	// Zero-business foundation leaves must not depend on HTTP/ORM/domain packages.
 	foundationPkgs := map[string]bool{
-		"internal/platform/apperr":  true,
-		"internal/platform/idutil":  true,
-		"internal/platform/logctx":  true,
-		"internal/platform/logsafe": true,
-		"internal/platform/webui":   true,
-		"internal/aitypes":          true,
-		"internal/eventtypes":       true,
-		"internal/algo/ipc":         true,
-		"internal/task/schedule":    true,
-		"internal/region":           true,
+		"internal/platform/apperr":       true,
+		"internal/platform/idutil":       true,
+		"internal/platform/logctx":       true,
+		"internal/platform/logsafe":      true,
+		"internal/platform/webui":        true,
+		"internal/contracts/aitypes":     true,
+		"internal/contracts/eventtypes":  true,
+		"internal/algo/ipc":              true,
+		"internal/modules/task/schedule": true,
+		"internal/contracts/region":      true,
 	}
 
 	for path, p := range pkgs {
@@ -134,27 +134,30 @@ func TestArchImportBoundaries(t *testing.T) {
 			if to == "internal/app" && from != "internal/app" {
 				t.Errorf("reverse import of composition root forbidden: %s", edge)
 			}
+			if strings.HasPrefix(from, "internal/contracts/") && !strings.HasPrefix(to, "internal/contracts/") {
+				t.Errorf("contracts package must only import internal/contracts/*: %s", edge)
+			}
 			if strings.HasPrefix(from, "internal/platform/") && !strings.HasPrefix(to, "internal/platform/") {
 				t.Errorf("platform package must only import internal/platform/*: %s", edge)
 			}
 			if strings.HasPrefix(from, "internal/host/") &&
-				(to == "internal/engine" || to == "internal/camera" || strings.HasPrefix(to, "internal/algo/")) {
+				(to == "internal/engine" || to == "internal/modules/camera" || strings.HasPrefix(to, "internal/algo/")) {
 				t.Errorf("host package must not depend on media/algo layers: %s", edge)
 			}
 			if strings.HasPrefix(from, "internal/algo/") &&
-				(to == "internal/engine" || to == "internal/camera" || to == "internal/task") {
+				(to == "internal/engine" || to == "internal/modules/camera" || to == "internal/modules/task") {
 				t.Errorf("algo package must not depend on engine/camera/task: %s", edge)
 			}
 			if foundationPkgs[from] && !foundationPkgs[to] {
 				t.Errorf("foundation leaf must only import foundation leaves: %s", edge)
 			}
-			if from == "internal/audit" && to == "internal/platform/httpmiddleware" {
+			if from == "internal/modules/audit" && to == "internal/platform/httpmiddleware" {
 				t.Errorf("audit core must not import httpmiddleware: %s", edge)
 			}
-			if (from == "internal/algo/catalog" && to == "internal/task") ||
-				(from == "internal/mediafile" && to == "internal/storage") ||
-				(from == "internal/camera" && to == "internal/auth") ||
-				(from == "internal/storage" && to == "internal/audit") {
+			if (from == "internal/algo/catalog" && to == "internal/modules/task") ||
+				(from == "internal/modules/mediafile" && to == "internal/modules/storage") ||
+				(from == "internal/modules/camera" && to == "internal/modules/auth") ||
+				(from == "internal/modules/storage" && to == "internal/modules/audit") {
 				t.Errorf("forbidden dependency edge: %s", edge)
 			}
 		}
@@ -164,48 +167,48 @@ func TestArchImportBoundaries(t *testing.T) {
 func TestArchTableOwnershipAndAppPurity(t *testing.T) {
 	// Authoritative owning package (relative to internal/) for all 25 active tables.
 	owners := map[string]string{
-		"cameras":                 "camera",
-		"camera_streams":          "camera",
-		"gb_devices":              "gb28181",
-		"gb_channels":             "gb28181",
-		"gb28181_configs":         "gb28181",
-		"users":                   "auth",
-		"api_tokens":              "apitoken",
-		"audit_logs":              "audit",
-		"system_async_jobs":       "asyncjob",
+		"cameras":                 "modules/camera",
+		"camera_streams":          "modules/camera",
+		"gb_devices":              "modules/gb28181",
+		"gb_channels":             "modules/gb28181",
+		"gb28181_configs":         "modules/gb28181",
+		"users":                   "modules/auth",
+		"api_tokens":              "modules/apitoken",
+		"audit_logs":              "modules/audit",
+		"system_async_jobs":       "modules/asyncjob",
 		"system_time_configs":     "host/systemtime",
 		"system_settings":         "host/systeminfo",
-		"system_metadata":         "storage",
-		"alert_destinations":      "alertpush",
+		"system_metadata":         "modules/storage",
+		"alert_destinations":      "modules/alertpush",
 		"algorithms":              "algo/catalog",
-		"analysis_tasks":          "task",
-		"task_algorithms":         "task",
-		"persons":                 "person",
-		"person_faces":            "person",
-		"canvas_maps":             "spatial",
-		"camera_canvas_positions": "spatial",
-		"recognitions":            "record",
-		"alarms":                  "record",
-		"captures":                "record",
-		"pending_media_deletes":   "record",
-		"event_clips":             "eventclip",
+		"analysis_tasks":          "modules/task",
+		"task_algorithms":         "modules/task",
+		"persons":                 "modules/person",
+		"person_faces":            "modules/person",
+		"canvas_maps":             "modules/spatial",
+		"camera_canvas_positions": "modules/spatial",
+		"recognitions":            "modules/record",
+		"alarms":                  "modules/record",
+		"captures":                "modules/record",
+		"pending_media_deletes":   "modules/record",
+		"event_clips":             "modules/eventclip",
 	}
 
 	// Read-only cross-table references scheduled for cleanup in Wave 3.
 	// Any new cross-package Table()/TableName() or any SQL in internal/app fails immediately.
 	readOnlyAllow := map[string]bool{
-		"algo/catalog/impact_store.go:alarms":          true,
-		"algo/catalog/impact_store.go:analysis_tasks":  true,
-		"algo/catalog/impact_store.go:captures":        true,
-		"algo/catalog/impact_store.go:recognitions":    true,
-		"algo/catalog/impact_store.go:task_algorithms": true,
-		"record/algorithm_resolver.go:algorithms":      true,
-		"record/store.go:person_faces":                 true,
-		"record/store.go:persons":                      true,
-		"spatial/store.go:cameras":                     true,
-		"spatial/store.go:captures":                    true,
-		"spatial/store.go:recognitions":                true,
-		"task/store.go:algorithms":                     true,
+		"algo/catalog/impact_store.go:alarms":             true,
+		"algo/catalog/impact_store.go:analysis_tasks":     true,
+		"algo/catalog/impact_store.go:captures":           true,
+		"algo/catalog/impact_store.go:recognitions":       true,
+		"algo/catalog/impact_store.go:task_algorithms":    true,
+		"modules/record/algorithm_resolver.go:algorithms": true,
+		"modules/record/store.go:person_faces":            true,
+		"modules/record/store.go:persons":                 true,
+		"modules/spatial/store.go:cameras":                true,
+		"modules/spatial/store.go:captures":               true,
+		"modules/spatial/store.go:recognitions":           true,
+		"modules/task/store.go:algorithms":                true,
 	}
 
 	fset := token.NewFileSet()
@@ -219,7 +222,7 @@ func TestArchTableOwnershipAndAppPurity(t *testing.T) {
 		if d.IsDir() {
 			name := d.Name()
 			relDir := filepath.ToSlash(p)
-			if name == "migrations" || relDir == "openapi/docs" || name == "testdata" || name == "dist" {
+			if name == "migrations" || relDir == "modules/openapi/docs" || name == "testdata" || name == "dist" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -328,7 +331,7 @@ func TestArchSwaggerDirParity(t *testing.T) {
 			return walkErr
 		}
 		if d.IsDir() {
-			if filepath.ToSlash(p) == "openapi/docs" || d.Name() == "migrations" || d.Name() == "testdata" || d.Name() == "dist" {
+			if filepath.ToSlash(p) == "modules/openapi/docs" || d.Name() == "migrations" || d.Name() == "testdata" || d.Name() == "dist" {
 				return filepath.SkipDir
 			}
 			return nil

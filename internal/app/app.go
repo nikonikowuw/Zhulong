@@ -49,7 +49,7 @@ func New(config Config) (application *App, err error) {
 	authComp := provideAuth(config, dbComp.Provider, logRes.Logger)
 	asyncJobsComp := provideAsyncJob(dbComp.Provider, logRes.Logger)
 
-	cameraComp := provideCamera(cameraParams{
+	cameraComp, err := provideCamera(cameraParams{
 		Config:       config,
 		DBProvider:   dbComp.Provider,
 		Engine:       engineComp.Engine,
@@ -57,6 +57,9 @@ func New(config Config) (application *App, err error) {
 		AuditService: auditComp.Service,
 		Logger:       logRes.Logger,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("wire camera components: %w", err)
+	}
 
 	gbComp := provideGB28181(gb28181Params{
 		DBProvider:    dbComp.Provider,
@@ -229,6 +232,7 @@ func New(config Config) (application *App, err error) {
 		mediaComp.ProtectedRoutes,
 		algorithmComp.ProtectedRoutes,
 		taskComp.ProtectedRoutes,
+		asyncJobsComp.ProtectedRoutes,
 		personComp.ProtectedRoutes,
 		recordComp.ProtectedRoutes,
 		spatialComp.ProtectedRoutes,

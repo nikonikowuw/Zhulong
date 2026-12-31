@@ -15,7 +15,7 @@
 | `make pkg-drift-check` | `native/scripts/check_package_drift.py` 校验多 target 算法包源码漂移 | 允许差异须登记在脚本内。 |
 | `make pkg-test` | 基于本地 SDK 前缀独立构建并自测全部 `onnx` 算法包 | `INFERENCE_BACKEND=test_stub` 时跳过。 |
 | `make webui-dist-check` | `scripts/check_webui_dist.sh` 校验 `web/dist` 与 `internal/platform/webui/dist` 逐文件一致 | 交叉编译前强制防带旧控制台。 |
-| `make api-docs` | `swag init` 刷新 `internal/openapi/docs` | 详见 §2 白名单。 |
+| `make api-docs` | `swag init` 刷新 `internal/modules/openapi/docs` | 详见 §2 白名单。 |
 | `make smoke` | 启动构建产物验证 `/api/v1/health`、SPA 回退、API 404 隔离与 SIGTERM 停机 | 发布前验证。 |
 
 ---
@@ -24,7 +24,7 @@
 
 1. **禁止裸跑 `internal/engine` 相关 Go 命令**：凡（间接）依赖 `internal/engine` 的包，必须经 `python3 native/scripts/build.py go ...` 执行；裸跑会绕过显式静态 FFmpeg 与内容寻址 Engine 归档，静默复用陈旧库。
 2. **Swagger `--dir` 是显式白名单**：新增带 `@Router` 注解的业务包，或响应结构体跨包引用其他包的公开类型时，须同步加入 `Makefile` 的 `api-docs --dir`。
-   - 已知例外：`internal/clientlog/handler.go` 含 `@Router /client-logs [post]`，但当前未列入 `Makefile` 的 `--dir` 白名单；若需对外生成 OpenAPI 文档，应同步补入。
+   - 已知例外：`internal/modules/clientlog/handler.go` 含 `@Router /client-logs [post]`，但当前未列入 `Makefile` 的 `--dir` 白名单；若需对外生成 OpenAPI 文档，应同步补入。
 
 ---
 

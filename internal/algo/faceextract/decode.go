@@ -8,7 +8,7 @@ import (
 	"image"
 
 	// 图片解码器注册表。这三个导入定义了本引擎接受的图片格式，
-	// 必须与 internal/person 的上传白名单（扩展名 + magic bytes）保持一致：
+	// 必须与 internal/modules/person 的上传白名单（扩展名 + magic bytes）保持一致：
 	// WebP 由 golang.org/x/image 提供，Go 标准库没有内置解码器。
 	_ "golang.org/x/image/webp"
 	_ "image/jpeg"

@@ -10,7 +10,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
-	"github.com/nikonikowuw/Zhulong/internal/camera"
+	"github.com/nikonikowuw/Zhulong/internal/modules/camera"
 )
 
 type stubAlertCameraReader struct {

@@ -1,7 +1,7 @@
 package algorithm
 
 import (
-	"github.com/nikonikowuw/Zhulong/internal/aitypes"
+	"github.com/nikonikowuw/Zhulong/internal/contracts/aitypes"
 )
 
 // ResultType corresponds to native zhulong_result_type_t in zhulong/plugin.h.

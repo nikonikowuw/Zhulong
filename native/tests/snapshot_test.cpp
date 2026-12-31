@@ -506,7 +506,7 @@ void test_frame_publisher_snapshot_history() {
     CHECK(borrowed.frame == last_frame);
     CHECK(borrowed.source.exact && borrowed.source.capture_time_ms == 5017);
     //    ⚠️ 未证实的身份不计入 miss（那是「淘汰」的计数），但必须自报 exact=false，
-    //    由宿主侧告警 —— 见 internal/record/snapshot.go 的 verifySource。
+    //    由宿主侧告警 —— 见 internal/modules/record/snapshot.go 的 verifySource。
     auto unconfirmed = publisher.resolve_frame(1800, 9999);
     CHECK(unconfirmed.frame == last_frame);
     CHECK(!unconfirmed.source.exact);

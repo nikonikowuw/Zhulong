@@ -5,8 +5,8 @@
 > - 真实样板包与打包脚本：`packages/{face_recognition,plate_recognition,crowd_gathering,ppe_helmet}/`、`native/sdk/tools/{new_package.py,algo_probe.py}`
 > - 制品管理/验包/试跑：`internal/algo/catalog/`（含 `locale.go`）
 > - 子进程看护/清扫/锁：`internal/algo/runner/`（`sysprocattr_linux.go`、`resource_lock_linux.go`、`runner_log.go`）
-> - 协议与推理契约：`internal/algo/ipc/`、`internal/aitypes/`
-> - 分析任务与区域/调度：`internal/task/`（`error_codes_test.go`、`locale.go`）、`internal/region/`、`internal/task/schedule/`
+> - 协议与推理契约：`internal/algo/ipc/`、`internal/contracts/aitypes/`
+> - 分析任务与区域/调度：`internal/modules/task/`（`error_codes_test.go`、`locale.go`）、`internal/contracts/region/`、`internal/modules/task/schedule/`
 > - 跨层门禁（`sdk-clean-check` / `board-check` / `pkg-drift-check` / `pkg-test`）：[quality-and-gates.md](../quality-and-gates.md)
 
 ---
@@ -55,7 +55,7 @@
 
 ## 6. 控制面分层与 `Supervisor` 并发/孤儿铁律
 
-- **职责分离**：`internal/algo/catalog` 只管包制品与准入；`internal/algo/runner` 只管子进程看护与容灾；`internal/task` 管任务绑定与算力预算；`internal/aitypes` 与 `internal/algo/ipc` 为下沉契约。
+- **职责分离**：`internal/algo/catalog` 只管包制品与准入；`internal/algo/runner` 只管子进程看护与容灾；`internal/modules/task` 管任务绑定与算力预算；`internal/contracts/aitypes` 与 `internal/algo/ipc` 为下沉契约。
 - **锁隔离 + 有界等待**：`Supervisor` 升级/重置/停止等操作必须**先释放 `s.mu` 再等待 `<-w.doneCh`**，且须 `select` 上 `ctx.Done()` / `timeout`（无界等待会把一次卡死放大成请求与后台一起挂死）。
 - **锁外 IO 铁律**：`SyncBrokerSubscriptions`、`Lstat`、`fork/exec` 均必须在 `s.mu` 与 `workerWatcher.mu` 之外执行；唯一启动流水线 `spawnWatcher` 自身不得被任何锁包裹，二次校验冲突时须 `Stop` 刚拉起的子进程再返 `ErrAlgorithmAlreadyRunning`。
 - **状态写入条件**：`StopAlgorithm` 仅在 `retireWatcher(algoID, w)` 返回 `true` 时写 DB `DISABLED`，防覆盖回滚/升级刚注册的新活 watcher。
@@ -81,11 +81,11 @@
 
 ---
 
-## 8. 视频分析任务管理 (`internal/task`)
+## 8. 视频分析任务管理 (`internal/modules/task`)
 
 - **单向解耦**：`task` 定义 `AlgorithmSpecProvider` 与 `TaskChangeListener`，由 `algorithm.Service` 实现并经 `internal/app` 注入，禁止循环依赖。
 - **持久化与算力预算**：`analysis_tasks`（`UNIQUE(camera_id)`）+ `task_algorithms`（`UNIQUE(task_id, algorithm_id)`）。`Enabled` **严禁**标 `gorm:"default:true"`。全平台总预算池 **1,000 点**；生产写入**只允许** `CreateTaskWithinBudget` / `SaveTaskWithinBudget`（事务内按唯一约束探针判定冲突，不匹配 SQLite 错误串；主键由 Store 在事务内决定）。
 - **子项归一化**：空算法列表返 `422 TASK_ALGORITHM_REQUIRED`（清空通道走 `DELETE`）；负 `sample_fps` 返 422 不静默纠正；重复算法返 `409 DUPLICATE_ALGORITHM`；「默认开启」仅在 Request 映射层，直调 `Service` 须显式设 `Enabled`。
-- **错误码门禁**：新增错误码须同步注册 `internal/task/locale.go` 与 `internal/task/error_codes_test.go`；共享 key（`ALGORITHM_NOT_FOUND`、`INVALID_REQUEST`）须与 `internal/algo/catalog/locale.go` 三语严格一致。
+- **错误码门禁**：新增错误码须同步注册 `internal/modules/task/locale.go` 与 `internal/modules/task/error_codes_test.go`；共享 key（`ALGORITHM_NOT_FOUND`、`INVALID_REQUEST`）须与 `internal/algo/catalog/locale.go` 三语严格一致。
 - **拌线区域配置**：`region_config_json` 支持 `tripwires`（每算法 ≤ 8 条），完整线格式与方向语义见 [SDK 绊线配置](../native/algo-plugin-contract.md#10-绊线配置与区域读取sdk-120)。
 - **任务级前置裁剪（`crop_json`）**：最小边长权威 `region.MinCropSide = 0.02`；`UpdateTaskRequest.Crop` 三态解析（省略不变 / `null`/`[]`/`{}` 清空 / 4 元数组设置）；**仅 `CropJSON` 变化时跳过 `TaskChangeListener`（不重启算法进程）**，只触发 `TaskSavedListener` 通知 `StreamHub.RefreshTaskCrop` 下一帧热切换；`Store.CropFor` 读库失败必须保留当前流视图，绝不当作清空。

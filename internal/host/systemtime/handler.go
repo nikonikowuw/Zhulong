@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	audithttp "github.com/nikonikowuw/Zhulong/internal/audit/http"
+	audithttp "github.com/nikonikowuw/Zhulong/internal/modules/audit/http"
 	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 	"go.uber.org/zap"

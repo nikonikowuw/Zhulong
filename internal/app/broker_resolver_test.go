@@ -7,9 +7,9 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
-	"github.com/nikonikowuw/Zhulong/internal/camera"
+	"github.com/nikonikowuw/Zhulong/internal/modules/camera"
+	"github.com/nikonikowuw/Zhulong/internal/modules/task"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/task"
 )
 
 // TestSyncBrokerSubscriptionsRequiresWiring guards the defensive path: an unwired

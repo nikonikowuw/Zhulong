@@ -4,7 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	audithttp "github.com/nikonikowuw/Zhulong/internal/audit/http"
+	audithttp "github.com/nikonikowuw/Zhulong/internal/modules/audit/http"
 	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 

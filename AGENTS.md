@@ -19,7 +19,7 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 - 跑单个测试：engine 相关走 wrapper，其余可以直接 `go`：
 
   ```bash
-  python3 native/scripts/build.py go test -race ./internal/camera -run '^TestCameraHandlerCreate_GeneratedULID$'
+  python3 native/scripts/build.py go test -race ./internal/modules/camera -run '^TestCameraHandlerCreate_GeneratedULID$'
   go test -race ./internal/platform/httputil -run TestSuccess
   cd web && pnpm test -- src/features/cameras/api/cameras-api.test.ts
   ```

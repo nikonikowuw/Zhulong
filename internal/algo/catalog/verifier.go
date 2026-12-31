@@ -19,8 +19,8 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/sys/unix"
 
-	"github.com/nikonikowuw/Zhulong/internal/aitypes"
 	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
+	"github.com/nikonikowuw/Zhulong/internal/contracts/aitypes"
 )
 
 var (

@@ -7,8 +7,8 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/camera"
-	"github.com/nikonikowuw/Zhulong/internal/gb28181"
+	"github.com/nikonikowuw/Zhulong/internal/modules/camera"
+	"github.com/nikonikowuw/Zhulong/internal/modules/gb28181"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 

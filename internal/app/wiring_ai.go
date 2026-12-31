@@ -11,14 +11,14 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
 	"github.com/nikonikowuw/Zhulong/internal/algo/faceextract"
 	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
-	"github.com/nikonikowuw/Zhulong/internal/asyncjob"
-	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
-	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/modules/asyncjob"
+	"github.com/nikonikowuw/Zhulong/internal/modules/camera"
+	"github.com/nikonikowuw/Zhulong/internal/modules/person"
+	"github.com/nikonikowuw/Zhulong/internal/modules/record"
+	"github.com/nikonikowuw/Zhulong/internal/modules/task"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/record"
-	"github.com/nikonikowuw/Zhulong/internal/task"
 )
 
 // --- Algorithm ---

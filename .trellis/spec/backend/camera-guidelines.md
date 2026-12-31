@@ -2,8 +2,8 @@
 
 > 主子流建模、凭据加密、探活、ZLM2/ZLA1 实时协议、前置裁剪视图与 GB/T 28181 信令。**代码权威源**：
 >
-> - `internal/camera/`（`lifecycle_test.go`、`stream_hub.go`、`discovery/`）
-> - `internal/gb28181/`（`doc.go`、`store_test.go`）
+> - `internal/modules/camera/`（`lifecycle_test.go`、`stream_hub.go`、`discovery/`）
+> - `internal/modules/gb28181/`（`doc.go`、`store_test.go`）
 > - `web/src/features/cameras/`、`web/src/features/live/`（`wire-parser.ts`、`stream-pool.ts`、`webcodecs-decoder.ts`、`ai-overlay-synchronizer.ts`）
 
 ---
@@ -13,7 +13,7 @@
 - **AES-256-GCM + `camera.key`（0600）**：库内有密文而密钥丢失时**必须阻断启动**，禁静默生成新密钥。任何复用 `camera.key` 的新域（如 GB28181 `gb_devices.encrypted_password`）必须在 `internal/app` 注册 `AddEncryptedDataProbe`。
 - **双流原子门禁**：主流必填、子流可选，并发探测（3–5 s 预算），任一失败整笔回滚；FPS 缺失存未知，禁伪造。
 - **正交状态与 CAS**：`enabled` / `health` / `session` 解耦；更新须带 `revision` 做原子 CAS（冲突返 `409 CAMERA_REVISION_CONFLICT`）；`PUT` 省略 `subStream` 保留原值，显式传空 `rtspUrl: ""` 解绑移除。
-- **表结构与字段细节**：见 `internal/platform/database/migrations/` 与 `internal/camera/`。
+- **表结构与字段细节**：见 `internal/platform/database/migrations/` 与 `internal/modules/camera/`。
 
 ---
 
@@ -29,7 +29,7 @@
 ## 3. SSE 事件流与 WS 实时推流（ZLM2）
 
 - **SSE (`/api/v1/cameras/events`)**：路由须先于 `/:id` 注册；首条推 `snapshot`（带 `sequence`）；有界队列满即驱逐慢客户端；每 30 s 校验会话 Cookie。
-- **ZLM2 协议（32 字节大端头）**：字段定义见 `internal/camera/` 与 `web/src/features/live/services/wire-parser.ts`；时基归一化固定在 Native，前端禁做 `/90` 等换算，魔数/版本不符必抛错。
+- **ZLM2 协议（32 字节大端头）**：字段定义见 `internal/modules/camera/` 与 `web/src/features/live/services/wire-parser.ts`；时基归一化固定在 Native，前端禁做 `/90` 等换算，魔数/版本不符必抛错。
 - **单例拉流与热保留**：`singleflight` 合并建流；$1 \to 0$ 切 `idle` 但热保留分发器（默认 10 min，**路数上限 4**，按最久空闲淘汰）。`running`/`idle` 状态切换与 SSE 广播须在 `stateMu` 内串行重核订阅数。
 - **完整 GOP 补发**：锁内补发最近 IDR 至当前帧完整窗口（128 帧 / 4 MiB），**禁退化为只补单帧 IDR**；补发后 `lastProgressDTSUS` 落到 GOP 末帧；装不下整段放弃等下个 IDR。
 - **DTS 背压（非包数）**：`最新帧.dtsUS - 上次写出.dtsUS > 500ms` 时整段丢积压并置 `needsKey` 等下个 IDR；**禁挑帧丢 P 帧，禁因慢踢连接**（防重连风暴）。
@@ -55,8 +55,8 @@
 
 ---
 
-## 6. GB/T 28181 国标信令 (`internal/gb28181`)
+## 6. GB/T 28181 国标信令 (`internal/modules/gb28181`)
 
 - **单向解耦**：`gb28181 ➔ camera`（窄接口），信令绝不触媒体流/CGO；`PUT /gb28181/config` 不热重载，以 `restartRequired` 提示重启。
 - **安全与生命周期**：`encrypted_password` 复用 `camera.key`（无 `json` tag + 注册 `EncryptedDataProbe`）；管理端挂 `protected_routes`；`Start` 为**可降级子系统**（绑定失败不阻断控制台）；启动调 `ResetOnlineStates` 清陈旧态；停机 `gb28181.Stop` 必先于 `camera.Stop`（见 [host-runtime-contract.md](./host-runtime-contract.md)）。
-- **未实机验证假设**（详情见 `internal/gb28181/doc.go`）：下行 `MESSAGE` 寻址、下行 `401/407`（暂不支持平台 Digest）、`verifyDigestURI` 仅验 `user`、HMAC 时效 Nonce、Catalog `SumNum` 完成判定——联调异常优先核对这些项。
+- **未实机验证假设**（详情见 `internal/modules/gb28181/doc.go`）：下行 `MESSAGE` 寻址、下行 `401/407`（暂不支持平台 Digest）、`verifyDigestURI` 仅验 `user`、HMAC 时效 Nonce、Catalog `SumNum` 完成判定——联调异常优先核对这些项。

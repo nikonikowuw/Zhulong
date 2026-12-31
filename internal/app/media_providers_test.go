@@ -5,11 +5,11 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nikonikowuw/Zhulong/internal/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/modules/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/modules/storage"
 	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/storage"
 	"go.uber.org/zap"
 )
 

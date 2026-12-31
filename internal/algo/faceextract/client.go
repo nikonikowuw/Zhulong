@@ -7,7 +7,7 @@
 // consumer of algorithm code. A package executable cannot be dlopen'd (glibc
 // refuses PIE), so the host now speaks a small frame protocol to a child process it
 // already knows how to start and kill. Keeping the client here — instead of inside
-// internal/person — keeps the domain package free of process, pipe and timeout
+// internal/modules/person — keeps the domain package free of process, pipe and timeout
 // concerns.
 //
 // The child is reused while idle (model load is the expensive part) but it is *not*

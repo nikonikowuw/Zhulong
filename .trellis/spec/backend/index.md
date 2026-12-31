@@ -29,7 +29,7 @@
 | [感知记录、空间画布与告警推送](./record-guidelines.md)  | 推理结果过滤、抓拍记录、2D 底图/轨迹聚合、Webhook/MQTT 推送与签名媒体（含原 `spatial`、`alertpush`） |
 | [算法包交付与视频分析任务](./algorithm-guidelines.md)   | 算法包拓扑、manifest/验包门禁、任务调度、算力预算与区域联动（含原 `task`）                           |
 
-> **基础工具包索引**：`internal/platform/apperr` → [错误处理](./error-handling.md)；`internal/platform/logctx` / `logsafe` / `nativelog` / `clientlog` → [结构化日志](./logging-guidelines.md)；`internal/platform/idutil` → [数据库规范](./database-guidelines.md)；`internal/apitoken` → [认证与 OpenAPI](./authentication-guidelines.md)；`internal/algo/faceextract` → [CGO 契约](../native/cgo-contract.md)。
+> **基础工具包索引**：`internal/platform/apperr` → [错误处理](./error-handling.md)；`internal/platform/logctx` / `logsafe` / `nativelog` / `clientlog` → [结构化日志](./logging-guidelines.md)；`internal/platform/idutil` → [数据库规范](./database-guidelines.md)；`internal/modules/apitoken` → [认证与 OpenAPI](./authentication-guidelines.md)；`internal/algo/faceextract` → [CGO 契约](../native/cgo-contract.md)。
 
 ---
 

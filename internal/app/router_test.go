@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/nikonikowuw/Zhulong/internal/audit"
-	"github.com/nikonikowuw/Zhulong/internal/auth"
-	"github.com/nikonikowuw/Zhulong/internal/clientlog"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
+	"github.com/nikonikowuw/Zhulong/internal/modules/audit"
+	"github.com/nikonikowuw/Zhulong/internal/modules/auth"
+	"github.com/nikonikowuw/Zhulong/internal/modules/clientlog"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/platform/httpmiddleware"
 	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"

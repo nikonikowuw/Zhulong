@@ -14,8 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/alertpush"
-	"github.com/nikonikowuw/Zhulong/internal/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/modules/alertpush"
+	"github.com/nikonikowuw/Zhulong/internal/modules/mediafile"
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 

@@ -3,8 +3,8 @@ package algorithm
 import (
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/aitypes"
 	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
+	"github.com/nikonikowuw/Zhulong/internal/contracts/aitypes"
 )
 
 // Lifecycle statuses are owned by algorunner, which drives the recovery state

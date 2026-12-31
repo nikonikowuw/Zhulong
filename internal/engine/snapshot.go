@@ -12,11 +12,11 @@ import (
 	"context"
 	"unsafe"
 
-	"github.com/nikonikowuw/Zhulong/internal/aitypes"
+	"github.com/nikonikowuw/Zhulong/internal/contracts/aitypes"
 )
 
-// Pure-Go snapshot contracts live in internal/aitypes so consumers like
-// internal/record do not inherit CGO/FFmpeg solely for value types.
+// Pure-Go snapshot contracts live in internal/contracts/aitypes so consumers like
+// internal/modules/record do not inherit CGO/FFmpeg solely for value types.
 const (
 	MaxSnapshotBoxes       = aitypes.MaxSnapshotBoxes
 	DefaultSnapshotQuality = aitypes.DefaultSnapshotQuality

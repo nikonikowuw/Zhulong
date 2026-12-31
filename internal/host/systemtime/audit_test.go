@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/nikonikowuw/Zhulong/internal/audit"
-	audithttp "github.com/nikonikowuw/Zhulong/internal/audit/http"
+	"github.com/nikonikowuw/Zhulong/internal/modules/audit"
+	audithttp "github.com/nikonikowuw/Zhulong/internal/modules/audit/http"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"go.uber.org/zap"
 )

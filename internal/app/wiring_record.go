@@ -5,15 +5,15 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
-	"github.com/nikonikowuw/Zhulong/internal/eventclip"
-	"github.com/nikonikowuw/Zhulong/internal/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/modules/camera"
+	"github.com/nikonikowuw/Zhulong/internal/modules/eventclip"
+	"github.com/nikonikowuw/Zhulong/internal/modules/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/modules/record"
+	"github.com/nikonikowuw/Zhulong/internal/modules/storage"
+	"github.com/nikonikowuw/Zhulong/internal/modules/task"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/record"
-	"github.com/nikonikowuw/Zhulong/internal/storage"
-	"github.com/nikonikowuw/Zhulong/internal/task"
 )
 
 // --- Recording ---
@@ -149,9 +149,15 @@ func provideRecord(p recordParams) (recordOut, error) {
 		0, // 0 = 使用 engine.DefaultSnapshotQuality
 		p.Logger,
 	)
-	snapshots.SetFileStore(p.FileStore)
-	snapshots.SetPathCleaner(comp.Store)
-	comp.Service.SetSnapshotStore(snapshots)
+	if err := snapshots.AttachFileStore(p.FileStore); err != nil {
+		return recordOut{}, fmt.Errorf("attach snapshot file store: %w", err)
+	}
+	if err := snapshots.AttachPathCleaner(comp.Store); err != nil {
+		return recordOut{}, fmt.Errorf("attach snapshot path cleaner: %w", err)
+	}
+	if err := comp.Service.AttachSnapshotStore(snapshots); err != nil {
+		return recordOut{}, fmt.Errorf("attach record snapshot store: %w", err)
+	}
 
 	if err := p.StreamHub.AttachAIConsumer(comp.Service); err != nil {
 		return recordOut{}, fmt.Errorf("attach record AI consumer: %w", err)

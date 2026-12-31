@@ -3,7 +3,7 @@
 > 版本化迁移、连接 PRAGMA、时序索引、外键语义与 `gorm.G[T]` 约定。**代码权威源**：
 >
 > - `internal/platform/database/{store,store_test}.go`、`internal/platform/database/migrations/`
-> - `internal/record/pagination_test.go`、`internal/platform/idutil/`
+> - `internal/modules/record/pagination_test.go`、`internal/platform/idutil/`
 
 ---
 
@@ -28,7 +28,7 @@
 
 - **UTC 存储**：绝对时刻统一 UTC `time.Time`（`CURRENT_TIMESTAMP` 仅秒精度，亚秒依赖 GORM 写入）。
 - **感知主时间戳 `captured_at`**：取视频帧物理抓拍绝对 UTC，禁取入库墙上时间。
-- **排序键完整进索引**：`(camera_id, captured_at DESC, id DESC)` 与 `(captured_at DESC, id DESC)`；`internal/record/pagination_test.go` 用 `EXPLAIN QUERY PLAN` 断言**无 `TEMP B-TREE`**。
+- **排序键完整进索引**：`(camera_id, captured_at DESC, id DESC)` 与 `(captured_at DESC, id DESC)`；`internal/modules/record/pagination_test.go` 用 `EXPLAIN QUERY PLAN` 断言**无 `TEMP B-TREE`**。
 - **快照读一致性**：分页 `COUNT(*)` 与 `LIMIT/OFFSET` 放同一读事务（`Store.listInReadSnapshot`）；**禁用 `COUNT(*) OVER ()`**（会物化全集且空页无 total）；对 `PageSize <= 0` 做零值防御（**GORM `Limit(0)` = 不加 LIMIT**）。
 - **引用完整性三条硬规则**：
   1. **可空外键用 `NULL` 不用 `""`**：SQLite 对空串仍校验父表存在，导致整条静默插失败（内部用 `*string`）。

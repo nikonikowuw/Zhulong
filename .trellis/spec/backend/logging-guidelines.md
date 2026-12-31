@@ -3,8 +3,8 @@
 > 运行日志（Uber Zap / `resilientSink` / `logsafe` / `nativelog` / `clientlog`）与安全审计日志（`audit_logs`）契约。**代码权威源**：
 >
 > - `internal/app/`（`NewLogger`、`logPressure`、SIGHUP reloader）、`internal/platform/logctx/`
-> - `internal/platform/logsafe/`（`core_bench_test.go`）、`internal/engine/nativelog/`、`internal/clientlog/`
-> - `internal/audit/`、`internal/audit/http/`、`web/src/lib/logger.ts`
+> - `internal/platform/logsafe/`（`core_bench_test.go`）、`internal/engine/nativelog/`、`internal/modules/clientlog/`
+> - `internal/modules/audit/`、`internal/modules/audit/http/`、`web/src/lib/logger.ts`
 > - `native/tests/native_log_test.cpp`
 
 ---
@@ -48,5 +48,5 @@
 - **与运行日志分离**：存 SQLite，非阻塞入队，默认容量 5,000 条滚动裁剪（**豁免 `audit.clear` 自审计**；`ClearWithAudit` 走同步事务）；停机在 HTTP 排空后、DB 关闭前 `audit.Stop(ctx)` 落盘。
 - **动作命名与脱敏**：常量 `<domain>.<resource>.<verb>`（禁用 URL 路径前缀与裸动词）；成功/失败成对留痕；`error_msg` 仅取 `httputil.SafeErrorFromContext` 脱敏摘要；URL 经 `SanitizeURL` 脱敏。
 - **归因字段**：`audit.FromContext(c.Request.Context())` 读 Actor（**严禁用恒空的 `c.GetString("username")` 回退 `"admin"`**）；未认证记 `anonymous`，仅 `RecordSystem` 记 `system` + 空 IP。
-- **声明式 Handler Tag**：`internal/audit/http`（`Tag`/`TagMiddleware` 须在绑定前，`TagAction` 用于同路由多动作，`TagError` 用于 2xx 业务失败）；handler panic 经 `Recovery` 的 `PanicObserver` 记 failed。
+- **声明式 Handler Tag**：`internal/modules/audit/http`（`Tag`/`TagMiddleware` 须在绑定前，`TagAction` 用于同路由多动作，`TagError` 用于 2xx 业务失败）；handler panic 经 `Recovery` 的 `PanicObserver` 记 failed。
 - **⚠️ 严禁心跳型审计**：5,000 条上限下，900 s 周期记录约 52 天滚穿整表把真实证据挤掉。周期遥测走运行日志；长时失败用边沿检测器仅记「进入失败」与「恢复」各一次；同一 `action` 禁混用 `system` 与人工归因；返回 `(outcome, err)` 且含哨兵错误时须按 `outcome` 分支（防高风险复核误记 `success`）。

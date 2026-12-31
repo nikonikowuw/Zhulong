@@ -1,10 +1,10 @@
 # 边缘存储、可插拔 Filestore 与只读媒体字节层规范
 
-> 涵盖 `internal/storage`（水位与防穿透熔断）、`internal/platform/filestore`（Local/S3/Memory 抽象与热切换）、`internal/mediafile`（只读 Range 传输与 `os.Root` 防护）。**代码权威源**：
+> 涵盖 `internal/modules/storage`（水位与防穿透熔断）、`internal/platform/filestore`（Local/S3/Memory 抽象与热切换）、`internal/modules/mediafile`（只读 Range 传输与 `os.Root` 防护）。**代码权威源**：
 >
-> - `internal/storage/`（`gate.go`、`cleaner.go`、`service.go`、`inspector_fallback.go`）
+> - `internal/modules/storage/`（`gate.go`、`cleaner.go`、`service.go`、`inspector_fallback.go`）
 > - `internal/platform/filestore/`（`types.go`、`key.go`、`manager.go`、`local.go`、`s3.go`、`memory.go`）
-> - `internal/mediafile/`（`handler.go`、`service.go`）、`internal/app/media_router_test.go`
+> - `internal/modules/mediafile/`（`handler.go`、`service.go`）、`internal/app/media_router_test.go`
 
 ---
 
@@ -23,7 +23,7 @@
 
 ---
 
-## 2. 双水位回差清理引擎（`internal/storage/cleaner.go`）
+## 2. 双水位回差清理引擎（`internal/modules/storage/cleaner.go`）
 
 - **回差与步进流控**：高水位（默认 90%）唤醒、低水位（默认 80%）休眠，保留 ≥5–10% 缓冲带防 I/O 震荡；每删一批主动让渡休眠避让 `jbd2` 锁；Phase 2 止点只走轻量 `statfs`（严禁每批扫 `/proc/mounts`）。
 - **三阶段淘汰**：
@@ -46,9 +46,9 @@
 
 ---
 
-## 4. 只读媒体字节层（`internal/mediafile`）
+## 4. 只读媒体字节层（`internal/modules/mediafile`）
 
-- **定位与禁令**：只按相对路径提供元信息与 Range 裸字节，**严禁 `ReadDir` / 目录列表 / 缩略图 / 解码 / 建表 / 审计**（Range 有放大效应会挤爆 `DefaultMaxEntries = 5000` 审计表）；`internal/mediafile` **严禁 import `internal/camera`（会拖入 CGO 引擎）或 `internal/person`**（须能裸跑 `go test -race`）。
+- **定位与禁令**：只按相对路径提供元信息与 Range 裸字节，**严禁 `ReadDir` / 目录列表 / 缩略图 / 解码 / 建表 / 审计**（Range 有放大效应会挤爆 `DefaultMaxEntries = 5000` 审计表）；`internal/modules/mediafile` **严禁 import `internal/modules/camera`（会拖入 CGO 引擎）或 `internal/modules/person`**（须能裸跑 `go test -race`）。
 - **存相对路径契约**：事件表存相对路径（如 `snapshots/...`），严禁存绝对路径或 URL；`contentUrl` 在响应投影时派生。`person_faces.image_path` 存裸文件名，走独立端点与签名路由，不走 `/media/content/*`。
 - **四层路径防护**（缺一不可）：
   1. 形态校验：拒空串（`GET /media/content/` 剥 `/` 后为空）、NUL、超 512、绝对路径、`.`/`..` 段（禁 `filepath.Clean` 后放行）；

@@ -6,21 +6,21 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/alertpush"
 	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
 	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
-	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
 	"github.com/nikonikowuw/Zhulong/internal/host/systeminfo"
-	"github.com/nikonikowuw/Zhulong/internal/mediafile"
-	"github.com/nikonikowuw/Zhulong/internal/openapi"
-	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/modules/alertpush"
+	"github.com/nikonikowuw/Zhulong/internal/modules/camera"
+	"github.com/nikonikowuw/Zhulong/internal/modules/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/modules/openapi"
+	"github.com/nikonikowuw/Zhulong/internal/modules/person"
+	"github.com/nikonikowuw/Zhulong/internal/modules/record"
+	"github.com/nikonikowuw/Zhulong/internal/modules/spatial"
+	"github.com/nikonikowuw/Zhulong/internal/modules/storage"
+	"github.com/nikonikowuw/Zhulong/internal/modules/task"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/record"
-	"github.com/nikonikowuw/Zhulong/internal/spatial"
-	"github.com/nikonikowuw/Zhulong/internal/storage"
-	"github.com/nikonikowuw/Zhulong/internal/task"
 )
 
 // --- Spatial ---

@@ -27,7 +27,7 @@
 ## 3. 模块化 i18n 字典（`RegisterMessages`）
 
 - `internal/platform/httputil/locale.go` 只放通用 HTTP/校验码；业务专属码放在各自 `internal/<pkg>/locale.go` 的 `init()` 注册。
-- **一个 code 只有一个归属模块**：`RegisterMessages` 是全局表且**后注册静默覆盖先注册**（`init()` 顺序依赖 import 图）；跨领域复用入口（如 `internal/openapi`）禁抄第二份；不同语义同名 code 须加领域前缀改名（如 `SPATIAL_PERSON_ID_REQUIRED`）。
+- **一个 code 只有一个归属模块**：`RegisterMessages` 是全局表且**后注册静默覆盖先注册**（`init()` 顺序依赖 import 图）；跨领域复用入口（如 `internal/modules/openapi`）禁抄第二份；不同语义同名 code 须加领域前缀改名（如 `SPATIAL_PERSON_ID_REQUIRED`）。
 
 ---
 

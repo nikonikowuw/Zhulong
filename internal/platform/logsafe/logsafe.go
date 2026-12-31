@@ -26,7 +26,7 @@
 //
 // Dependency whitelist: the standard library only — net/url, net/netip,
 // strings, unicode/utf8 and unicode (core.go additionally uses
-// go.uber.org/zap/zapcore). This package must never import internal/camera or
+// go.uber.org/zap/zapcore). This package must never import internal/modules/camera or
 // any other business package.
 package logsafe
 

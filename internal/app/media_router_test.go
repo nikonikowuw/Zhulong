@@ -15,11 +15,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/audit"
-	"github.com/nikonikowuw/Zhulong/internal/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/modules/audit"
+	"github.com/nikonikowuw/Zhulong/internal/modules/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/modules/storage"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/storage"
 )
 
 // TestMediaRoutesProduceNoAuditRecords pins the audit boundary of the media

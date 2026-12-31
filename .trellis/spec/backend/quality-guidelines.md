@@ -3,7 +3,7 @@
 > 并发安全、禁止反模式与测试接线约定。全栈门禁命令见 [quality-and-gates.md](../quality-and-gates.md)。**代码权威源**：
 >
 > - `Makefile`、`native/scripts/build.py`
-> - 参考测试：`internal/task/store_fault_test.go`、`internal/camera/stream_hub_test.go`
+> - 参考测试：`internal/modules/task/store_fault_test.go`、`internal/modules/camera/stream_hub_test.go`
 
 ---
 
@@ -21,7 +21,7 @@
 - **`*Components` 从输入侧注入**：构造函数已捕获协作者，**事后替换 `comp.Verifier`/`comp.Supervisor` 字段无效**；测不同行为须在构造前准备输入参数与盘上包桩（shell 桩配 `trap 'exit 0' TERM INT`）。
 - **Swagger 跨包类型解析**：`make api-docs` 报 `cannot find type definition: <pkg>.<Type>` 时，把被引用的包加进 `Makefile` 的 `api-docs --dir` 白名单。
 - **多路扇出必逐路断言**：对 `StreamHub.consumeAIResults` 等 1→N 分发点，须为**每一路**注册记录型替身并各自对硬编码期望值断言（加有界轮询等待），配合「临时破坏实现确认用例会失败」自检。
-- **存储层故障注入（不用 `go-sqlmock`）**：在真 SQLite 的同一个 `*gorm.DB` 上注册回调注入错误（参考 `internal/task/store_fault_test.go`）：
+- **存储层故障注入（不用 `go-sqlmock`）**：在真 SQLite 的同一个 `*gorm.DB` 上注册回调注入错误（参考 `internal/modules/task/store_fault_test.go`）：
   - 普通 SELECT 挂 `Query()`，`Scan()` 挂 `Row()`，`Raw`/`Exec` 挂 `Raw()`（选错会假绿）；
   - 优先按 `tx.Statement.Dest` 类型匹配；TOCTOU 竞态用 `Replace` 设 `tx.RowsAffected = 0`；
   - 断言 `errors.Is(err, fault)` 与 `apperr.Error` 机器码，不断言包装文案。

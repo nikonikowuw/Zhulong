@@ -1,10 +1,10 @@
 # 感知记录、抓拍、空间画布与告警推送规范
 
-> `internal/record`（识别/告警/抓拍、证据图与保留清理）、`internal/spatial`（底图与轨迹）与 `internal/alertpush`（Webhook/MQTT 推送与签名媒体）核心契约。**代码权威源**：
+> `internal/modules/record`（识别/告警/抓拍、证据图与保留清理）、`internal/modules/spatial`（底图与轨迹）与 `internal/modules/alertpush`（Webhook/MQTT 推送与签名媒体）核心契约。**代码权威源**：
 >
-> - `internal/record/`（`service.go`、`service_build.go`、`cooldown_keys.go`、`snapshot.go`、`retention.go`、`pagination_test.go`、`algorithm_uninstall_test.go`）
-> - `internal/region/filter.go`、`internal/camera/stream_hub.go`、`internal/storage/cleaner.go`
-> - `internal/spatial/`、`internal/alertpush/`
+> - `internal/modules/record/`（`service.go`、`service_build.go`、`cooldown_keys.go`、`snapshot.go`、`retention.go`、`pagination_test.go`、`algorithm_uninstall_test.go`）
+> - `internal/contracts/region/filter.go`、`internal/modules/camera/stream_hub.go`、`internal/modules/storage/cleaner.go`
+> - `internal/modules/spatial/`、`internal/modules/alertpush/`
 
 ---
 
@@ -12,13 +12,13 @@
 
 `Runner MSG_RESULT → StreamHub 解析与区域过滤 → record.Service 持久化/抓拍 → EventHub 广播`
 
-- **区域过滤（`internal/region/filter.go`）**：在持久化与广播前单点执行；ROI 是 allowlist（空则全放行），MASK 优先拒绝；框类按底部中心判定，分类不过滤。
+- **区域过滤（`internal/contracts/region/filter.go`）**：在持久化与广播前单点执行；ROI 是 allowlist（空则全放行），MASK 优先拒绝；框类按底部中心判定，分类不过滤。
 - **算法归属**：AI 流按相机共享，`algorithm_id` 以结果载荷为准（缺失写 SQL `NULL`，**禁写空串**——SQLite 外键对 `""` 仍要求父行存在）。
 
 ### 目标跟踪与身份去重契约
 
 - **`track_id` 宿主独占**：仅进程内 `(camera_id, algorithm_id, kind)` 单调自增，不进库、不回写载荷；载荷 `track_id` 仅作 `IsFaceCloseup()` 退化判据。
-- **去重键前缀 `trk:`**（详见 `internal/record/cooldown_keys.go`）：
+- **去重键前缀 `trk:`**（详见 `internal/modules/record/cooldown_keys.go`）：
   - 识别：已匹配 `rec:{cam}:trk:{id}` + `rec:{cam}:person:{person_id}` 两级抑制，陌生人 `rec:{cam}:trk:{id}:unmatched`；经原子 `AllowAllAndStamp` 允许冷却期内 `unmatched → matched` 升级并同步封锁 `:unmatched`。
   - 人体/近景：`cap:{cam}:person:trk:{id}`（回落 `face:box` / `person:box`）；车辆：`cap:{cam}:vehicle:trk:{id}` + 车牌两级 `AllowAll`；通用检测：`cap:{cam}:{label}:trk:{id}`；告警保持动作粗键 `alarm:{cam}:{label}`。
 - 关联规则：IoU ≥ 0.2 主判据 + 中心距/高度比兜底，`lastSeen` 单调防倒退，TTL = `2 × CooldownWindow`。
@@ -29,7 +29,7 @@
 
 - **快照与弱外键**：`algorithm_name`/`algorithm_version`/`person_name`/`person_external_id`/`gallery_image_path` 均为写入时快照，算法卸载（`ON DELETE SET NULL`）后禁 join 父表补回。
 - **`recognitions.feature_vector`（2048 B BLOB）隔离**：陌生人与已知人员均落盘；`ListRecognitions` **必 `.Omit("feature_vector")`**，仅详情读取；`aitypes.FaceStructureItem.FeatureVector` 标 `json:"-"`，禁广播至前端。
-- **双通道属性与 `@face` 后缀（对外契约）**：人体属性与人脸属性同名标签**不得覆盖或取 max**；冲突时人脸键按字典序**循环追加 `@face`** 直至不撞（`internal/record/service_build.go`）。仅单通道有值时原样返回。
+- **双通道属性与 `@face` 后缀（对外契约）**：人体属性与人脸属性同名标签**不得覆盖或取 max**；冲突时人脸键按字典序**循环追加 `@face`** 直至不撞（`internal/modules/record/service_build.go`）。仅单通道有值时原样返回。
 - 批量写入失败时不得继续排入对应抓拍任务（防孤儿图片）。
 
 ---
@@ -43,7 +43,7 @@
 
 ---
 
-## 4. 空间画布与轨迹（`internal/spatial`）
+## 4. 空间画布与轨迹（`internal/modules/spatial`）
 
 - `spatial.Start` 建 `<data-dir>/maps`（构造函数禁碰 FS）；上传 `POST /spatial/maps` 挂 `upload_routes`。
 - 仅收静态图 `.png`/`.jpg`/`.jpeg`/`.webp`/`.svg`（禁动图）；`GET/HEAD /spatial/maps/:id/image` 必带 `X-Content-Type-Options: nosniff`、`Cache-Control: private, max-age=86400` 与 SVG 沙盒 `CSP: default-src 'none'; style-src 'unsafe-inline'; sandbox`。
@@ -51,7 +51,7 @@
 
 ---
 
-## 5. 告警多目标推送与签名媒体（`internal/alertpush`）
+## 5. 告警多目标推送与签名媒体（`internal/modules/alertpush`）
 
 - **实时身份与元信息**：`Dispatcher` 动态读 `DeviceIDProvider`/`HeartbeatSnapshotProvider`（身份变更触发 `RequestReload()` 刷 MQTT LWT）；`SourceResolver` 15 s TTL 短缓存，失败省略名称不丢事件。
 - **SSRF、保留头与出站签名**：

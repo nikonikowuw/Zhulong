@@ -10,10 +10,10 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/apitoken"
-	"github.com/nikonikowuw/Zhulong/internal/audit"
-	"github.com/nikonikowuw/Zhulong/internal/openapi"
-	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/modules/apitoken"
+	"github.com/nikonikowuw/Zhulong/internal/modules/audit"
+	"github.com/nikonikowuw/Zhulong/internal/modules/openapi"
+	"github.com/nikonikowuw/Zhulong/internal/modules/person"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 

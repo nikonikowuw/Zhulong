@@ -22,9 +22,9 @@ import (
 
 	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
 	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
-	"github.com/nikonikowuw/Zhulong/internal/audit"
-	"github.com/nikonikowuw/Zhulong/internal/auth"
-	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/modules/audit"
+	"github.com/nikonikowuw/Zhulong/internal/modules/auth"
+	"github.com/nikonikowuw/Zhulong/internal/modules/person"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )

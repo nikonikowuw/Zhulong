@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/nikonikowuw/Zhulong/internal/algo/faceextract"
-	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/modules/person"
 )
 
 // blackPNG 生成一张纯黑图片：必然检测不到人脸。
@@ -83,7 +83,7 @@ func newStubAdapter(t *testing.T, body string) *faceFeatureExtractorAdapter {
 // 「照片里没人脸」同理；
 // 其余错误一律透传，避免把服务端故障伪装成「照片有问题」。
 //
-// 这是 internal/person 与 internal/algo/faceextract 之间唯一的翻译点，
+// 这是 internal/modules/person 与 internal/algo/faceextract 之间唯一的翻译点，
 // 它一旦漏掉某个哨兵，客户端就会收到 500。
 func TestFaceFeatureExtractorAdapter_MapsInputFailuresToDomainSentinels(t *testing.T) {
 	ctx := context.Background()

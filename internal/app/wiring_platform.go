@@ -5,17 +5,17 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/apitoken"
-	"github.com/nikonikowuw/Zhulong/internal/asyncjob"
-	"github.com/nikonikowuw/Zhulong/internal/audit"
-	audithttp "github.com/nikonikowuw/Zhulong/internal/audit/http"
-	"github.com/nikonikowuw/Zhulong/internal/auth"
-	"github.com/nikonikowuw/Zhulong/internal/clientlog"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
 	"github.com/nikonikowuw/Zhulong/internal/engine/nativelog"
 	"github.com/nikonikowuw/Zhulong/internal/host/network"
 	"github.com/nikonikowuw/Zhulong/internal/host/systeminfo"
 	"github.com/nikonikowuw/Zhulong/internal/host/systemtime"
+	"github.com/nikonikowuw/Zhulong/internal/modules/apitoken"
+	"github.com/nikonikowuw/Zhulong/internal/modules/asyncjob"
+	"github.com/nikonikowuw/Zhulong/internal/modules/audit"
+	audithttp "github.com/nikonikowuw/Zhulong/internal/modules/audit/http"
+	"github.com/nikonikowuw/Zhulong/internal/modules/auth"
+	"github.com/nikonikowuw/Zhulong/internal/modules/clientlog"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/platform/httpmiddleware"
 )
