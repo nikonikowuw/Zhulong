@@ -78,18 +78,31 @@ type EventHub struct {
 	nextClientID uint64
 	sequence     atomic.Uint64
 	mu           sync.RWMutex
+	started      bool
 	stopped      atomic.Bool
 }
 
-// NewEventHub creates a new EventHub and starts the background heartbeat loop.
+// NewEventHub creates an EventHub without launching background goroutines.
+// Call Start during lifecycle boot to enable periodic heartbeats.
 func NewEventHub(registry *StateRegistry) *EventHub {
-	hub := &EventHub{
+	return &EventHub{
 		clients:  make(map[uint64]*ClientSubscription),
 		registry: registry,
 		stopCh:   make(chan struct{}),
 	}
-	go hub.heartbeatLoop()
-	return hub
+}
+
+// Start launches the periodic heartbeat loop once. Calling Start after Close or
+// calling it repeatedly is a no-op.
+func (h *EventHub) Start() {
+	h.mu.Lock()
+	if h.stopped.Load() || h.started {
+		h.mu.Unlock()
+		return
+	}
+	h.started = true
+	h.mu.Unlock()
+	go h.heartbeatLoop()
 }
 
 func (h *EventHub) heartbeatLoop() {

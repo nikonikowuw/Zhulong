@@ -358,3 +358,70 @@ func TestRecording_RestartRecoveryAndFailedRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanupOnce_SkipsRemoteClipsWhenActiveStoreIsLocal(t *testing.T) {
+	ctx := context.Background()
+	store := openSpoolTestStore(t)
+
+	mediaDir := t.TempDir()
+	spoolDir := t.TempDir()
+	localStore := filestore.NewLocalDriver(filestore.LocalConfig{RootDir: mediaDir})
+	t.Cleanup(func() { _ = localStore.Close() })
+
+	for _, tc := range []recording.EventClip{
+		{
+			ID:             "s3-uploaded-1",
+			CameraID:       "cam-1",
+			Path:           "recordings/cam-1/2026-12-31/evt-up.mp4",
+			Codec:          "h264",
+			Status:         recording.ClipStatusCompleted,
+			StorageBackend: filestore.BackendS3,
+			UploadStatus:   recording.UploadStatusUploaded,
+			SizeBytes:      128,
+			StartedAt:      time.Now().UTC().Add(-time.Hour),
+		},
+		{
+			ID:             "s3-pending-1",
+			CameraID:       "cam-1",
+			Path:           "recordings/cam-1/2026-12-31/evt-pend.mp4",
+			Codec:          "h264",
+			Status:         recording.ClipStatusCompleted,
+			StorageBackend: filestore.BackendS3,
+			UploadStatus:   recording.UploadStatusPending,
+			SizeBytes:      128,
+			StartedAt:      time.Now().UTC().Add(-time.Hour),
+		},
+	} {
+		clip := tc
+		if err := store.CreateClip(ctx, &clip); err != nil {
+			t.Fatalf("seed %s: %v", clip.ID, err)
+		}
+	}
+
+	svc := recording.NewService(store, nil, nil, nil, zap.NewNop(), recording.Options{
+		CleanupInterval:     time.Hour,
+		CleanupInitialDelay: time.Hour,
+	})
+	if err := svc.AttachFileStore(localStore); err != nil {
+		t.Fatalf("attach local store: %v", err)
+	}
+	if err := svc.AttachTargetProvider(spoolTargetProvider{
+		target: recording.StorageTarget{
+			Backend:  filestore.BackendLocal,
+			MediaDir: mediaDir,
+			SpoolDir: spoolDir,
+		},
+	}); err != nil {
+		t.Fatalf("attach target provider: %v", err)
+	}
+
+	if err := svc.CleanupOnce(ctx); err != nil {
+		t.Fatalf("CleanupOnce: %v", err)
+	}
+	for _, id := range []string{"s3-uploaded-1", "s3-pending-1"} {
+		row, err := store.GetClip(ctx, id)
+		if err != nil || row == nil {
+			t.Fatalf("expected %s preserved when active backend is local, row=%v err=%v", id, row, err)
+		}
+	}
+}

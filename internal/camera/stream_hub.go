@@ -861,8 +861,6 @@ func (h *StreamHub) AttachAIStreamSubscriber(cameraID, subscriberID string) {
 // ReleaseAIStreamSubscriber 注销一个 AI 流订阅者；当该相机的订阅者集合清空时，
 // 释放底层 ConsumerAI 拉流与 FrameBroker。
 func (h *StreamHub) ReleaseAIStreamSubscriber(cameraID, subscriberID string) {
-	var toClose MediaStream
-
 	h.mu.Lock()
 	subs, ok := h.aiSubscribers[cameraID]
 	if !ok {
@@ -877,6 +875,29 @@ func (h *StreamHub) ReleaseAIStreamSubscriber(cameraID, subscriberID string) {
 	}
 
 	delete(h.aiSubscribers, cameraID)
+	toClose, aiSub, newState := h.detachAIStreamLocked(cameraID)
+	h.mu.Unlock()
+
+	h.closeAIStreamResources(cameraID, toClose, aiSub, newState)
+}
+
+// ReleaseUnsubscribedAIStream releases an AI stream acquired during a failed
+// multi-camera resolve only if no subscriber currently holds it.
+func (h *StreamHub) ReleaseUnsubscribedAIStream(cameraID string) {
+	h.mu.Lock()
+	if len(h.aiSubscribers[cameraID]) > 0 {
+		h.mu.Unlock()
+		return
+	}
+	toClose, aiSub, newState := h.detachAIStreamLocked(cameraID)
+	h.mu.Unlock()
+
+	h.closeAIStreamResources(cameraID, toClose, aiSub, newState)
+}
+
+func (h *StreamHub) detachAIStreamLocked(cameraID string) (MediaStream, *engine.AIResultSubscription, *CameraStateInfo) {
+	var toClose MediaStream
+	var aiSub *engine.AIResultSubscription
 	// 没人再要这一路流：立刻停掉在跑的重连，别为已停用的任务持续拉流。
 	if rec, ok := h.recoveries[cameraID]; ok {
 		rec.cancel()
@@ -885,13 +906,9 @@ func (h *StreamHub) ReleaseAIStreamSubscriber(cameraID, subscriberID string) {
 	if ref, ok := h.aiStreams[cameraID]; ok {
 		delete(h.aiStreams, cameraID)
 		toClose = ref.stream
+		aiSub = ref.aiSub
 		if ref.cancel != nil {
 			ref.cancel()
-		}
-		if ref.aiSub != nil {
-			if closeErr := ref.aiSub.Close(); closeErr != nil {
-				// Intentionally ignored — AI subscription cleanup is best-effort.
-			}
 		}
 	}
 
@@ -908,8 +925,22 @@ func (h *StreamHub) ReleaseAIStreamSubscriber(cameraID, subscriberID string) {
 			newState = h.registry.UpdateSessionState(cameraID, StreamRoleMain, SessionStateIdle)
 		}
 	}
-	h.mu.Unlock()
+	return toClose, aiSub, newState
+}
 
+func (h *StreamHub) closeAIStreamResources(
+	cameraID string,
+	toClose MediaStream,
+	aiSub *engine.AIResultSubscription,
+	newState *CameraStateInfo,
+) {
+	// Close the synchronous CGO AI subscription outside h.mu so other cameras
+	// are not stalled while the native callback thread drains.
+	if aiSub != nil {
+		if closeErr := aiSub.Close(); closeErr != nil {
+			// Intentionally ignored — AI subscription cleanup is best-effort.
+		}
+	}
 	if toClose != nil {
 		// 清除视图必须发生在关闭之前：流交回引擎池后可能被无 crop 的相机复用，
 		// 上一任的窗口会变成别人的默认值（而且是静默的）。

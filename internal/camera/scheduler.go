@@ -240,10 +240,14 @@ func (s *HealthScheduler) monitorActiveStreams() {
 				continue
 			}
 
+			var elapsed time.Duration
+			if streamState.LastCheckedAt != nil {
+				elapsed = now.Sub(*streamState.LastCheckedAt)
+			}
 			s.logger.Warn("active stream packet timeout detected",
 				zap.String("camera_id", camState.CameraID),
 				zap.String("role", role),
-				zap.Duration("elapsed", now.Sub(*streamState.LastCheckedAt)),
+				zap.Duration("elapsed", elapsed),
 			)
 			newState := s.registry.RecordStreamFailure(StreamFailureParams{
 				CameraID:         camState.CameraID,

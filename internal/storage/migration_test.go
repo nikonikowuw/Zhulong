@@ -3,12 +3,14 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nikonikowuw/Zhulong/internal/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/asyncjob"
 	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
@@ -346,5 +348,48 @@ func TestCloseMigrationStores_ClosesLocalAndSpoolOnly(t *testing.T) {
 	exists, err := remote.Exists(ctx, "snapshots/r.jpg")
 	if err != nil || !exists {
 		t.Fatalf("expected shared remote store to stay usable, exists=%v err=%v", exists, err)
+	}
+}
+
+func TestUpdateConfigRejectedWhileMigrationActive(t *testing.T) {
+	mediaDir := t.TempDir()
+	svc := NewService(ServiceDeps{Logger: zap.NewNop()})
+
+	svc.migrateMu.Lock()
+	defer svc.migrateMu.Unlock()
+
+	cfg := DefaultStorageConfig()
+	cfg.Backend = BackendLocal
+	cfg.MediaDirectory = mediaDir
+	_, err := svc.UpdateConfig(context.Background(), cfg, "admin", "127.0.0.1")
+	var appErr *apperr.Error
+	if !errors.As(err, &appErr) || appErr.Code != codeMigrationInProgress {
+		t.Fatalf("UpdateConfig while migration active error = %v, want %s", err, codeMigrationInProgress)
+	}
+}
+
+func TestDeleteLocalMigratedKeysRemovesLockSidecar(t *testing.T) {
+	ctx := context.Background()
+	mediaDir := t.TempDir()
+	snapRel := "snapshots/cam-1/2026-12-31/alarm-1.jpg"
+	snapAbs := filepath.Join(mediaDir, filepath.FromSlash(snapRel))
+	mustMkdirAll(t, filepath.Dir(snapAbs))
+	if err := os.WriteFile(snapAbs, []byte("img"), 0o600); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+	if err := os.WriteFile(snapAbs+lockMarkerSuffix, []byte("lock"), 0o600); err != nil {
+		t.Fatalf("write lock: %v", err)
+	}
+
+	localStore := filestore.NewLocalDriver(filestore.LocalConfig{RootDir: mediaDir})
+	t.Cleanup(func() { _ = localStore.Close() })
+
+	svc := NewService(ServiceDeps{Logger: zap.NewNop()})
+	svc.deleteLocalMigratedKeys(ctx, migrationStores{local: localStore}, []string{snapRel}, false)
+
+	for _, p := range []string{snapAbs, snapAbs + lockMarkerSuffix} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed, stat err=%v", p, err)
+		}
 	}
 }

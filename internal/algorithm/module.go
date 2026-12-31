@@ -48,6 +48,8 @@ func (l *algorithmLifecycleImpl) Start(ctx context.Context) error {
 		)
 	}
 
+	l.service.supervisor.StartGalleryReconcile()
+
 	// Auto-start active algorithms on host boot
 	algos, err := l.service.ListAlgorithms(ctx)
 	if err != nil {

@@ -122,3 +122,24 @@ func TestEventHubMaxClientsLimit(t *testing.T) {
 		hub.Unsubscribe(sub)
 	}
 }
+
+func TestEventHubStartIsDeferredAndNoopAfterClose(t *testing.T) {
+	hub := NewEventHub(NewStateRegistry())
+	hub.mu.RLock()
+	startedBefore := hub.started
+	hub.mu.RUnlock()
+	if startedBefore {
+		t.Fatal("NewEventHub must not launch heartbeat loop during construction")
+	}
+
+	if err := hub.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	hub.Start()
+	hub.mu.RLock()
+	startedAfterClose := hub.started
+	hub.mu.RUnlock()
+	if startedAfterClose {
+		t.Fatal("Start after Close must be a no-op")
+	}
+}

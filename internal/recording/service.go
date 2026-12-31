@@ -788,6 +788,7 @@ func (s *Service) pruneMissingFiles(ctx context.Context) error {
 						target.SpoolDir,
 						store,
 						row.Path,
+						row.StorageBackend,
 					)
 					if checkErr != nil {
 						return fmt.Errorf("check spooled clip %q: %w", row.ID, checkErr)
@@ -797,7 +798,7 @@ func (s *Service) pruneMissingFiles(ctx context.Context) error {
 					}
 					continue
 				}
-				if store != nil {
+				if store != nil && store.Backend() == row.StorageBackend {
 					exists, exErr := store.Exists(ctx, filepath.ToSlash(row.Path))
 					if exErr != nil {
 						return fmt.Errorf("check remote clip %q: %w", row.ID, exErr)
@@ -859,6 +860,7 @@ func (s *Service) remoteOrSpoolClipExists(
 	spoolDir string,
 	store filestore.Store,
 	relPath string,
+	expectedBackend string,
 ) (bool, error) {
 	if strings.TrimSpace(spoolDir) != "" {
 		abs := filepath.Join(spoolDir, filepath.FromSlash(relPath))
@@ -869,6 +871,11 @@ func (s *Service) remoteOrSpoolClipExists(
 		}
 	}
 	if store != nil {
+		if store.Backend() != expectedBackend {
+			// Active driver belongs to a different backend (e.g. switched back
+			// to local); keep the row rather than deleting across backends.
+			return true, nil
+		}
 		return store.Exists(ctx, filepath.ToSlash(relPath))
 	}
 	return false, nil

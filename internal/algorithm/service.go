@@ -45,6 +45,8 @@ type Service struct {
 	restartTimers   map[string]*time.Timer
 	restartPending  map[string]struct{}
 	restartDebounce time.Duration
+	restartStopping bool
+	restartWG       sync.WaitGroup
 }
 
 // defaultRestartDebounce 是任务变更触发算法包重启的默认合并窗口。
@@ -501,6 +503,10 @@ func (s *Service) scheduleAlgorithmRestart(algorithmID string) {
 	}
 
 	s.restartMu.Lock()
+	if s.restartStopping {
+		s.restartMu.Unlock()
+		return
+	}
 	s.restartPending[algorithmID] = struct{}{}
 	if s.restartTimers == nil {
 		s.restartTimers = make(map[string]*time.Timer)
@@ -517,10 +523,13 @@ func (s *Service) scheduleAlgorithmRestart(algorithmID string) {
 		delete(s.restartTimers, algorithmID)
 		_, pending := s.restartPending[algorithmID]
 		delete(s.restartPending, algorithmID)
-		s.restartMu.Unlock()
-		if !pending {
+		if !pending || s.restartStopping {
+			s.restartMu.Unlock()
 			return
 		}
+		s.restartWG.Add(1)
+		s.restartMu.Unlock()
+		defer s.restartWG.Done()
 		s.restartAlgorithmNow(algorithmID)
 	})
 	s.restartMu.Unlock()
@@ -604,9 +613,21 @@ func (s *Service) CancelPendingRestarts() {
 	s.restartPending = make(map[string]struct{})
 }
 
-// StopAll stops all active subprocesses and cancels pending restart timers.
+// StopAll stops all active subprocesses, rejects new debounced restarts, and
+// waits for any in-flight restart goroutine before calling supervisor.StopAll.
 func (s *Service) StopAll(timeout time.Duration) {
-	s.CancelPendingRestarts()
+	s.restartMu.Lock()
+	s.restartStopping = true
+	for id, timer := range s.restartTimers {
+		if timer != nil {
+			timer.Stop()
+		}
+		delete(s.restartTimers, id)
+	}
+	s.restartPending = make(map[string]struct{})
+	s.restartMu.Unlock()
+
+	s.restartWG.Wait()
 	if s.supervisor != nil {
 		s.supervisor.StopAll(timeout)
 	}

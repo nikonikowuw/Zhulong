@@ -53,6 +53,23 @@ func TestSupervisorAttachGallerySyncRejectsNilAndDuplicate(t *testing.T) {
 	if err := s.AttachGallerySync(provider, broadcaster); !errors.Is(err, ErrAlreadyAttached) {
 		t.Fatalf("second attach error = %v, want ErrAlreadyAttached", err)
 	}
+	if s.galleryReconcileStarted {
+		t.Fatal("AttachGallerySync must not launch reconcile loop before StartGalleryReconcile")
+	}
+	s.StartGalleryReconcile()
+	if !s.galleryReconcileStarted {
+		t.Fatal("expected StartGalleryReconcile to start reconcile loop")
+	}
+}
+
+func TestSupervisorStartAlgorithmAfterStopAllReturnsStopped(t *testing.T) {
+	s := newAttachTestSupervisor(t)
+	s.StopAll(10 * time.Millisecond)
+
+	err := s.StartAlgorithm(context.Background(), PackageMeta{ID: "algo-1", Version: "1.0.0"})
+	if !errors.Is(err, ErrSupervisorStopped) {
+		t.Fatalf("StartAlgorithm after StopAll error = %v, want ErrSupervisorStopped", err)
+	}
 }
 
 func TestSupervisorAttachTaskConfigRejectsNilAndDuplicate(t *testing.T) {

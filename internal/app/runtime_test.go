@@ -1742,3 +1742,30 @@ func TestNativeStopChainAbortsOnEngineFailure(t *testing.T) {
 		t.Fatalf("log callback was unregistered after engine Stop failed: %v", order)
 	}
 }
+
+func TestStartStagesAbortsOnCancelledContext(t *testing.T) {
+	events := &eventLog{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	server := &http.Server{Addr: "127.0.0.1:0"}
+	runtime := &lifecycleRuntime{
+		database: databaseStub{events: events},
+		native:   engineStub{events: events},
+		server:   server,
+		logger:   zap.NewNop(),
+		listen: func(network, address string) (net.Listener, error) {
+			events.add("http.listen")
+			return net.Listen(network, address)
+		},
+		shutdown: server.Shutdown,
+	}
+
+	err := runtime.Start(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start with cancelled context error = %v, want context.Canceled", err)
+	}
+	if slices.Contains(events.snapshot(), "database.open") {
+		t.Fatalf("database.open must not run after context cancellation: %v", events.snapshot())
+	}
+}

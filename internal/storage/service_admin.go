@@ -31,6 +31,13 @@ func (s *Service) UpdateConfig(
 		return nil, invalidStorageConfig(err)
 	}
 
+	// Refuse backend/directory switches while a local-to-remote migration is
+	// running so the migration cannot observe a swapped driver mid-flight.
+	if !s.migrateMu.TryLock() {
+		return nil, migrationInProgress(errors.New("cannot update storage config while migration is active"))
+	}
+	defer s.migrateMu.Unlock()
+
 	if cfg.Backend == BackendS3 {
 		return s.updateS3Config(
 			ctx,

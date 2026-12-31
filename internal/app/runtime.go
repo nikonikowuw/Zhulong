@@ -359,6 +359,11 @@ func (r *lifecycleRuntime) Start(ctx context.Context) error {
 // started because only their own Stop releases half-acquired resources.
 func (r *lifecycleRuntime) startStages(ctx context.Context) error {
 	for _, s := range r.stages {
+		if s.start != nil {
+			if err := ctx.Err(); err != nil {
+				return r.failStart(err, r.rollback(ctx)...)
+			}
+		}
 		var err error
 		if s.start != nil {
 			err = s.start(ctx)

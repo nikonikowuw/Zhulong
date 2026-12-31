@@ -153,8 +153,8 @@ func (r *appBrokerPathResolver) taskConfigsFor(
 //  2. 提交订阅关系：新出现的相机 attach，已不在任务集合里的相机 release；
 //  3. 按「该相机上所有 enabled 任务的 max(sample_fps)」下发发布节流率。
 //
-// ⚠️ 解析失败时不提交任何订阅变更，也不会遗留已 acquire 的流：
-// 所有路径解析完毕后才进入提交阶段。
+// ⚠️ 解析失败时不提交任何订阅变更，并回收阶段 1 中新获取且无人订阅的流，
+// 避免部分成功导致 RTSP/解码器/FrameBroker 泄漏。
 func (r *appBrokerPathResolver) SyncBrokerSubscriptions(
 	ctx context.Context,
 	algorithmID string,
@@ -192,12 +192,15 @@ func (r *appBrokerPathResolver) SyncBrokerSubscriptions(
 		}
 	}
 
-	// 阶段 1：并发解析全部路径。任一路失败则整体失败，不触碰订阅关系。
+	// 阶段 1：并发解析全部路径。任一路失败则整体失败，不触碰订阅关系，
+	// 并回收本轮已 acquire 且无任何订阅者的 AI 流。
 	//
 	// 并发不是「顺手优化」：解析可能为了等 Native 8 秒宽限期结束而阻塞
 	// （相机掉线后的重连窗口），串行解析会把 N 台掉线相机的等待时间
 	// 叠加成 N×10 秒，而算法包重启路径就在这条链上。
 	paths := make([]string, len(order))
+	var resolvedMu sync.Mutex
+	resolved := make([]string, 0, len(order))
 	group, groupCtx := errgroup.WithContext(ctx)
 	for i, cameraID := range order {
 		group.Go(func() error {
@@ -206,10 +209,16 @@ func (r *appBrokerPathResolver) SyncBrokerSubscriptions(
 				return fmt.Errorf("resolve broker path for camera %q: %w", cameraID, err)
 			}
 			paths[i] = path
+			resolvedMu.Lock()
+			resolved = append(resolved, cameraID)
+			resolvedMu.Unlock()
 			return nil
 		})
 	}
 	if err := group.Wait(); err != nil {
+		for _, cameraID := range resolved {
+			r.streamHub.ReleaseUnsubscribedAIStream(cameraID)
+		}
 		return nil, err
 	}
 

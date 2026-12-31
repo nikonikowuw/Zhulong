@@ -102,6 +102,7 @@ var (
 	ErrAlgorithmNotInCrashLoop = errors.New("algorithm is not in CRASH_LOOP")
 	ErrAlgorithmAlreadyRunning = errors.New("algorithm worker is already running or supervised")
 	ErrNoBrokerSockets         = errors.New("cannot start runner without broker sockets")
+	ErrSupervisorStopped       = errors.New("algorithm supervisor is stopped")
 
 	// Attach sentinels. Attach* is assembly-time only and may be called once.
 	ErrNilDependency   = errors.New("algorunner: nil dependency")
@@ -160,7 +161,9 @@ func (s *Supervisor) AttachBrokerSubscriptionResolver(resolver BrokerSubscriptio
 }
 
 // AttachGallerySync installs the gallery sync provider and broadcaster used by
-// runner cold starts.
+// runner cold starts. Call StartGalleryReconcile during lifecycle boot to launch
+// the background reconcile loop so construction/attach failures never leak a
+// goroutine.
 func (s *Supervisor) AttachGallerySync(
 	provider GallerySyncProvider,
 	broadcaster *GalleryBroadcaster,
@@ -169,28 +172,32 @@ func (s *Supervisor) AttachGallerySync(
 		return ErrNilDependency
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.gallerySyncProvider != nil || s.galleryBroadcaster != nil {
-		s.mu.Unlock()
 		return ErrAlreadyAttached
 	}
 	s.gallerySyncProvider = provider
 	s.galleryBroadcaster = broadcaster
-	startLoop := !s.galleryReconcileStarted
-	if startLoop {
-		if s.galleryReconcileDone == nil {
-			// A supervisor assembled by hand (tests, future refactors) has no done
-			// channel; creating it here keeps shutdown a join instead of a panic.
-			s.galleryReconcileDone = make(chan struct{})
-		}
-		s.galleryReconcileStarted = true
+	return nil
+}
+
+// StartGalleryReconcile launches the periodic gallery reconciliation loop once
+// if gallery sync collaborators are attached and the supervisor is not stopped.
+func (s *Supervisor) StartGalleryReconcile() {
+	s.mu.Lock()
+	if s.gallerySyncProvider == nil || s.galleryBroadcaster == nil || s.galleryReconcileStarted || isChanClosed(s.stopCh) {
+		s.mu.Unlock()
+		return
 	}
+	if s.galleryReconcileDone == nil {
+		// A supervisor assembled by hand (tests, future refactors) has no done
+		// channel; creating it here keeps shutdown a join instead of a panic.
+		s.galleryReconcileDone = make(chan struct{})
+	}
+	s.galleryReconcileStarted = true
 	s.mu.Unlock()
 
-	// Started outside the lock so the loop never observes a half-wired state.
-	if startLoop {
-		go s.galleryReconcileLoop(galleryReconcileInterval, s.countLiveRunners)
-	}
-	return nil
+	go s.galleryReconcileLoop(galleryReconcileInterval, s.countLiveRunners)
 }
 
 // AttachTaskConfig wires the per-stream task configuration path: the provider
@@ -786,10 +793,13 @@ func (s *Supervisor) retireWatcher(algoID string, w *workerWatcher) bool {
 }
 
 // register publishes w as the watcher for its algorithm, reporting false when a
-// concurrent caller already owns the slot.
+// concurrent caller already owns the slot or the supervisor is shutting down.
 func (s *Supervisor) register(w *workerWatcher) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if isChanClosed(s.stopCh) {
+		return false
+	}
 	if _, exists := s.watchers[w.algo.ID]; exists {
 		return false
 	}
@@ -804,6 +814,9 @@ func (s *Supervisor) register(w *workerWatcher) bool {
 // then a single write-locked publication. Anything expensive inside the lock
 // blocks GetStatus for the whole fleet.
 func (s *Supervisor) StartAlgorithm(ctx context.Context, algo PackageMeta) error {
+	if isChanClosed(s.stopCh) {
+		return ErrSupervisorStopped
+	}
 	if s.watcherFor(algo.ID) != nil {
 		return ErrAlgorithmAlreadyRunning
 	}
@@ -812,6 +825,9 @@ func (s *Supervisor) StartAlgorithm(ctx context.Context, algo PackageMeta) error
 	brokerSocks, err := s.resolveBrokerSocks(ctx, resolver, algo.ID)
 	if err != nil {
 		return err
+	}
+	if isChanClosed(s.stopCh) {
+		return ErrSupervisorStopped
 	}
 	if resolver != nil && len(brokerSocks) == 0 {
 		return ErrNoBrokerSockets
@@ -826,14 +842,20 @@ func (s *Supervisor) StartAlgorithm(ctx context.Context, algo PackageMeta) error
 // the spawn do IO. The published status is RUNNING; callers that need a
 // different pre-spawn status (rollback) set it before calling.
 func (s *Supervisor) spawnWatcher(w *workerWatcher) error {
+	if isChanClosed(s.stopCh) {
+		return ErrSupervisorStopped
+	}
 	cfg, err := s.processConfig(w.algo, w.brokerSocks)
 	if err != nil {
 		return fmt.Errorf("resolve package entry for %q %q: %w", w.algo.ID, w.algo.Version, err)
 	}
 
-	// Cheap re-check before paying for a fork: if a concurrent caller registered
-	// this ID while the entry was being resolved, do not spawn a child that
-	// cannot be owned.
+	// Cheap re-check before paying for a fork: if shutdown started or a
+	// concurrent caller registered this ID while the entry was being resolved,
+	// do not spawn a child that cannot be owned.
+	if isChanClosed(s.stopCh) {
+		return ErrSupervisorStopped
+	}
 	if s.watcherFor(w.algo.ID) != nil {
 		return ErrAlgorithmAlreadyRunning
 	}
@@ -853,6 +875,9 @@ func (s *Supervisor) spawnWatcher(w *workerWatcher) error {
 	w.setStatus(StatusRunning)
 	if !s.register(w) {
 		s.abortSpawn(w)
+		if isChanClosed(s.stopCh) {
+			return ErrSupervisorStopped
+		}
 		return ErrAlgorithmAlreadyRunning
 	}
 

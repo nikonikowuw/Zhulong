@@ -177,6 +177,12 @@ func (s *Service) ExecuteMigrationJob(
 	job *asyncjob.Job,
 	updater asyncjob.ProgressUpdater,
 ) error {
+	// Serialize with StartMigration and UpdateConfig so backend/bucket settings
+	// cannot swap while this migration inspects remote existence and deletes
+	// local copies.
+	s.migrateMu.Lock()
+	defer s.migrateMu.Unlock()
+
 	meta := parseMigrationMetadata(job.MetadataJSON)
 	s.mu.RLock()
 	source := s.migrationSource
@@ -189,6 +195,9 @@ func (s *Service) ExecuteMigrationJob(
 	cfg, err := s.repo.GetConfig(ctx)
 	if err != nil {
 		return fmt.Errorf("load storage config: %w", err)
+	}
+	if cfg.Backend != BackendS3 {
+		return migrationRequiresS3(errors.New("s3 backend must be active before migrating local media"))
 	}
 	stores, err := buildMigrationStores(cfg, remoteStore, source.NamespaceRoots())
 	if err != nil {
@@ -458,13 +467,23 @@ func (s *Service) deleteLocalMigratedKeys(
 	isClip bool,
 ) {
 	for _, key := range keys {
-		if err := stores.local.Delete(ctx, key); err != nil && !filestore.IsNotFound(err) {
-			s.logger.Warn("delete migrated local file failed", zap.String("key", key), zap.Error(err))
-		}
+		deleteKeyAndLock(ctx, stores.local, key, "local", s.logger)
 		if isClip && stores.spool != nil {
-			if err := stores.spool.Delete(ctx, key); err != nil && !filestore.IsNotFound(err) {
-				s.logger.Warn("delete migrated spool file failed", zap.String("key", key), zap.Error(err))
-			}
+			deleteKeyAndLock(ctx, stores.spool, key, "spool", s.logger)
+		}
+	}
+}
+
+func deleteKeyAndLock(
+	ctx context.Context,
+	store filestore.Store,
+	key string,
+	label string,
+	logger *zap.Logger,
+) {
+	for _, target := range []string{key, key + lockMarkerSuffix} {
+		if err := store.Delete(ctx, target); err != nil && !filestore.IsNotFound(err) {
+			logger.Warn("delete migrated "+label+" file failed", zap.String("key", target), zap.Error(err))
 		}
 	}
 }

@@ -121,13 +121,20 @@ func (m *LifecycleManager) InitCipher(ctx context.Context) error {
 	return nil
 }
 
-// Start starts the background scheduler.
+// Start starts the background scheduler and the SSE heartbeat loop.
 func (m *LifecycleManager) Start(ctx context.Context) error {
-	return m.scheduler.Start(ctx)
+	if err := m.scheduler.Start(ctx); err != nil {
+		return err
+	}
+	if m.hub != nil {
+		m.hub.Start()
+	}
+	return nil
 }
 
-// Stop cleanly terminates the event hub, stream hub and scheduler.
+// Stop cleanly terminates the scheduler, event hub, and stream hub.
 func (m *LifecycleManager) Stop() {
+	m.scheduler.Stop()
 	if m.streamHub != nil {
 		if err := m.streamHub.Close(); err != nil {
 			// Best-effort close of streamHub during lifecycle teardown.
@@ -138,5 +145,4 @@ func (m *LifecycleManager) Stop() {
 			// Best-effort close of event hub during lifecycle teardown.
 		}
 	}
-	m.scheduler.Stop()
 }
