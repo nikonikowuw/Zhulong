@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -25,9 +26,7 @@ import (
 // the client's contract is "speak this protocol to the child", so what the child
 // computes is irrelevant, while its failure modes are exactly what must be pinned.
 
-// stubEntry writes a shell script that reads one frame and replies with reply for
-// the first $REQUEST_LIMIT frames (default: unbounded), then exits if
-// $EXIT_AFTER_FIRST is set.
+// stubEntry writes an executable Python 3 stub provider script to a temp directory.
 func stubEntry(t *testing.T, body string) string {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -95,46 +94,82 @@ func validFrame() faceextract.Frame {
 	}
 }
 
-// echoProvider reads exactly the 28-byte header plus payload the client writes and
-// answers with a fixed 4-dim vector, echoing request_id. It is the "happy path"
-// shape: it proves framing, id echo and reply parsing without depending on any
-// inference code.
-func echoProvider(dim int, status string, code string) string {
-	features := make([]string, dim)
+// echoOpts configures optional instrumentation for echoProviderWith without
+// string-patching the generated Python source.
+type echoOpts struct {
+	dim        int
+	status     string
+	code       string
+	spawnsPath string
+	pidPath    string
+	stridePath string
+	reqIDsPath string
+}
+
+func echoProviderWith(opts echoOpts) string {
+	features := make([]string, opts.dim)
 	for i := range features {
 		features[i] = fmt.Sprintf("%.6f", float64(i+1)/10)
 	}
 	// 失败时维度与特征都为空：客户端必须只信 status/code，不能从空数组推断成功。
 	reply := fmt.Sprintf(
 		`{"status":"%s","code":"%s","feature_dim":%d,"features":[%s]}`,
-		status,
-		code,
-		dim,
+		opts.status,
+		opts.code,
+		opts.dim,
 		strings.Join(features, ","),
 	)
-	if status != "passed" {
-		reply = fmt.Sprintf(`{"status":"%s","code":"%s","feature_dim":0,"features":[]}`, status, code)
+	if opts.status != "passed" {
+		reply = fmt.Sprintf(`{"status":"%s","code":"%s","feature_dim":0,"features":[]}`, opts.status, opts.code)
 	}
 
-	// 用 python 当桩：解析 28 字节头 + payload 比 shell 里的 od/read 干净得多。
 	return fmt.Sprintf(`#!/usr/bin/env python3
-import json, struct, sys
+import json, os, struct, sys
 
 template = %s
+spawns_path = %s
+pid_path = %s
+stride_path = %s
+req_ids_path = %s
+
+if spawns_path:
+    with open(spawns_path, "a") as f:
+        f.write("x")
+        f.flush()
+if pid_path:
+    with open(pid_path, "w") as f:
+        f.write(str(os.getpid()))
+        f.flush()
 
 while True:
     header = sys.stdin.buffer.read(28)
     if len(header) < 28:
         break
-    magic, request_id, width, height, stride, fmt, payload_len = struct.unpack("<7I", header)
+    magic, request_id, width, height, stride, fmt_code, payload_len = struct.unpack("<7I", header)
     payload = sys.stdin.buffer.read(payload_len)
     if len(payload) != payload_len:
         break
+    if stride_path:
+        with open(stride_path, "w") as f:
+            f.write(f"{stride},{len(payload)}")
+    if req_ids_path:
+        with open(req_ids_path, "a") as f:
+            f.write(f"{request_id}\n")
+            f.flush()
     body = json.loads(template)
     body["request_id"] = request_id
     sys.stdout.write(json.dumps(body) + "\n")
     sys.stdout.flush()
-`, strconv.Quote(reply))
+`, strconv.Quote(reply),
+		strconv.Quote(opts.spawnsPath),
+		strconv.Quote(opts.pidPath),
+		strconv.Quote(opts.stridePath),
+		strconv.Quote(opts.reqIDsPath),
+	)
+}
+
+func echoProvider(dim int, status string, code string) string {
+	return echoProviderWith(echoOpts{dim: dim, status: status, code: code})
 }
 
 func TestExtractHappyPath(t *testing.T) {
@@ -158,13 +193,13 @@ func TestExtractHappyPath(t *testing.T) {
 func TestExtractReusesProcess(t *testing.T) {
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "spawns")
-	body := strings.Replace(
-		echoProvider(2, "passed", ""),
-		"import json, struct, sys",
-		"import json, struct, sys, os\nopen('"+counter+"', 'a').write('x')\n",
-		1,
-	)
-	entry := stubEntry(t, body)
+	reqIDs := filepath.Join(dir, "req_ids")
+	entry := stubEntry(t, echoProviderWith(echoOpts{
+		dim:        2,
+		status:     "passed",
+		spawnsPath: counter,
+		reqIDsPath: reqIDs,
+	}))
 	client := newClient(t, faceextract.Options{Entry: staticEntry(entry)})
 
 	for i := range 3 {
@@ -172,12 +207,15 @@ func TestExtractReusesProcess(t *testing.T) {
 			t.Fatalf("extract %d: %v", i, err)
 		}
 	}
-	data, err := os.ReadFile(counter)
-	if err != nil {
-		t.Fatalf("read spawn counter: %v", err)
-	}
-	if got := len(strings.TrimSpace(string(data))); got != 1 {
+	if got := countSpawns(t, counter); got != 1 {
 		t.Fatalf("provider spawned %d times, want 1 (idle reuse is the whole point)", got)
+	}
+	rawIDs, err := os.ReadFile(reqIDs)
+	if err != nil {
+		t.Fatalf("read request IDs: %v", err)
+	}
+	if got, want := strings.TrimSpace(string(rawIDs)), "1\n2\n3"; got != want {
+		t.Fatalf("request IDs = %q, want %q", got, want)
 	}
 }
 
@@ -214,12 +252,20 @@ func TestExtractMapsFailureCodes(t *testing.T) {
 func TestExtractRejectsMalformedFeatureDim(t *testing.T) {
 	for _, dim := range []int{0, 513} {
 		t.Run(fmt.Sprintf("dim=%d", dim), func(t *testing.T) {
-			entry := stubEntry(t, echoProvider(dim, "passed", ""))
+			spawns := filepath.Join(t.TempDir(), "spawns")
+			entry := stubEntry(t, echoProviderWith(echoOpts{
+				dim:        dim,
+				status:     "passed",
+				spawnsPath: spawns,
+			}))
 			client := newClient(t, faceextract.Options{Entry: staticEntry(entry)})
 
 			_, err := client.Extract(context.Background(), validFrame())
 			if !errors.Is(err, faceextract.ErrInternal) {
 				t.Fatalf("error = %v, want ErrInternal", err)
+			}
+			if got := countSpawns(t, spawns); got != 2 {
+				t.Fatalf("spawns = %d, want 2 (malformed feature dim must replace the child)", got)
 			}
 		})
 	}
@@ -228,8 +274,12 @@ func TestExtractRejectsMalformedFeatureDim(t *testing.T) {
 // TestExtractRejectsRequestIDMismatch pins the anti-misattribution rule: a reply
 // carrying someone else's id must never be accepted, even if it "looks" fine.
 func TestExtractRejectsRequestIDMismatch(t *testing.T) {
-	body := `#!/usr/bin/env python3
+	spawns := filepath.Join(t.TempDir(), "spawns")
+	body := fmt.Sprintf(`#!/usr/bin/env python3
 import json, struct, sys
+with open(%s, "a") as f:
+    f.write("x")
+    f.flush()
 while True:
     header = sys.stdin.buffer.read(28)
     if len(header) < 28:
@@ -240,13 +290,16 @@ while True:
     reply = {"request_id": 999, "status": "passed", "feature_dim": 2, "features": [0.1, 0.2]}
     sys.stdout.write(json.dumps(reply) + "\n")
     sys.stdout.flush()
-`
+`, strconv.Quote(spawns))
 	entry := stubEntry(t, body)
 	client := newClient(t, faceextract.Options{Entry: staticEntry(entry)})
 
 	_, err := client.Extract(context.Background(), validFrame())
 	if !errors.Is(err, faceextract.ErrInternal) {
 		t.Fatalf("error = %v, want ErrInternal (retried once, still mismatched)", err)
+	}
+	if got := countSpawns(t, spawns); got != 2 {
+		t.Fatalf("spawns = %d, want 2 (request_id mismatch must replace the child)", got)
 	}
 }
 
@@ -256,9 +309,9 @@ while True:
 func TestExtractRetriesOnceAfterCrash(t *testing.T) {
 	dir := t.TempDir()
 	spawns := filepath.Join(dir, "spawns")
-	body := `#!/usr/bin/env python3
+	body := fmt.Sprintf(`#!/usr/bin/env python3
 import json, struct, sys, os
-path = "` + spawns + `"
+path = %s
 n = 1
 if os.path.exists(path):
     n = int(open(path).read().strip()) + 1
@@ -274,7 +327,7 @@ reply = {"request_id": request_id, "status": "passed", "feature_dim": 2, "featur
 sys.stdout.write(json.dumps(reply) + "\n")
 sys.stdout.flush()
 sys.stdin.read()
-`
+`, strconv.Quote(spawns))
 	entry := stubEntry(t, body)
 	client := newClient(t, faceextract.Options{Entry: staticEntry(entry)})
 
@@ -299,15 +352,15 @@ sys.stdin.read()
 func TestExtractSecondFailureIsFinal(t *testing.T) {
 	dir := t.TempDir()
 	spawns := filepath.Join(dir, "spawns")
-	body := `#!/usr/bin/env python3
+	body := fmt.Sprintf(`#!/usr/bin/env python3
 import sys, os
-path = "` + spawns + `"
+path = %s
 n = 1
 if os.path.exists(path):
     n = int(open(path).read().strip()) + 1
 open(path, "w").write(str(n))
 sys.exit(7)
-`
+`, strconv.Quote(spawns))
 	entry := stubEntry(t, body)
 	client := newClient(t, faceextract.Options{Entry: staticEntry(entry)})
 
@@ -324,20 +377,22 @@ sys.exit(7)
 }
 
 // TestExtractTimeoutKillsProcessGroup is the resource-safety case: a hung child
-// holding a loaded model must be killed, not abandoned.
+// holding a loaded model must be killed and reaped, not abandoned.
 func TestExtractTimeoutKillsProcessGroup(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "pid")
-	body := `#!/usr/bin/env python3
+	body := fmt.Sprintf(`#!/usr/bin/env python3
 import os, sys, time
-open("` + pidFile + `", "w").write(str(os.getpid()))
+with open(%s, "w") as f:
+    f.write(str(os.getpid()))
+    f.flush()
 sys.stdin.buffer.read(28)
 time.sleep(60)
-`
+`, strconv.Quote(pidFile))
 	entry := stubEntry(t, body)
 	client := newClient(t, faceextract.Options{
 		Entry:          staticEntry(entry),
-		RequestTimeout: 300 * time.Millisecond,
+		RequestTimeout: 500 * time.Millisecond,
 	})
 
 	started := time.Now()
@@ -349,43 +404,36 @@ time.sleep(60)
 		t.Fatalf("timeout was not enforced, took %s", elapsed)
 	}
 
-	pidBytes, readErr := os.ReadFile(pidFile)
-	if readErr != nil {
-		t.Fatalf("read provider pid: %v", readErr)
-	}
-	pid, convErr := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
-	if convErr != nil {
-		t.Fatalf("parse pid: %v", convErr)
-	}
-	// 进程被 SIGKILL 后不应再存活（僵尸不算存活，-0 探测仍会成功直到被回收；
-	// 客户端会 Wait，所以这里应为「不存在」）。
+	pid := readPID(t, pidFile)
+	// 客户端必须完成 Wait 回收：僵尸进程也不能残留。
 	waitUntil(
 		t,
 		3*time.Second,
 		fmt.Sprintf("provider pid %d to disappear", pid),
 		func() bool {
-			return processAlive(pid) != nil || aliveIsZombie(pid)
+			return processAlive(pid) != nil
 		},
 	)
 }
 
-// TestExtractRejectsNonJSONStdout pins the "stdout is protocol only" rule: a package
-// that prints a debug line must be detected, not misparsed.
-func TestExtractRejectsNonJSONStdout(t *testing.T) {
-	body := `#!/usr/bin/env python3
-import sys
-header = sys.stdin.buffer.read(28)
-sys.stdin.buffer.read(0)
-sys.stdout.write("debug: model loaded from /tmp/x.onnx\n")
-sys.stdout.flush()
-sys.stdin.read()
-`
-	entry := stubEntry(t, body)
+// TestExtractInternalReplacesProcess confirms an INTERNAL failure replaces the
+// child once rather than retrying against the same process.
+func TestExtractInternalReplacesProcess(t *testing.T) {
+	spawns := filepath.Join(t.TempDir(), "spawns")
+	entry := stubEntry(t, echoProviderWith(echoOpts{
+		dim:        0,
+		status:     "failed",
+		code:       "INTERNAL",
+		spawnsPath: spawns,
+	}))
 	client := newClient(t, faceextract.Options{Entry: staticEntry(entry)})
 
 	_, err := client.Extract(context.Background(), validFrame())
 	if !errors.Is(err, faceextract.ErrInternal) {
 		t.Fatalf("error = %v, want ErrInternal", err)
+	}
+	if got := countSpawns(t, spawns); got != 2 {
+		t.Fatalf("spawns = %d, want 2 (INTERNAL must replace the child once)", got)
 	}
 }
 
@@ -422,21 +470,73 @@ func TestExtractRetiresOnExecutableChange(t *testing.T) {
 	}
 }
 
+// TestExtractRetiresOnExecutableChangeSameSizeAndMtime verifies inode tracking:
+// atomic rename replacement with identical byte size and identical mtime must
+// still replace the hot child process.
+func TestExtractRetiresOnExecutableChangeSameSizeAndMtime(t *testing.T) {
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "stub_provider")
+	spawns := filepath.Join(dir, "spawns")
+	fixedTime := time.Unix(1700000000, 0)
+
+	writeAtomic := func(tag string) {
+		tmp := filepath.Join(dir, "stub_provider.tmp")
+		content := echoProviderWith(echoOpts{
+			dim:        2,
+			status:     "passed",
+			spawnsPath: spawns,
+		}) + "# " + tag + "\n"
+		if err := os.WriteFile(tmp, []byte(content), 0o755); err != nil {
+			t.Fatalf("write temp provider: %v", err)
+		}
+		if err := os.Chtimes(tmp, fixedTime, fixedTime); err != nil {
+			t.Fatalf("chtimes temp provider: %v", err)
+		}
+		if err := os.Rename(tmp, entry); err != nil {
+			t.Fatalf("rename provider: %v", err)
+		}
+	}
+
+	writeAtomic("v1")
+	info1, err := os.Stat(entry)
+	if err != nil {
+		t.Fatalf("stat v1: %v", err)
+	}
+	client := newClient(t, faceextract.Options{Entry: staticEntry(entry)})
+	if _, err := client.Extract(context.Background(), validFrame()); err != nil {
+		t.Fatalf("first extract: %v", err)
+	}
+
+	writeAtomic("v2")
+	info2, err := os.Stat(entry)
+	if err != nil {
+		t.Fatalf("stat v2: %v", err)
+	}
+	if info1.Size() != info2.Size() || !info1.ModTime().Equal(info2.ModTime()) {
+		t.Fatalf("fixture must keep identical size/mtime: (%d,%v) vs (%d,%v)",
+			info1.Size(), info1.ModTime(), info2.Size(), info2.ModTime())
+	}
+
+	if _, err := client.Extract(context.Background(), validFrame()); err != nil {
+		t.Fatalf("extract after atomic replace: %v", err)
+	}
+	if got := countSpawns(t, spawns); got != 2 {
+		t.Fatalf("spawns = %d, want 2 (inode change with same size/mtime must replace process)", got)
+	}
+}
+
 // TestExtractIdleRetires keeps the memory curve: an unused client must not pin a
 // loaded model forever.
 func TestExtractIdleRetires(t *testing.T) {
 	dir := t.TempDir()
 	spawns := filepath.Join(dir, "spawns")
 	pidFile := filepath.Join(dir, "pid")
-	body := strings.Replace(
-		echoProvider(2, "passed", ""),
-		"import json, struct, sys",
-		"import json, struct, sys, os\n"+
-			"open('"+spawns+"', 'a').write('x')\n"+
-			"open('"+pidFile+"', 'w').write(str(os.getpid()))\n",
-		1,
-	)
-	entry := stubEntry(t, body)
+	entry := stubEntry(t, echoProviderWith(echoOpts{
+		dim:        2,
+		status:     "passed",
+		spawnsPath: spawns,
+		pidPath:    pidFile,
+	}))
 
 	client := newClient(t, faceextract.Options{
 		Entry:       staticEntry(entry),
@@ -557,13 +657,13 @@ func TestExtractFrameVerdictKeepsProcess(t *testing.T) {
 		t.Run(code, func(t *testing.T) {
 			dir := t.TempDir()
 			counter := filepath.Join(dir, "spawns")
-			body := strings.Replace(
-				echoProvider(0, "failed", code),
-				"import json, struct, sys",
-				"import json, struct, sys, os\nopen('"+counter+"', 'a').write('x')\n",
-				1,
-			)
-			client := newClient(t, faceextract.Options{Entry: staticEntry(stubEntry(t, body))})
+			entry := stubEntry(t, echoProviderWith(echoOpts{
+				dim:        0,
+				status:     "failed",
+				code:       code,
+				spawnsPath: counter,
+			}))
+			client := newClient(t, faceextract.Options{Entry: staticEntry(entry)})
 
 			for i := range 3 {
 				_, err := client.Extract(context.Background(), validFrame())
@@ -587,12 +687,12 @@ func TestExtractDesyncRetiresProcess(t *testing.T) {
 	dir := t.TempDir()
 	spawns := filepath.Join(dir, "spawns")
 	seq := filepath.Join(dir, "seq")
-	body := `#!/usr/bin/env python3
+	body := fmt.Sprintf(`#!/usr/bin/env python3
 import json, struct, sys, os
-with open("` + spawns + `", "a") as f:
+with open(%s, "a") as f:
     f.write("x")
     f.flush()
-path = "` + seq + `"
+path = %s
 n = 1
 if os.path.exists(path):
     n = int(open(path).read().strip()) + 1
@@ -609,7 +709,7 @@ while True:
         reply = {"request_id": request_id, "status": "passed", "feature_dim": 2, "features": [0.5, 0.5]}
         sys.stdout.write(json.dumps(reply) + "\n")
     sys.stdout.flush()
-`
+`, strconv.Quote(spawns), strconv.Quote(seq))
 	client := newClient(t, faceextract.Options{Entry: staticEntry(stubEntry(t, body))})
 
 	features, err := client.Extract(context.Background(), validFrame())
@@ -629,10 +729,14 @@ while True:
 func TestExtractCancellationIsNotRetried(t *testing.T) {
 	dir := t.TempDir()
 	spawns := filepath.Join(dir, "spawns")
-	body := `#!/usr/bin/env python3
+	pidFile := filepath.Join(dir, "pid")
+	body := fmt.Sprintf(`#!/usr/bin/env python3
 import json, struct, sys, os, time
-with open("` + spawns + `", "a") as f:
+with open(%s, "a") as f:
     f.write("x")
+    f.flush()
+with open(%s, "w") as f:
+    f.write(str(os.getpid()))
     f.flush()
 while True:
     header = sys.stdin.buffer.read(28)
@@ -641,7 +745,7 @@ while True:
     magic, request_id, w, h, stride, fmt, payload_len = struct.unpack("<7I", header)
     sys.stdin.buffer.read(payload_len)
     time.sleep(60)  # 永不回答：只有 ctx 到期能让这次请求结束
-`
+`, strconv.Quote(spawns), strconv.Quote(pidFile))
 	client := newClient(t, faceextract.Options{Entry: staticEntry(stubEntry(t, body))})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
@@ -659,6 +763,10 @@ while True:
 	if got := countSpawns(t, spawns); got != 1 {
 		t.Fatalf("spawns = %d, want 1 (a cancelled request must not be retried)", got)
 	}
+	pid := readPID(t, pidFile)
+	waitUntil(t, 3*time.Second, fmt.Sprintf("cancelled provider pid %d to disappear", pid), func() bool {
+		return processAlive(pid) != nil
+	})
 }
 
 // TestExtractAcceptsPaddedStride proves the stride field is honoured: a caller may
@@ -666,14 +774,12 @@ while True:
 func TestExtractAcceptsPaddedStride(t *testing.T) {
 	dir := t.TempDir()
 	strideFile := filepath.Join(dir, "stride")
-	body := strings.Replace(
-		echoProvider(2, "passed", ""),
-		"    payload = sys.stdin.buffer.read(payload_len)",
-		"    payload = sys.stdin.buffer.read(payload_len)\n"+
-			"    open('"+strideFile+"', 'w').write('%d,%d' % (stride, len(payload)))",
-		1,
-	)
-	client := newClient(t, faceextract.Options{Entry: staticEntry(stubEntry(t, body))})
+	entry := stubEntry(t, echoProviderWith(echoOpts{
+		dim:        2,
+		status:     "passed",
+		stridePath: strideFile,
+	}))
+	client := newClient(t, faceextract.Options{Entry: staticEntry(entry)})
 
 	const width, height, stride = uint32(8), uint32(6), uint32(8*3 + 4)
 	frame := faceextract.Frame{
@@ -700,13 +806,17 @@ func TestExtractAcceptsPaddedStride(t *testing.T) {
 // TestExtractRejectsOverlongReplyLine keeps a runaway provider from turning one stdout
 // line into unbounded host memory: the line cap must fire long before the timeout.
 func TestExtractRejectsOverlongReplyLine(t *testing.T) {
-	body := `#!/usr/bin/env python3
+	spawns := filepath.Join(t.TempDir(), "spawns")
+	body := fmt.Sprintf(`#!/usr/bin/env python3
 import sys
+with open(%s, "a") as f:
+    f.write("x")
+    f.flush()
 sys.stdin.buffer.read(28)
 sys.stdout.buffer.write(b"x" * (1024 * 1024))
 sys.stdout.buffer.flush()
 sys.stdin.read()
-`
+`, strconv.Quote(spawns))
 	client := newClient(t, faceextract.Options{Entry: staticEntry(stubEntry(t, body))})
 
 	started := time.Now()
@@ -717,6 +827,9 @@ sys.stdin.read()
 	if elapsed := time.Since(started); elapsed > 3*time.Second {
 		t.Fatalf("an overlong line must be rejected without waiting for the timeout, took %s", elapsed)
 	}
+	if got := countSpawns(t, spawns); got != 2 {
+		t.Fatalf("spawns = %d, want 2 (overlong line must replace the child)", got)
+	}
 }
 
 // TestCloseIsIdempotentAndStopsExtraction pins the lifecycle contract: Close twice is
@@ -724,14 +837,13 @@ sys.stdin.read()
 func TestCloseIsIdempotentAndStopsExtraction(t *testing.T) {
 	dir := t.TempDir()
 	spawns := filepath.Join(dir, "spawns")
-	body := strings.Replace(
-		echoProvider(2, "passed", ""),
-		"import json, struct, sys",
-		"import json, struct, sys, os\nopen('"+spawns+"', 'a').write('x')\n",
-		1,
-	)
+	entry := stubEntry(t, echoProviderWith(echoOpts{
+		dim:        2,
+		status:     "passed",
+		spawnsPath: spawns,
+	}))
 	client := faceextract.New(faceextract.Options{
-		Entry:          staticEntry(stubEntry(t, body)),
+		Entry:          staticEntry(entry),
 		RequestTimeout: 5 * time.Second,
 		IdleTimeout:    time.Minute,
 	})
@@ -972,25 +1084,189 @@ func TestExtractRetiresProcessWhenDotEnvChanges(t *testing.T) {
 	}
 }
 
+// TestExtractRetiresProcessOnDotEnvAddAndRemove verifies adding a .env file to a
+// child started without one and deleting an existing .env both force a respawn.
+func TestExtractRetiresProcessOnDotEnvAddAndRemove(t *testing.T) {
+	keys := []string{"ZHULONG_MIN_FACE_QUALITY"}
+	t.Setenv("ZHULONG_MIN_FACE_QUALITY", "")
+
+	probeDir := t.TempDir()
+	envOut := filepath.Join(probeDir, "env.json")
+	spawns := filepath.Join(probeDir, "spawns")
+	entry := stubEntry(t, envProbeProvider(envOut, spawns, keys))
+	envPath := filepath.Join(filepath.Dir(entry), ".env")
+
+	client := newClient(t, faceextract.Options{Entry: staticEntry(entry)})
+
+	// 1. No .env initially.
+	if _, err := client.Extract(context.Background(), validFrame()); err != nil {
+		t.Fatalf("initial Extract: %v", err)
+	}
+	if got := readObservedEnv(t, envOut)["ZHULONG_MIN_FACE_QUALITY"]; got != "" {
+		t.Fatalf("initial env = %q, want empty", got)
+	}
+	if got := countSpawns(t, spawns); got != 1 {
+		t.Fatalf("spawns = %d, want 1", got)
+	}
+
+	// 2. Add .env while child is hot.
+	if err := os.WriteFile(envPath, []byte("ZHULONG_MIN_FACE_QUALITY=0.42\n"), 0o644); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	if _, err := client.Extract(context.Background(), validFrame()); err != nil {
+		t.Fatalf("Extract after .env add: %v", err)
+	}
+	if got := readObservedEnv(t, envOut)["ZHULONG_MIN_FACE_QUALITY"]; got != "0.42" {
+		t.Fatalf("env after add = %q, want 0.42", got)
+	}
+	if got := countSpawns(t, spawns); got != 2 {
+		t.Fatalf("spawns after add = %d, want 2", got)
+	}
+
+	// 3. Remove .env while child is hot.
+	if err := os.Remove(envPath); err != nil {
+		t.Fatalf("remove .env: %v", err)
+	}
+	if _, err := client.Extract(context.Background(), validFrame()); err != nil {
+		t.Fatalf("Extract after .env remove: %v", err)
+	}
+	if got := readObservedEnv(t, envOut)["ZHULONG_MIN_FACE_QUALITY"]; got != "" {
+		t.Fatalf("env after remove = %q, want empty", got)
+	}
+	if got := countSpawns(t, spawns); got != 3 {
+		t.Fatalf("spawns after remove = %d, want 3", got)
+	}
+}
+
+// TestExtractQueuedCallerRespectsContext verifies a waiter blocked behind an
+// in-flight request exits promptly when its own ctx expires.
+func TestExtractQueuedCallerRespectsContext(t *testing.T) {
+	dir := t.TempDir()
+	startedFile := filepath.Join(dir, "started")
+	body := fmt.Sprintf(`#!/usr/bin/env python3
+import json, struct, sys, time
+while True:
+    header = sys.stdin.buffer.read(28)
+    if len(header) < 28:
+        break
+    magic, request_id, w, h, stride, fmt_code, payload_len = struct.unpack("<7I", header)
+    sys.stdin.buffer.read(payload_len)
+    with open(%s, "w") as f:
+        f.write("1")
+        f.flush()
+    time.sleep(0.6)
+    reply = {"request_id": request_id, "status": "passed", "feature_dim": 2, "features": [0.1, 0.2]}
+    sys.stdout.write(json.dumps(reply) + "\n")
+    sys.stdout.flush()
+`, strconv.Quote(startedFile))
+	client := newClient(t, faceextract.Options{Entry: staticEntry(stubEntry(t, body))})
+
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := client.Extract(context.Background(), validFrame())
+		firstErr <- err
+	}()
+
+	waitUntil(t, 3*time.Second, "first request to reach child", func() bool {
+		_, err := os.Stat(startedFile)
+		return err == nil
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	queuedStart := time.Now()
+	_, err := client.Extract(ctx, validFrame())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued extract err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(queuedStart); elapsed > 400*time.Millisecond {
+		t.Fatalf("queued extract ignored ctx deadline, waited %s", elapsed)
+	}
+	if err := <-firstErr; err != nil {
+		t.Fatalf("first extract failed: %v", err)
+	}
+}
+
+// TestExtractConcurrentAndCloseInFlight exercises concurrency-1 serialization and
+// Close() while a request is in flight under -race.
+func TestExtractConcurrentAndCloseInFlight(t *testing.T) {
+	dir := t.TempDir()
+	spawns := filepath.Join(dir, "spawns")
+	entry := stubEntry(t, echoProviderWith(echoOpts{
+		dim:        2,
+		status:     "passed",
+		spawnsPath: spawns,
+	}))
+	client := faceextract.New(faceextract.Options{
+		Entry:          staticEntry(entry),
+		RequestTimeout: 5 * time.Second,
+		IdleTimeout:    time.Minute,
+	})
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := client.Extract(context.Background(), validFrame())
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent extract failed: %v", err)
+		}
+	}
+	if got := countSpawns(t, spawns); got != 1 {
+		t.Fatalf("concurrent extracts spawned %d processes, want 1", got)
+	}
+
+	// Start a slow request and call Close() while it is in flight.
+	slowStarted := filepath.Join(dir, "slow_started")
+	slowBody := fmt.Sprintf(`#!/usr/bin/env python3
+import json, struct, sys, time
+header = sys.stdin.buffer.read(28)
+magic, request_id, w, h, stride, fmt_code, payload_len = struct.unpack("<7I", header)
+sys.stdin.buffer.read(payload_len)
+with open(%s, "w") as f:
+    f.write("1")
+    f.flush()
+time.sleep(0.25)
+reply = {"request_id": request_id, "status": "passed", "feature_dim": 2, "features": [0.3, 0.4]}
+sys.stdout.write(json.dumps(reply) + "\n")
+sys.stdout.flush()
+`, strconv.Quote(slowStarted))
+	slowClient := faceextract.New(faceextract.Options{
+		Entry:          staticEntry(stubEntry(t, slowBody)),
+		RequestTimeout: 5 * time.Second,
+		IdleTimeout:    time.Minute,
+	})
+	extractErr := make(chan error, 1)
+	go func() {
+		_, err := slowClient.Extract(context.Background(), validFrame())
+		extractErr <- err
+	}()
+	waitUntil(t, 3*time.Second, "slow request to start", func() bool {
+		_, err := os.Stat(slowStarted)
+		return err == nil
+	})
+	if err := slowClient.Close(); err != nil {
+		t.Fatalf("close during in-flight request: %v", err)
+	}
+	if err := <-extractErr; err != nil {
+		t.Fatalf("in-flight request should finish cleanly before Close returns, got %v", err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("close client: %v", err)
+	}
+}
+
 // processAlive reports whether pid still exists (zombies count as existing).
 func processAlive(pid int) error {
 	return syscall.Kill(pid, 0)
-}
-
-// aliveIsZombie reads /proc/<pid>/stat and reports whether the process is a zombie:
-// after a SIGKILL the child stays visible until someone reaps it, and the client
-// reaps it, so a lingering zombie would mean our own Wait is broken.
-func aliveIsZombie(pid int) bool {
-	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return false
-	}
-	closeParen := strings.LastIndexByte(string(raw), ')')
-	if closeParen < 0 || closeParen+2 >= len(raw) {
-		return false
-	}
-	fields := strings.Fields(string(raw[closeParen+2:]))
-	return len(fields) > 0 && fields[0] == "Z"
 }
 
 func countSpawns(t *testing.T, path string) int {

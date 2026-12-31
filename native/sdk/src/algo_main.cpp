@@ -489,11 +489,13 @@ namespace detail
                 return 5;
             }
 
+            const uint64_t expected_payload_len =
+                static_cast<uint64_t>(header.stride) * static_cast<uint64_t>(header.height);
             const bool header_valid = header.magic == kExtractFrameMagic &&
                                       header.width > 0 && header.height > 0 &&
                                       header.width <= kExtractMaxDimension && header.height <= kExtractMaxDimension &&
                                       header.stride >= header.width * 3 &&
-                                      header.payload_len == header.stride * header.height;
+                                      static_cast<uint64_t>(header.payload_len) == expected_payload_len;
             if (!header_valid)
             {
                 emit_extract_failure(header.request_id, "INVALID_INPUT", "malformed frame header");

@@ -34,6 +34,7 @@ type PinnedProcess struct {
 	done chan struct{}
 
 	mu      sync.RWMutex
+	reaped  bool
 	waitErr error
 }
 
@@ -63,7 +64,15 @@ func StartPinned(cmd *exec.Cmd) (*PinnedProcess, error) {
 			close(p.done)
 			return
 		}
+		p.pid = cmd.Process.Pid
 		started <- nil
+		// Wait without reaping first so we can flip p.reaped under the write lock
+		// after all in-flight SignalGroup callers exit RLock, ensuring cmd.Wait
+		// never releases a PID while syscall.Kill(-pid, sig) could still run.
+		waitExitWithoutReap(p.pid)
+		p.mu.Lock()
+		p.reaped = true
+		p.mu.Unlock()
 		waitErr := cmd.Wait()
 		p.mu.Lock()
 		p.waitErr = waitErr
@@ -75,7 +84,6 @@ func StartPinned(cmd *exec.Cmd) (*PinnedProcess, error) {
 	if err := <-started; err != nil {
 		return nil, err
 	}
-	p.pid = cmd.Process.Pid
 	return p, nil
 }
 
@@ -100,6 +108,11 @@ func (p *PinnedProcess) Err() error {
 // gone. ESRCH is reported as-is so callers can treat "already gone" distinctly
 // from a real failure.
 func (p *PinnedProcess) SignalGroup(sig syscall.Signal) error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.reaped {
+		return syscall.ESRCH
+	}
 	return syscall.Kill(-p.pid, sig)
 }
 

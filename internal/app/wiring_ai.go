@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"time"
 
@@ -169,8 +171,29 @@ type personOut struct {
 	Store           *person.Store
 	Service         *person.Service
 	Lifecycle       personLifecycle
+	ExtractorCloser io.Closer
 	ProtectedRoutes RouteRegistrar
 	UploadRoutes    RouteRegistrar
+}
+
+type personLifecycleWithExtractor struct {
+	inner     personLifecycle
+	extractor io.Closer
+}
+
+func (l personLifecycleWithExtractor) Start(ctx context.Context) error {
+	return l.inner.Start(ctx)
+}
+
+func (l personLifecycleWithExtractor) Stop(ctx context.Context) error {
+	var err error
+	if l.inner != nil {
+		err = l.inner.Stop(ctx)
+	}
+	if l.extractor != nil {
+		err = errors.Join(err, l.extractor.Close())
+	}
+	return err
 }
 
 type personParams struct {
@@ -199,7 +222,7 @@ func providePerson(p personParams) (personOut, error) {
 	// client pinned to one path would keep enrolling with the old model.
 	rt := newAlgorithmRuntime(p.Config.DataDir)
 	providerID := p.Config.ExtractorAlgorithm
-	extractor := &faceFeatureExtractorAdapter{client: faceextract.New(faceextract.Options{
+	extractor := newFaceFeatureExtractorAdapter(faceextract.New(faceextract.Options{
 		Logger: p.Logger,
 		Entry: func(ctx context.Context) (string, error) {
 			installed, err := p.AlgStore.GetAlgorithm(ctx, providerID)
@@ -208,7 +231,7 @@ func providePerson(p personParams) (personOut, error) {
 			}
 			return algorunner.ResolveEntry(rt.PackageDir(installed.ID, installed.Version), installed.ID)
 		},
-	})}
+	}))
 	notifier := &personGalleryAdapter{broadcaster: p.Broadcaster}
 	keyBackfiller := &personKeyBackfillerAdapter{store: p.RecordStore}
 
@@ -233,12 +256,13 @@ func providePerson(p personParams) (personOut, error) {
 		&supervisorGallerySyncAdapter{service: comp.Service},
 		p.Broadcaster,
 	); err != nil {
-		return personOut{}, fmt.Errorf("attach gallery sync: %w", err)
+		return personOut{}, errors.Join(fmt.Errorf("attach gallery sync: %w", err), extractor.Close())
 	}
 	return personOut{
 		Store:           comp.Store,
 		Service:         comp.Service,
-		Lifecycle:       comp.Lifecycle,
+		Lifecycle:       personLifecycleWithExtractor{inner: comp.Lifecycle, extractor: extractor},
+		ExtractorCloser: extractor,
 		ProtectedRoutes: comp.ProtectedRoutes,
 		UploadRoutes:    comp.UploadRoutes,
 	}, nil

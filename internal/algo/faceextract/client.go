@@ -12,7 +12,7 @@
 //
 // The child is reused while idle (model load is the expensive part) but it is *not*
 // a long-lived plugin: across the boundary there are only frame bytes and JSON
-// lines. See docs/design §11 of the algorithm-package-blackbox task.
+// lines. See .trellis/tasks/archive/2026-11/10-24-algo-package-blackbox-exe/design.md §11.
 package faceextract
 
 import (
@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,7 +145,8 @@ type Frame struct {
 	Pixels []byte
 }
 
-// Options configures a Client. Zero values are filled from DefaultOptions.
+// Options configures a Client. Zero values are filled from DefaultRequestTimeout,
+// DefaultIdleTimeout, and idleTimeoutFromEnv.
 type Options struct {
 	// Entry resolves the provider package's executable. It is a function, not a
 	// path, because the provider can be upgraded, rolled back or reinstalled while
@@ -168,13 +170,13 @@ type Options struct {
 // process.
 //
 // Serialisation is not a compromise: the retired loader held a mutex around every
-// extraction too, so a single child is semantically equivalent. Queueing is bounded
-// by RequestTimeout, never by unbounded spawning.
+// extraction too, so a single child is semantically equivalent. Waiting in the queue
+// respects the caller's context deadline/cancellation.
 type Client struct {
 	opts Options
 	log  *zap.Logger
 
-	mu       sync.Mutex // serialises requests and idle-timer decisions
+	gate     chan struct{} // capacity-1 token serialising requests and idle-timer decisions
 	proc     *proc
 	lastUsed time.Time
 	closed   bool // set by Close; a closed client must not spawn an unreaped child
@@ -237,11 +239,29 @@ func New(opts Options) *Client {
 	c := &Client{
 		opts:       opts,
 		log:        logger,
+		gate:       make(chan struct{}, 1),
 		reaperStop: make(chan struct{}),
 		reaperDone: make(chan struct{}),
 	}
 	go c.reapIdleLoop()
 	return c
+}
+
+func (c *Client) acquireGate(ctx context.Context) error {
+	select {
+	case c.gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return callerGone(ctx.Err())
+	}
+}
+
+func (c *Client) lockGate() {
+	c.gate <- struct{}{}
+}
+
+func (c *Client) unlockGate() {
+	<-c.gate
 }
 
 // Extract returns the normalised feature vector of the most prominent face in f.
@@ -254,9 +274,14 @@ func (c *Client) Extract(ctx context.Context, f Frame) ([]float32, error) {
 	if err := validateFrame(f); err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, callerGone(err)
+	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := c.acquireGate(ctx); err != nil {
+		return nil, err
+	}
+	defer c.unlockGate()
 
 	if c.closed {
 		// Spawning here would leak a child that no reaper is left to retire.
@@ -281,10 +306,13 @@ func (c *Client) Extract(ctx context.Context, f Frame) ([]float32, error) {
 		}
 		lastErr = err
 
-		// Only a desynced stream needs a fresh process. A frame-level verdict means the
-		// child answered correctly and is still healthy; killing it there would charge
-		// the next frame another cold start.
-		if errors.Is(err, errProtocolDesync) || errors.Is(err, errCallerCancelled) {
+		// Only a desynced stream (or cancelled caller) needs a fresh process. A
+		// frame-level verdict means the child answered correctly and is still healthy;
+		// killing it there would charge the next frame another cold start.
+		switch {
+		case errors.Is(err, errCallerCancelled):
+			c.discardLocked(p, "caller cancelled")
+		case errors.Is(err, errProtocolDesync):
 			c.discardLocked(p, "protocol desync")
 		}
 
@@ -294,7 +322,7 @@ func (c *Client) Extract(ctx context.Context, f Frame) ([]float32, error) {
 			return nil, err
 		}
 	}
-	return nil, fmt.Errorf("%w: %v", ErrInternal, lastErr)
+	return nil, lastErr
 }
 
 // Close retires the provider process and stops the idle reaper. It is safe to call
@@ -305,8 +333,8 @@ func (c *Client) Close() error {
 		close(c.reaperStop)
 		<-c.reaperDone
 	})
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.lockGate()
+	defer c.unlockGate()
 	c.closed = true
 	if c.proc != nil {
 		c.discardLocked(c.proc, "client closed")
@@ -323,7 +351,7 @@ func (c *Client) ensureProcess(ctx context.Context) (*proc, error) {
 	}
 	finger, err := fingerprintOf(entry)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrEntry, err)
+		return nil, fmt.Errorf("%w: %w", ErrEntry, err)
 	}
 	envPath := filepath.Join(filepath.Dir(entry), algorunner.EnvFileName)
 	envFinger := optionalFingerprintOf(envPath)
@@ -374,7 +402,7 @@ func (c *Client) resolveEntry(ctx context.Context) (string, error) {
 	}
 	entry, err := c.opts.Entry(ctx)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrEntry, err)
+		return "", fmt.Errorf("%w: %w", ErrEntry, err)
 	}
 	return entry, nil
 }
@@ -403,7 +431,7 @@ func (c *Client) spawn(entry string, finger, envFinger fileFingerprint) (*proc, 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		// Nothing owns stdin yet: without this close the fd outlives the spawn attempt.
-		closePipeBestEffort(stdin)
+		closePipeBestEffort(c.log, stdin, "stdin")
 		return nil, fmt.Errorf("%w: stdout pipe: %v", ErrInternal, err)
 	}
 	// stderr is inherited on purpose: package logs go to the host's stderr already
@@ -438,12 +466,19 @@ func (c *Client) roundTrip(ctx context.Context, p *proc, f Frame) ([]float32, er
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
-	// Abort the round trip when the caller goes away, instead of holding the lock
-	// (and the child) for the full timeout.
+	// Abort the round trip when the caller goes away, instead of holding the gate
+	// (and the child) for the full timeout. Wait for an already-started callback so
+	// it cannot signal a process after roundTrip returns to discardLocked/Wait.
+	afterDone := make(chan struct{})
 	stopWatch := context.AfterFunc(ctx, func() {
-		killGroupBestEffort(p.cmd)
+		defer close(afterDone)
+		killGroupBestEffort(c.log, p.cmd)
 	})
-	defer stopWatch()
+	defer func() {
+		if !stopWatch() {
+			<-afterDone
+		}
+	}()
 
 	started := time.Now()
 	if err := writeFrame(p.stdin, requestID, f); err != nil {
@@ -454,7 +489,7 @@ func (c *Client) roundTrip(ctx context.Context, p *proc, f Frame) ([]float32, er
 	if err != nil {
 		if errors.Is(err, errDeadlineExceeded) {
 			// A hung child still holds the model; only a group kill frees it.
-			killGroupBestEffort(p.cmd)
+			killGroupBestEffort(c.log, p.cmd)
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				// The budget came from the caller going away, not from the child stalling.
 				return nil, callerGone(ctxErr)
@@ -531,13 +566,13 @@ func (c *Client) reapIdleLoop() {
 		case <-ticker.C:
 		}
 
-		c.mu.Lock()
-		// The mutex is the whole story: a request in flight holds it, so reaching
+		c.lockGate()
+		// The gate token is the whole story: a request in flight holds it, so reaching
 		// this line means the client really is idle right now.
 		if c.proc != nil && time.Since(c.lastUsed) >= c.opts.IdleTimeout {
 			c.discardLocked(c.proc, "idle timeout")
 		}
-		c.mu.Unlock()
+		c.unlockGate()
 	}
 }
 
@@ -549,7 +584,7 @@ func idleTimeoutFromEnv() time.Duration {
 		return DefaultIdleTimeout
 	}
 	seconds, err := strconv.Atoi(raw)
-	if err != nil || seconds <= 0 {
+	if err != nil || seconds <= 0 || int64(seconds) > int64(math.MaxInt64/time.Second) {
 		return DefaultIdleTimeout
 	}
 	return time.Duration(seconds) * time.Second
@@ -576,7 +611,7 @@ func roundTripFailure(ctx context.Context, stage string, err error) error {
 // carries errCallerCancelled so Extract knows a retry would be pure waste.
 func callerGone(err error) error {
 	return fmt.Errorf(
-		"%w: %w: %v",
+		"%w: %w: %w",
 		ErrInternal,
 		errCallerCancelled,
 		err,
@@ -648,9 +683,9 @@ func startFailure(err error) error {
 	case errors.Is(err, fs.ErrNotExist),
 		errors.Is(err, fs.ErrPermission),
 		errors.Is(err, syscall.ENOEXEC):
-		return fmt.Errorf("%w: start provider: %v", ErrEntry, err)
+		return fmt.Errorf("%w: start provider: %w", ErrEntry, err)
 	default:
-		return fmt.Errorf("%w: start provider: %v", ErrInternal, err)
+		return fmt.Errorf("%w: start provider: %w", ErrInternal, err)
 	}
 }
 
@@ -709,9 +744,17 @@ func parseReply(line string, wantRequestID uint32) ([]float32, error) {
 		)
 	}
 	if r.Status != "passed" {
-		// A reply that echoes our id is in sync: the child answered this request. The
-		// code decides what to tell the caller, never whether the child is replaced —
-		// a "no face" verdict must leave the hot process alone.
+		if r.Status != "failed" {
+			return nil, fmt.Errorf(
+				"%w: %w: provider returned unknown status %q",
+				ErrInternal,
+				errProtocolDesync,
+				r.Status,
+			)
+		}
+		// A "failed" reply that echoes our id is in sync: the child answered this request.
+		// Known frame-level codes leave the hot process alone; INTERNAL/unknown codes
+		// mark a desync so the single retry uses a fresh process.
 		detail := r.Error
 		if detail == "" {
 			detail = r.Status
@@ -746,7 +789,7 @@ func failureForCode(code, detail string) error {
 	case "MULTIPLE_FACES":
 		return fmt.Errorf("%w: %s", ErrAmbiguous, detail)
 	default:
-		return fmt.Errorf("%w: %s", ErrInternal, detail)
+		return fmt.Errorf("%w: %w: %s", ErrInternal, errProtocolDesync, detail)
 	}
 }
 
@@ -772,7 +815,15 @@ func validateFrame(f Frame) error {
 			f.Width*3,
 		)
 	}
-	if want := uint64(stride) * uint64(f.Height); uint64(len(f.Pixels)) != want {
+	want := uint64(stride) * uint64(f.Height)
+	if want > math.MaxUint32 {
+		return fmt.Errorf(
+			"%w: payload size %d exceeds uint32 protocol limit",
+			ErrInvalidArgument,
+			want,
+		)
+	}
+	if uint64(len(f.Pixels)) != want {
 		return fmt.Errorf(
 			"%w: payload is %d bytes, want %d",
 			ErrInvalidArgument,
@@ -798,40 +849,28 @@ func fingerprintOf(path string) (fileFingerprint, error) {
 	if err != nil {
 		return fileFingerprint{}, err
 	}
-	stat, ok := info.Sys().(interface {
-		Dev() uint64
-		Ino() uint64
-	})
-	if !ok {
-		return fileFingerprint{size: info.Size(), mtime: info.ModTime().UnixNano()}, nil
-	}
-	return fileFingerprint{
-		dev:   stat.Dev(),
-		ino:   stat.Ino(),
-		size:  info.Size(),
-		mtime: info.ModTime().UnixNano(),
-	}, nil
+	return fileFingerprintFromInfo(info), nil
 }
 
-// closePipeBestEffort closes an io.Closer (e.g. pipe) during failure cleanup.
-// AGENTS.md forbids swallowing errors with `_ = fn()`, so this makes intentional
-// drops explicit.
-func closePipeBestEffort(c io.Closer) {
+func closePipeBestEffort(log *zap.Logger, c io.Closer, name string) {
 	if c == nil {
 		return
 	}
-	if err := c.Close(); err != nil {
-		// Intentionally ignored — handle cleanup on failure path.
+	if err := c.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		log.Debug("close provider pipe on spawn failure", zap.String("pipe", name), zap.Error(err))
 	}
 }
 
-// killGroupBestEffort signals a process group to terminate. Any error is intentionally
-// non-actionable because the process may have already exited.
-func killGroupBestEffort(cmd *algorunner.PinnedProcess) {
+func killGroupBestEffort(log *zap.Logger, cmd *algorunner.PinnedProcess) {
 	if cmd == nil {
 		return
 	}
+	select {
+	case <-cmd.Done():
+		return
+	default:
+	}
 	if err := cmd.KillGroup(); err != nil {
-		// Intentionally ignored — process may have already exited.
+		log.Debug("kill provider process group", zap.Int("pid", cmd.PID()), zap.Error(err))
 	}
 }

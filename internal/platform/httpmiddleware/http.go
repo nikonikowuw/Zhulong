@@ -247,6 +247,7 @@ func MaxBodyLimitWithLimitAndCode(limit int64, errorCode string) gin.HandlerFunc
 					nil,
 				),
 			)
+			c.Abort()
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)

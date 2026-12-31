@@ -123,6 +123,119 @@ func TestExifOrientation(t *testing.T) {
 	}
 }
 
+func makeAPP1Segment(payload []byte) []byte {
+	seg := []byte{0xff, 0xe1, 0, 0}
+	binary.BigEndian.PutUint16(seg[2:4], uint16(len(payload)+2))
+	return append(seg, payload...)
+}
+
+func makeTIFFOrientation(order binary.ByteOrder, orientation uint16, count uint32, fieldType uint16) []byte {
+	tiff := make([]byte, 8+2+12+4)
+	if order == binary.LittleEndian {
+		copy(tiff[0:2], "II")
+	} else {
+		copy(tiff[0:2], "MM")
+	}
+	order.PutUint16(tiff[2:4], 42)
+	order.PutUint32(tiff[4:8], 8)
+	order.PutUint16(tiff[8:10], 1)
+	order.PutUint16(tiff[10:12], 0x0112)
+	order.PutUint16(tiff[12:14], fieldType)
+	order.PutUint32(tiff[14:18], count)
+	order.PutUint16(tiff[18:20], orientation)
+	return tiff
+}
+
+func TestExifOrientation_EdgeCases(t *testing.T) {
+	img := checkerImage()
+	raw := encodeTestJPEG(t, img)
+
+	buildJPEG := func(segments ...[]byte) []byte {
+		out := make([]byte, 0, len(raw)+64)
+		out = append(out, raw[:2]...)
+		for _, seg := range segments {
+			out = append(out, seg...)
+		}
+		return append(out, raw[2:]...)
+	}
+
+	t.Run("big-endian TIFF orientation", func(t *testing.T) {
+		payload := append([]byte("Exif\x00\x00"), makeTIFFOrientation(binary.BigEndian, 6, 1, 3)...)
+		data := buildJPEG(makeAPP1Segment(payload))
+		if got := exifOrientation(data); got != 6 {
+			t.Fatalf("got %d, want 6", got)
+		}
+	})
+
+	t.Run("JPEG 0xFF fill bytes before APP1", func(t *testing.T) {
+		payload := append([]byte("Exif\x00\x00"), makeTIFFOrientation(binary.BigEndian, 8, 1, 3)...)
+		app1 := append([]byte{0xff, 0xff, 0xff}, makeAPP1Segment(payload)...)
+		data := buildJPEG(app1)
+		if got := exifOrientation(data); got != 8 {
+			t.Fatalf("got %d, want 8", got)
+		}
+	})
+
+	t.Run("SHORT count != 1 is rejected", func(t *testing.T) {
+		payload := append([]byte("Exif\x00\x00"), makeTIFFOrientation(binary.LittleEndian, 8, 3, 3)...)
+		data := buildJPEG(makeAPP1Segment(payload))
+		if got := exifOrientation(data); got != 1 {
+			t.Fatalf("got %d, want 1", got)
+		}
+	})
+
+	t.Run("malformed TIFF magic and wrong field type", func(t *testing.T) {
+		badMagic := append([]byte("Exif\x00\x00"), []byte{'I', 'I', 0, 0, 8, 0, 0, 0}...)
+		if got := exifOrientation(buildJPEG(makeAPP1Segment(badMagic))); got != 1 {
+			t.Fatalf("bad magic got %d, want 1", got)
+		}
+		wrongType := append([]byte("Exif\x00\x00"), makeTIFFOrientation(binary.LittleEndian, 6, 1, 4)...)
+		if got := exifOrientation(buildJPEG(makeAPP1Segment(wrongType))); got != 1 {
+			t.Fatalf("wrong type got %d, want 1", got)
+		}
+	})
+
+	t.Run("multiple APP1: XMP and malformed Exif before valid Exif", func(t *testing.T) {
+		xmp := makeAPP1Segment([]byte("http://ns.adobe.com/xap/1.0/\x00<x/>"))
+		badExif := makeAPP1Segment([]byte("Exif\x00\x00short"))
+		goodExif := makeAPP1Segment(append([]byte("Exif\x00\x00"), makeTIFFOrientation(binary.LittleEndian, 3, 1, 3)...))
+		if got := exifOrientation(buildJPEG(xmp, badExif, goodExif)); got != 3 {
+			t.Fatalf("got %d, want 3", got)
+		}
+	})
+
+	t.Run("explicit orientation 1 is not overridden by later APP1", func(t *testing.T) {
+		first := makeAPP1Segment(append([]byte("Exif\x00\x00"), makeTIFFOrientation(binary.LittleEndian, 1, 1, 3)...))
+		second := makeAPP1Segment(append([]byte("Exif\x00\x00"), makeTIFFOrientation(binary.LittleEndian, 6, 1, 3)...))
+		if got := exifOrientation(buildJPEG(first, second)); got != 1 {
+			t.Fatalf("got %d, want 1", got)
+		}
+	})
+
+	t.Run("huge ifdOffset does not panic", func(t *testing.T) {
+		tiff := []byte{'I', 'I', 42, 0, 0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0}
+		if got, found := parseTIFFOrientation(tiff); got != 1 || found {
+			t.Fatalf("got (%d, %v), want (1, false)", got, found)
+		}
+	})
+}
+
+func TestPackRGB24_NonZeroBoundsMin(t *testing.T) {
+	img := image.NewRGBA(image.Rect(5, 7, 7, 10)) // 2x3 starting at (5,7)
+	img.SetRGBA(5, 7, color.RGBA{R: 11, G: 22, B: 33, A: 255})
+	img.SetRGBA(6, 9, color.RGBA{R: 44, G: 55, B: 66, A: 255})
+
+	dst := make([]byte, 2*3*3)
+	packRGB24(img, 1, dst)
+	if got := [3]byte{dst[0], dst[1], dst[2]}; got != [3]byte{11, 22, 33} {
+		t.Fatalf("top-left pixel = %v, want [11 22 33]", got)
+	}
+	last := (2*2 + 1) * 3
+	if got := [3]byte{dst[last], dst[last+1], dst[last+2]}; got != [3]byte{44, 55, 66} {
+		t.Fatalf("bottom-right pixel = %v, want [44 55 66]", got)
+	}
+}
+
 func TestPackRGB24_AppliesExifOrientation(t *testing.T) {
 	img := checkerImage() // 2x3，像素唯一
 
@@ -233,7 +346,7 @@ func TestDecodeToRGB24_AnimatedWebPFailsClosed(t *testing.T) {
 // TestDecodeToRGB24_RejectsOversizedBeforeFullDecode 用「只有 IHDR 的 PNG」证明
 // 超限图在完整解码之前就被拒绝：否则 20000x20000 会先吃掉约 1.2GB 才被拦下。
 func TestDecodeToRGB24_RejectsOversizedBeforeFullDecode(t *testing.T) {
-	header := pngHeader(20000, 20000)
+	header := pngHeader(MaxImageDimension+1, MaxImageDimension+1)
 	if _, _, _, err := DecodeToRGB24(header); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("want ErrInvalidArgument on oversized image header, got %v", err)
 	}

@@ -4,7 +4,7 @@
 >
 > - 公开纯 C ABI：`native/include/Zhulong/engine.h`、`native/tests/engine_abi_test.c`
 > - Go 桥接包：`internal/engine/`（`engine.go`、`handle_lease.go`、`probe.go`、`broker.go`、`stream.go`、`subscription.go`、`ai_subscription.go`、`queue_core.go`、`clip.go`）
-> - 离线特征提取：`internal/algo/faceextract/`（`decode.go`）
+> - 离线特征提取：`internal/algo/faceextract/`（`client.go`、`decode.go`）
 
 ---
 
@@ -41,11 +41,11 @@
 
 ## 4. 单次人脸特征提取（`internal/algo/faceextract`，离线子进程协议）
 
-> 宿主不装载算法二进制，与包可执行文件通过 `<entry> --extract-feature` 通信（Go 侧解码 + EXIF 归一化，跨边界仅裸 RGB24 像素；`[person].extractor_algorithm` 每次请求解析最新安装版本）。
+> 宿主不装载算法二进制，与包可执行文件通过 `<entry> --extract-feature` 通信（Go 侧解码 + EXIF 归一化，跨边界支持裸 RGB24/BGR24 像元；`[person].extractor_algorithm` 每次请求解析最新安装版本）。
 
-- **协议**：stdin 28 字节小端 `"ZLFE"` 头 + 裸像元；stdout 逐行 JSON（单行上限 256 KiB）；stderr 打日志；exit 0 = 正常 EOF，exit 5 = 能力缺失/流截断。
+- **协议**：stdin 28 字节小端 `"ZLFE"` 头 + 裸像元（`payload_len` 经 `uint64` 校验且上限 `math.MaxUint32`）；stdout 逐行 JSON（单行上限 256 KiB）；stderr 打日志；exit 0 = 正常 EOF，exit 5 = 能力缺失/流截断。
 - **⚠️ 隔离厂商 stdout 噪声**：`librga` 等库初始化会向 stdout 打印版本行导致 `errProtocolDesync`；骨架 `install_protocol_channel()` 须先 dup 专用协议 fd 再把 fd1 重定向到 stderr。
 - **弱符号**：`zhulong_face_extract_feature` 必须来自包**直接编译**的源文件（搬进 `.a` 会静默消失）。
-- **Fail-Closed 绝不写零向量**：帧级错误（`NO_FACE_DETECTED` / `MULTIPLE_FACES` / `INVALID_INPUT`）**不换进程、不退出**；仅流失步（写/读错、超时、非 JSON、`request_id` 错配、维度非 1..512）杀进程组 → 重建 → **仅重试 1 次**；调用方 ctx 取消不重试。
-- **进程生命周期**：并发 1、一问一答；空闲超时回收（`ZHONG_FACE_PLUGIN_IDLE_TIMEOUT_SEC`，默认 60 s，与请求共用锁）；缓存 key 含 `(dev, ino, size, mtime)`（包原地替换必换进程）；`Close` 后不再 spawn；已 `Wait()` 回收的 pid 禁再 `kill(-pid)`；spawn 复用 `algorunner.StartPinned`（`Pdeathsig` 同 goroutine 契约）。
-- **回归**：`internal/algo/faceextract/` 用桩 provider 覆盖上述全分支（含 `packRGB24` 8 方向等价性）。
+- **Fail-Closed 绝不写零向量**：帧级/能力级错误（`NO_FACE_DETECTED` / `MULTIPLE_FACES` / `INVALID_INPUT` / `UNSUPPORTED` / `MODEL_UNAVAILABLE`）**不换进程、不重试**（其中 `UNSUPPORTED`/`MODEL_UNAVAILABLE` 在 C++ 骨架侧还会 exit 5）；仅流失步（写/读错、超时、非 JSON、未知 `status`、`INTERNAL`/未知 `code`、`request_id` 错配、维度非 1..512 或 `len(features) != feature_dim`）杀进程组 → 重建 → **仅重试 1 次**；调用方 ctx 取消不重试。
+- **进程生命周期**：并发 1、一问一答（排队等待响应 ctx 取消）；空闲超时回收（`ZHULONG_FACE_PLUGIN_IDLE_TIMEOUT_SEC`，默认 60 s，防 `time.Duration` 溢出，与请求共用 gate）；缓存 key 含 `(entry, dev, ino, size, mtime, envFinger)`（包原地替换或 `.env` 增删改必换进程）；`Close` 后不再 spawn；已 `Wait()` 回收的 pid 禁再 `kill(-pid)`（`PinnedProcess` 通过 `waitid(WNOWAIT)` + 读写锁与 `SignalGroup` 同步）；spawn 复用 `algorunner.StartPinned`（`Pdeathsig` 同 goroutine 契约）。
+- **回归**：`internal/algo/faceextract/` 用桩 provider 覆盖上述全分支（含 `packRGB24` 8 方向等价性、inode 原地替换、`.env` 增删、失步替换与 PID 回收）。

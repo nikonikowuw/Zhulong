@@ -425,7 +425,11 @@ func (s *Service) enrollFace(ctx context.Context, personMeta *Person, upload Fac
 				"Multiple faces detected; gallery faces must be a single-person close-up", err)
 		}
 		if errors.Is(err, ErrUnsupportedImageFormat) {
-			return nil, "", apperr.BadRequest("UNSUPPORTED_IMAGE_FORMAT", "The uploaded image could not be decoded", err)
+			msg := "The uploaded image could not be decoded"
+			if strings.Contains(err.Error(), "image dimensions") {
+				msg = "Image dimensions exceed the size limit"
+			}
+			return nil, "", apperr.BadRequest("UNSUPPORTED_IMAGE_FORMAT", msg, err)
 		}
 		return nil, "", apperr.Internal("FEATURE_EXTRACT_FAILED", "Failed to extract facial features", err)
 	}

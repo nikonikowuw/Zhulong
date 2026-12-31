@@ -11,6 +11,7 @@ import (
 
 	audithttp "github.com/nikonikowuw/Zhulong/internal/modules/audit/http"
 	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httpmiddleware"
 	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
@@ -65,12 +66,18 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 }
 
 // RegisterUploadRoutes registers large-body upload endpoints on the upload router group.
+// Single-photo routes apply a tighter 11 MiB body limit (10 MiB photo + multipart framing)
+// inside the wider archive upload group so oversized photo requests fail before spilling to disk.
 func (h *Handler) RegisterUploadRoutes(rg *gin.RouterGroup) {
-	rg.POST("/persons/:id/faces", h.AddFace)
+	faceLimit := httpmiddleware.MaxBodyLimitWithLimitAndCode(
+		MaxFaceImageBytes+1024*1024,
+		"FILE_TOO_LARGE",
+	)
+	rg.POST("/persons/:id/faces", faceLimit, h.AddFace)
 	rg.POST("/persons/import/preview", h.PreviewImport)
 	rg.POST("/persons/import/commit", h.CommitImport)
 	rg.POST("/persons/import-face-jobs", h.CreateFaceImportJob)
-	rg.POST("/persons/search-by-image", h.SearchByImage)
+	rg.POST("/persons/search-by-image", faceLimit, h.SearchByImage)
 }
 
 type uploadRouteRegistrar struct {

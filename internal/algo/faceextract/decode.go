@@ -167,8 +167,8 @@ func packRGB24(img image.Image, orientation int, dst []byte) {
 // 本函数只读，不做任何分配，解析失败绝不报错——方向是「尽力而为」的增强，
 // 不能因为一张图缺 EXIF 就拒绝它。
 //
-// ⚠️ 仅处理 JPEG 的 APP1/Exif 容器。WebP 的 EXIF 存在 RIFF 的 "EXIF" chunk 里，
-// 而 WebP 几乎总是由工具转换而来（转换时方向已烘进像素），因此暂不处理。
+// ⚠️ 仅处理 JPEG 的 APP1/Exif 容器。WebP 的 RIFF "EXIF" chunk 与 PNG 的 eXIf chunk
+// 暂不处理（这两类图片多由工具转码，方向通常已烘进像素）。
 func exifOrientation(data []byte) int {
 	// JPEG 以 SOI(0xFFD8) 开头，之后是一串 marker 段；EXIF 位于 APP1(0xFFE1)。
 	hasJPEGSOI := len(data) >= 4 && data[0] == 0xff && data[1] == 0xd8
@@ -176,28 +176,40 @@ func exifOrientation(data []byte) int {
 		return 1
 	}
 
-	for i := 2; i+4 <= len(data); {
+	for i := 2; i < len(data); {
 		if data[i] != 0xff {
 			return 1
 		}
-		marker := data[i+1]
+		// ITU-T T.81 §B.1.1.2：任意 marker 前允许出现多个 0xFF 填充字节。
+		for i < len(data) && data[i] == 0xff {
+			i++
+		}
+		if i >= len(data) {
+			return 1
+		}
+		marker := data[i]
+		i++
 		switch {
 		case isStandaloneJPEGMarker(marker):
-			i += 2 // 无载荷的独立 marker
 			continue
 		case marker == 0xda || marker == 0xd9:
 			return 1 // 已进入扫描数据，后面不会再有 APP1
 		}
 
-		segLen := int(binary.BigEndian.Uint16(data[i+2 : i+4]))
-		if segLen < 2 || i+2+segLen > len(data) {
+		if i+2 > len(data) {
 			return 1
 		}
-		payload := data[i+4 : i+2+segLen]
-		if marker == 0xe1 && bytes.HasPrefix(payload, []byte("Exif\x00\x00")) {
-			return parseTIFFOrientation(payload[6:])
+		segLen := int(binary.BigEndian.Uint16(data[i : i+2]))
+		if segLen < 2 || i+segLen > len(data) {
+			return 1
 		}
-		i += 2 + segLen
+		payload := data[i+2 : i+segLen]
+		if marker == 0xe1 && bytes.HasPrefix(payload, []byte("Exif\x00\x00")) {
+			if orientation, found := parseTIFFOrientation(payload[6:]); found {
+				return orientation
+			}
+		}
+		i += segLen
 	}
 	return 1
 }
@@ -208,9 +220,11 @@ func isStandaloneJPEGMarker(marker byte) bool {
 }
 
 // parseTIFFOrientation 在 EXIF 的 TIFF 头之后查找 IFD0 里的 Orientation 标签。
-func parseTIFFOrientation(tiff []byte) int {
+// 第二个返回值表示是否找到了合法的 Orientation 标签（含显式值 1），
+// 以便调用方跳过损坏或缺少该标签的前置 APP1 段，而不覆盖显式的正立标记。
+func parseTIFFOrientation(tiff []byte) (int, bool) {
 	if len(tiff) < 8 {
-		return 1
+		return 1, false
 	}
 
 	var order binary.ByteOrder
@@ -220,33 +234,36 @@ func parseTIFFOrientation(tiff []byte) int {
 	case tiff[0] == 'M' && tiff[1] == 'M':
 		order = binary.BigEndian
 	default:
-		return 1
+		return 1, false
 	}
 	if order.Uint16(tiff[2:4]) != 42 {
-		return 1
+		return 1, false
 	}
 
-	ifdOffset := int(order.Uint32(tiff[4:8]))
-	if ifdOffset < 8 || ifdOffset+2 > len(tiff) {
-		return 1
+	ifdOffset := uint64(order.Uint32(tiff[4:8]))
+	if ifdOffset < 8 || ifdOffset+2 > uint64(len(tiff)) {
+		return 1, false
 	}
-	entryCount := int(order.Uint16(tiff[ifdOffset : ifdOffset+2]))
+	entryCount := uint64(order.Uint16(tiff[ifdOffset : ifdOffset+2]))
 
 	for i := range entryCount {
 		entry := ifdOffset + 2 + i*12
-		if entry+12 > len(tiff) {
-			return 1
+		if entry+12 > uint64(len(tiff)) {
+			return 1, false
 		}
 		if order.Uint16(tiff[entry:entry+2]) != 0x0112 {
 			continue
 		}
 		if order.Uint16(tiff[entry+2:entry+4]) != 3 { // 类型必须是 SHORT
-			return 1
+			return 1, false
+		}
+		if order.Uint32(tiff[entry+4:entry+8]) != 1 { // 数量必须是 1，否则偏移 8..12 是地址
+			return 1, false
 		}
 		if value := int(order.Uint16(tiff[entry+8 : entry+10])); value >= 1 && value <= 8 {
-			return value
+			return value, true
 		}
-		return 1
+		return 1, false
 	}
-	return 1
+	return 1, false
 }

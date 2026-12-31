@@ -98,8 +98,28 @@ func (a *supervisorGallerySyncAdapter) GetGallerySyncData(
 //
 // It never fabricates a vector: a zero embedding is indistinguishable from a real
 // enrollment in storage and would silently never match.
+// defaultFaceDecodeConcurrency caps simultaneous host-side image decodes so
+// concurrent 4096x4096 uploads cannot exhaust memory before entering the
+// single-file faceextract client queue.
+const defaultFaceDecodeConcurrency = 2
+
 type faceFeatureExtractorAdapter struct {
-	client *faceextract.Client
+	client    *faceextract.Client
+	decodeSem chan struct{}
+}
+
+func newFaceFeatureExtractorAdapter(client *faceextract.Client) *faceFeatureExtractorAdapter {
+	return &faceFeatureExtractorAdapter{
+		client:    client,
+		decodeSem: make(chan struct{}, defaultFaceDecodeConcurrency),
+	}
+}
+
+func (a *faceFeatureExtractorAdapter) Close() error {
+	if a == nil || a.client == nil {
+		return nil
+	}
+	return a.client.Close()
 }
 
 func (a *faceFeatureExtractorAdapter) ExtractFaceFeature(
@@ -108,6 +128,14 @@ func (a *faceFeatureExtractorAdapter) ExtractFaceFeature(
 ) ([]float32, error) {
 	if len(imageBytes) == 0 {
 		return nil, fmt.Errorf("%w: empty image", person.ErrUnsupportedImageFormat)
+	}
+	if a.decodeSem != nil {
+		select {
+		case a.decodeSem <- struct{}{}:
+			defer func() { <-a.decodeSem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 
 	pixels, width, height, err := faceextract.DecodeToRGB24(imageBytes)

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nikonikowuw/Zhulong/internal/algo/faceextract"
@@ -164,6 +165,49 @@ func TestFaceFeatureExtractorAdapter_MapsInputFailuresToDomainSentinels(t *testi
 		}
 		if len(got) != 512 {
 			t.Fatalf("want 512 features, got %d", len(got))
+		}
+	})
+}
+
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
+type noopPersonLifecycle struct{ stopped atomic.Bool }
+
+func (l *noopPersonLifecycle) Start(context.Context) error { return nil }
+func (l *noopPersonLifecycle) Stop(context.Context) error  { l.stopped.Store(true); return nil }
+
+func TestFaceFeatureExtractorAdapter_DecodeSemCancellationAndLifecycleClose(t *testing.T) {
+	t.Run("decode semaphore respects context cancellation", func(t *testing.T) {
+		adapter := &faceFeatureExtractorAdapter{
+			decodeSem: make(chan struct{}, 1),
+		}
+		adapter.decodeSem <- struct{}{} // occupy sole slot
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := adapter.ExtractFaceFeature(ctx, blackPNG(t))
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("personLifecycleWithExtractor closes extractor on Stop", func(t *testing.T) {
+		inner := &noopPersonLifecycle{}
+		var closed atomic.Bool
+		lc := personLifecycleWithExtractor{
+			inner: inner,
+			extractor: closerFunc(func() error {
+				closed.Store(true)
+				return nil
+			}),
+		}
+		if err := lc.Stop(context.Background()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if !inner.stopped.Load() || !closed.Load() {
+			t.Fatalf("stopped=%v closed=%v, want both true", inner.stopped.Load(), closed.Load())
 		}
 	})
 }

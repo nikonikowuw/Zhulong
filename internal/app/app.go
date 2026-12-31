@@ -156,8 +156,13 @@ func New(config Config) (application *App, err error) {
 		Logger:      logRes.Logger,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("wire person components: %w", err)
+		return nil, err
 	}
+	defer func() {
+		if err != nil && personComp.ExtractorCloser != nil {
+			err = errors.Join(err, personComp.ExtractorCloser.Close())
+		}
+	}()
 
 	if err := recordComp.Service.AttachAlgorithmSnapshotReader(
 		algorithmSnapshotReaderAdapter{store: algorithmComp.Store},
