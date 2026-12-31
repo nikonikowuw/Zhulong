@@ -2,35 +2,33 @@ package eventclip
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
-	"gorm.io/gorm"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 )
 
-// EventClip is the GORM model for the event_clips table.
+// EventClip represents a persisted row in the event_clips table.
 type EventClip struct {
-	ID       string `gorm:"primaryKey;column:id"`
-	CameraID string `gorm:"column:camera_id;not null"`
+	ID       string
+	CameraID string
 	// Path is relative to the media root: recordings/{camera}/{YYYY-MM-DD}/evt-{id}.mp4.
-	Path           string       `gorm:"column:path;not null"`
-	Codec          string       `gorm:"column:codec;not null"`
-	Status         ClipStatus   `gorm:"column:status;not null"`
-	Partial        bool         `gorm:"column:partial;not null"`
-	StorageBackend string       `gorm:"column:storage_backend;not null;default:'local'"`
-	UploadStatus   UploadStatus `gorm:"column:upload_status;not null;default:'local'"`
-	StartedAt      time.Time    `gorm:"column:started_at;not null"`
-	EndedAt        *time.Time   `gorm:"column:ended_at"`
-	DurationMS     int64        `gorm:"column:duration_ms;not null"`
-	SizeBytes      int64        `gorm:"column:size_bytes;not null"`
-	CreatedAt      time.Time    `gorm:"column:created_at;not null"`
+	Path           string
+	Codec          string
+	Status         ClipStatus
+	Partial        bool
+	StorageBackend string
+	UploadStatus   UploadStatus
+	StartedAt      time.Time
+	EndedAt        *time.Time
+	DurationMS     int64
+	SizeBytes      int64
+	CreatedAt      time.Time
 }
-
-// TableName overrides the default table name.
-func (EventClip) TableName() string { return "event_clips" }
 
 // ClipResult is the terminal state written to a clip row.
 type ClipResult struct {
@@ -44,28 +42,28 @@ type ClipResult struct {
 
 // Store persists event clips and their association with event rows.
 type Store struct {
-	dbProvider database.DBProvider
+	dbProvider database.SQLProvider
 }
 
 // NewStore creates a Store. Pure constructor.
-func NewStore(dbProvider database.DBProvider) *Store {
+func NewStore(dbProvider database.SQLProvider) *Store {
 	return &Store{dbProvider: dbProvider}
 }
 
-func (s *Store) db(ctx context.Context) (*gorm.DB, error) {
+func (s *Store) db() (*sql.DB, error) {
 	if s == nil || s.dbProvider == nil {
 		return nil, errors.New("database provider is nil")
 	}
-	db := s.dbProvider.DB()
+	db := s.dbProvider.SQLDB()
 	if db == nil {
 		return nil, errors.New("database is not ready")
 	}
-	return db.WithContext(ctx), nil
+	return db, nil
 }
 
 // CreateClip inserts a new clip row.
 func (s *Store) CreateClip(ctx context.Context, clip *EventClip) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
@@ -88,7 +86,21 @@ func (s *Store) CreateClip(ctx context.Context, clip *EventClip) error {
 	}
 	clip.StartedAt = clip.StartedAt.UTC()
 	clip.CreatedAt = clip.CreatedAt.UTC()
-	return gorm.G[EventClip](db).Create(ctx, clip)
+	return sqlcgen.New(db).CreateEventClip(ctx, sqlcgen.CreateEventClipParams{
+		ID:             clip.ID,
+		CameraID:       clip.CameraID,
+		Path:           clip.Path,
+		Codec:          clip.Codec,
+		Status:         string(clip.Status),
+		Partial:        boolToInt64(clip.Partial),
+		StartedAt:      clip.StartedAt,
+		EndedAt:        toNullTime(clip.EndedAt),
+		DurationMs:     clip.DurationMS,
+		SizeBytes:      clip.SizeBytes,
+		CreatedAt:      clip.CreatedAt,
+		StorageBackend: clip.StorageBackend,
+		UploadStatus:   string(clip.UploadStatus),
+	})
 }
 
 // SetUploadStatus updates storage_backend and upload_status for a finished clip.
@@ -98,60 +110,47 @@ func (s *Store) SetUploadStatus(
 	storageBackend string,
 	status UploadStatus,
 ) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
-	res := db.WithContext(ctx).Model(&EventClip{}).
-		Where("id = ?", id).
-		Updates(map[string]any{
-			"storage_backend": storageBackend,
-			"upload_status":   status,
-		})
-	return res.Error
+	return sqlcgen.New(db).SetEventClipUploadStatus(ctx, sqlcgen.SetEventClipUploadStatusParams{
+		StorageBackend: storageBackend,
+		UploadStatus:   string(status),
+		ID:             id,
+	})
 }
 
 // PendingUploadClips lists completed/truncated remote clips awaiting upload recovery.
 func (s *Store) PendingUploadClips(ctx context.Context, limit int) ([]EventClip, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
 		limit = defaultCleanupBatch
 	}
-	rows, err := gorm.G[EventClip](db).
-		Where(
-			"storage_backend <> ? AND status IN ? AND upload_status IN ?",
-			"local",
-			[]ClipStatus{ClipStatusCompleted, ClipStatusTruncated},
-			[]UploadStatus{UploadStatusPending, UploadStatusFailed},
-		).
-		Order("started_at ASC, id ASC").
-		Limit(limit).
-		Find(ctx)
+	rows, err := sqlcgen.New(db).ListPendingUploadClips(ctx, int64(limit))
 	if err != nil {
 		return nil, err
 	}
-	if rows == nil {
-		rows = []EventClip{}
-	}
-	return rows, nil
+	return mapEventClips(rows), nil
 }
 
 // GetClip returns a clip by ID, or (nil, nil) when missing.
 func (s *Store) GetClip(ctx context.Context, id string) (*EventClip, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	clip, err := gorm.G[EventClip](db).Where("id = ?", id).First(ctx)
+	row, err := sqlcgen.New(db).GetEventClipByID(ctx, id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
 	}
+	clip := mapEventClip(row)
 	return &clip, nil
 }
 
@@ -173,37 +172,39 @@ func (s *Store) ClipsByIDs(ctx context.Context, ids []string) (map[string]EventC
 	if len(unique) == 0 {
 		return out, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := gorm.G[EventClip](db).
-		Select("id", "path", "codec", "status", "partial", "duration_ms", "storage_backend", "upload_status").
-		Where("id IN ?", unique).
-		Find(ctx)
+	rows, err := sqlcgen.New(db).GetEventClipsByIDs(ctx, unique)
 	if err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		out[row.ID] = row
+		out[row.ID] = EventClip{
+			ID:             row.ID,
+			Path:           row.Path,
+			Codec:          row.Codec,
+			Status:         ClipStatus(row.Status),
+			Partial:        row.Partial != 0,
+			DurationMS:     row.DurationMs,
+			StorageBackend: row.StorageBackend,
+			UploadStatus:   UploadStatus(row.UploadStatus),
+		}
 	}
 	return out, nil
 }
 
 // SumUploadedClipBytes returns total size in bytes of uploaded clips on the remote backend.
 func (s *Store) SumUploadedClipBytes(ctx context.Context, backend string) (int64, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
-	var totalBytes int64
-	if err := db.Model(&EventClip{}).
-		Select("COALESCE(SUM(size_bytes), 0)").
-		Where("storage_backend = ? AND upload_status = ?", backend, UploadStatusUploaded).
-		Scan(&totalBytes).Error; err != nil {
-		return 0, err
-	}
-	return totalBytes, nil
+	return sqlcgen.New(db).SumUploadedClipBytes(ctx, sqlcgen.SumUploadedClipBytesParams{
+		StorageBackend: backend,
+		UploadStatus:   string(UploadStatusUploaded),
+	})
 }
 
 // ListUploadedClipsAfter pages uploaded remote clips ordered by (started_at ASC, id ASC).
@@ -215,125 +216,135 @@ func (s *Store) ListUploadedClipsAfter(
 	afterID string,
 	limit int,
 ) ([]EventClip, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
 		limit = defaultCleanupBatch
 	}
-	query := db.Model(&EventClip{}).
-		Select("id, path, size_bytes, started_at").
-		Where("storage_backend = ? AND upload_status = ?", backend, UploadStatusUploaded)
+	conds := []string{"storage_backend = ?", "upload_status = ?"}
+	args := []any{backend, string(UploadStatusUploaded)}
 	if before != nil {
-		query = query.Where("started_at < ?", before.UTC())
+		conds = append(conds, "started_at < ?")
+		args = append(args, before.UTC())
 	}
 	if afterStartedAt != nil && afterID != "" {
 		t := afterStartedAt.UTC()
-		query = query.Where("(started_at > ?) OR (started_at = ? AND id > ?)", t, t, afterID)
+		conds = append(conds, "(started_at > ? OR (started_at = ? AND id > ?))")
+		args = append(args, t, t, afterID)
 	}
-	var rows []EventClip
-	if err := query.Order("started_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
+	args = append(args, limit)
+
+	query := "SELECT id, path, size_bytes, started_at FROM event_clips WHERE " +
+		strings.Join(conds, " AND ") +
+		" ORDER BY started_at ASC, id ASC LIMIT ?"
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
 		return nil, err
 	}
-	return rows, nil
+	defer rows.Close()
+
+	out := []EventClip{}
+	for rows.Next() {
+		var clip EventClip
+		if err := rows.Scan(&clip.ID, &clip.Path, &clip.SizeBytes, &clip.StartedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, clip)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ListLocalFinishedClips returns completed or truncated clips still marked as local.
 func (s *Store) ListLocalFinishedClips(ctx context.Context) ([]EventClip, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := gorm.G[EventClip](db).
-		Select("id", "path").
-		Where("storage_backend = ? AND status IN ?", filestore.BackendLocal, []ClipStatus{ClipStatusCompleted, ClipStatusTruncated}).
-		Order("created_at ASC, id ASC").
-		Find(ctx)
+	rows, err := sqlcgen.New(db).ListLocalFinishedClips(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("query local event clips: %w", err)
 	}
-	return rows, nil
+	out := make([]EventClip, len(rows))
+	for i, row := range rows {
+		out[i] = EventClip{
+			ID:   row.ID,
+			Path: row.Path,
+		}
+	}
+	return out, nil
 }
 
 // MarkClipMigrated transitions a local clip row to the remote backend as uploaded.
 func (s *Store) MarkClipMigrated(ctx context.Context, id, backend string) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
-	return db.Model(&EventClip{}).
-		Where("id = ? AND storage_backend = ?", id, filestore.BackendLocal).
-		Updates(map[string]any{
-			"storage_backend": backend,
-			"upload_status":   UploadStatusUploaded,
-		}).Error
+	return sqlcgen.New(db).MarkEventClipMigrated(ctx, sqlcgen.MarkEventClipMigratedParams{
+		StorageBackend: backend,
+		UploadStatus:   string(UploadStatusUploaded),
+		ID:             id,
+	})
 }
 
-// FinishClip writes the terminal state of a clip that is still eventclip.
+// FinishClip writes the terminal state of a clip that is still recording.
 // Returns false when no recording row matched (already finished or deleted).
 func (s *Store) FinishClip(ctx context.Context, id string, result ClipResult) (bool, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return false, err
 	}
-	endedAt := result.EndedAt.UTC()
-	updates := map[string]any{
-		"status":      result.Status,
-		"partial":     result.Partial,
-		"duration_ms": result.DurationMS,
-		"size_bytes":  result.SizeBytes,
-		"ended_at":    endedAt,
+	affected, err := sqlcgen.New(db).FinishEventClip(ctx, sqlcgen.FinishEventClipParams{
+		Status:     string(result.Status),
+		Partial:    boolToInt64(result.Partial),
+		DurationMs: result.DurationMS,
+		SizeBytes:  result.SizeBytes,
+		EndedAt:    sql.NullTime{Time: result.EndedAt.UTC(), Valid: true},
+		Column6:    result.Codec,
+		Codec:      result.Codec,
+		ID:         id,
+	})
+	if err != nil {
+		return false, fmt.Errorf("finish clip %q: %w", id, err)
 	}
-	if result.Codec != "" {
-		updates["codec"] = result.Codec
-	}
-	res := db.Model(&EventClip{}).
-		Where("id = ? AND status = ?", id, ClipStatusRecording).
-		Updates(updates)
-	if res.Error != nil {
-		return false, fmt.Errorf("finish clip %q: %w", id, res.Error)
-	}
-	return res.RowsAffected > 0, nil
+	return affected > 0, nil
 }
 
 // RecordingClips returns every row still marked recording (start-up repair input).
 func (s *Store) RecordingClips(ctx context.Context) ([]EventClip, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := gorm.G[EventClip](db).Where("status = ?", ClipStatusRecording).Order("id").Find(ctx)
+	rows, err := sqlcgen.New(db).ListRecordingEventClips(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if rows == nil {
-		rows = []EventClip{}
-	}
-	return rows, nil
+	return mapEventClips(rows), nil
 }
 
 // FinishedClipsAfter pages through completed/truncated clips ordered by id (cursor = afterID).
 func (s *Store) FinishedClipsAfter(ctx context.Context, afterID string, limit int) ([]EventClip, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
 		limit = defaultCleanupBatch
 	}
-	rows, err := gorm.G[EventClip](db).
-		Where("id > ? AND status IN ?", afterID, []ClipStatus{ClipStatusCompleted, ClipStatusTruncated}).
-		Order("id").
-		Limit(limit).
-		Find(ctx)
+	rows, err := sqlcgen.New(db).ListFinishedEventClipsAfter(ctx, sqlcgen.ListFinishedEventClipsAfterParams{
+		ID:    afterID,
+		Limit: int64(limit),
+	})
 	if err != nil {
 		return nil, err
 	}
-	if rows == nil {
-		rows = []EventClip{}
-	}
-	return rows, nil
+	return mapEventClips(rows), nil
 }
 
 const reconcileDeleteBatchSize = 200
@@ -373,21 +384,64 @@ func (s *Store) DeleteClips(ctx context.Context, ids []string) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
 	// 只删已确定状态的行：并发 Trigger 新建的 recording 行绝不能被清理误删。
-	res := db.Where("id IN ? AND status <> ?", ids, ClipStatusRecording).Delete(&EventClip{})
-	return res.RowsAffected, res.Error
+	return sqlcgen.New(db).DeleteNonRecordingEventClips(ctx, ids)
 }
 
 // DeleteFailedClipsBefore deletes failed clip rows that started before cutoff.
 func (s *Store) DeleteFailedClipsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
-	res := db.Where("status = ? AND started_at < ?", ClipStatusFailed, cutoff.UTC()).Delete(&EventClip{})
-	return res.RowsAffected, res.Error
+	return sqlcgen.New(db).DeleteFailedEventClipsBefore(ctx, cutoff.UTC())
+}
+
+func mapEventClip(row sqlcgen.EventClip) EventClip {
+	var endedAt *time.Time
+	if row.EndedAt.Valid {
+		t := row.EndedAt.Time
+		endedAt = &t
+	}
+	return EventClip{
+		ID:             row.ID,
+		CameraID:       row.CameraID,
+		Path:           row.Path,
+		Codec:          row.Codec,
+		Status:         ClipStatus(row.Status),
+		Partial:        row.Partial != 0,
+		StorageBackend: row.StorageBackend,
+		UploadStatus:   UploadStatus(row.UploadStatus),
+		StartedAt:      row.StartedAt,
+		EndedAt:        endedAt,
+		DurationMS:     row.DurationMs,
+		SizeBytes:      row.SizeBytes,
+		CreatedAt:      row.CreatedAt,
+	}
+}
+
+func mapEventClips(rows []sqlcgen.EventClip) []EventClip {
+	out := make([]EventClip, len(rows))
+	for i, row := range rows {
+		out[i] = mapEventClip(row)
+	}
+	return out
+}
+
+func boolToInt64(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func toNullTime(t *time.Time) sql.NullTime {
+	if t == nil {
+		return sql.NullTime{}
+	}
+	return sql.NullTime{Time: t.UTC(), Valid: true}
 }

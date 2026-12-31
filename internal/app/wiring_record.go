@@ -25,7 +25,7 @@ type recordingOut struct {
 }
 
 type recordingParams struct {
-	DBProvider database.DBProvider
+	DBProvider database.SQLProvider
 	StreamHub  *camera.StreamHub
 	Engine     *engine.Engine
 	Storage    *storage.Service

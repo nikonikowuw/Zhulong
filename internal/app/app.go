@@ -51,7 +51,7 @@ func New(config Config) (application *App, err error) {
 
 	cameraComp, err := provideCamera(cameraParams{
 		Config:       config,
-		DBProvider:   dbComp.Provider,
+		DBProvider:   dbComp.SQLProvider,
 		Engine:       engineComp.Engine,
 		AuthService:  authComp.AuthService,
 		AuditService: auditComp.Service,
@@ -117,7 +117,7 @@ func New(config Config) (application *App, err error) {
 	}
 
 	recordingComp, err := provideRecording(recordingParams{
-		DBProvider: dbComp.Provider,
+		DBProvider: dbComp.SQLProvider,
 		StreamHub:  cameraComp.StreamHub,
 		Engine:     engineComp.Engine,
 		Storage:    storageComp.Service,
@@ -212,7 +212,7 @@ func New(config Config) (application *App, err error) {
 	})
 
 	alertPushComp, err := provideAlertPush(alertPushParams{
-		DBProvider:       dbComp.Provider,
+		DBProvider:       dbComp.SQLProvider,
 		CameraCipher:     cameraComp.Cipher,
 		CameraManager:    cameraComp.Manager,
 		MediaService:     mediaComp.Service,

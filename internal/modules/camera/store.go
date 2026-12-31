@@ -2,14 +2,14 @@ package camera
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 )
 
 var (
@@ -39,38 +39,39 @@ type CameraStore interface {
 	FindMissingIDs(ctx context.Context, cameraIDs []string) ([]string, error)
 }
 
-type gormCameraStore struct {
-	dbProvider database.DBProvider
+type sqlcCameraStore struct {
+	dbProvider database.SQLProvider
 }
 
-// NewCameraStore constructs a CameraStore backed by GORM.
-func NewCameraStore(dbProvider database.DBProvider) CameraStore {
-	return &gormCameraStore{dbProvider: dbProvider}
+// NewCameraStore constructs a CameraStore backed by sqlc and database/sql.
+func NewCameraStore(dbProvider database.SQLProvider) CameraStore {
+	return &sqlcCameraStore{dbProvider: dbProvider}
 }
 
-func (s *gormCameraStore) db(ctx context.Context) (*gorm.DB, error) {
+func (s *sqlcCameraStore) db() (*sql.DB, error) {
 	if s.dbProvider == nil {
 		return nil, errors.New("database provider is nil")
 	}
-	db := s.dbProvider.DB()
+	db := s.dbProvider.SQLDB()
 	if db == nil {
 		return nil, errors.New("database is not ready")
 	}
-	return db.WithContext(ctx), nil
+	return db, nil
 }
 
-func (s *gormCameraStore) Create(
+func (s *sqlcCameraStore) Create(
 	ctx context.Context,
 	camera *Camera,
 	streams []CameraStream,
 ) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
 
-	return db.Transaction(func(tx *gorm.DB) error {
-		existingCount, err := gorm.G[Camera](tx).Where("id = ?", camera.ID).Count(ctx, "*")
+	return database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		existingCount, err := q.CountCamerasByID(ctx, camera.ID)
 		if err != nil {
 			return fmt.Errorf("check existing camera: %w", err)
 		}
@@ -85,49 +86,56 @@ func (s *gormCameraStore) Create(
 			camera.Revision = 1
 		}
 
-		if err := gorm.G[Camera](tx).Create(ctx, camera); err != nil {
+		if err := q.CreateCamera(ctx, sqlcgen.CreateCameraParams{
+			ID:        camera.ID,
+			Name:      camera.Name,
+			Enabled:   camera.Enabled,
+			Revision:  camera.Revision,
+			CreatedAt: camera.CreatedAt,
+			UpdatedAt: camera.UpdatedAt,
+		}); err != nil {
 			return fmt.Errorf("create camera record: %w", err)
 		}
 
-		for i := range streams {
-			streams[i].CameraID = camera.ID
-			streams[i].CreatedAt = now
-			streams[i].UpdatedAt = now
-		}
-
-		if len(streams) > 0 {
-			if err := gorm.G[CameraStream](tx).CreateInBatches(ctx, &streams, len(streams)); err != nil {
-				return fmt.Errorf("create camera streams: %w", err)
-			}
+		if err := insertCameraStreams(ctx, q, camera.ID, streams, now); err != nil {
+			return fmt.Errorf("create camera streams: %w", err)
 		}
 		camera.Streams = streams
 		return nil
 	})
 }
 
-func (s *gormCameraStore) GetByID(ctx context.Context, id string) (*Camera, error) {
-	db, err := s.db(ctx)
+func (s *sqlcCameraStore) GetByID(ctx context.Context, id string) (*Camera, error) {
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
 
-	camera, err := gorm.G[Camera](db).Preload("Streams", nil).Where("id = ?", id).First(ctx)
+	q := sqlcgen.New(db)
+	row, err := q.GetCameraByID(ctx, id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrCameraNotFound
 		}
 		return nil, fmt.Errorf("get camera by id: %w", err)
 	}
+	streamRows, err := q.ListCameraStreamsByCameraID(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("get camera streams: %w", err)
+	}
+	camera := mapCamera(row)
+	camera.Streams = mapCameraStreams(streamRows)
 	return &camera, nil
 }
 
-func (s *gormCameraStore) List(ctx context.Context, limit, offset int) ([]Camera, int64, error) {
-	db, err := s.db(ctx)
+func (s *sqlcCameraStore) List(ctx context.Context, limit, offset int) ([]Camera, int64, error) {
+	db, err := s.db()
 	if err != nil {
 		return nil, 0, err
 	}
 
-	total, err := gorm.G[Camera](db).Count(ctx, "*")
+	q := sqlcgen.New(db)
+	total, err := q.CountCameras(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("count cameras: %w", err)
 	}
@@ -142,35 +150,51 @@ func (s *gormCameraStore) List(ctx context.Context, limit, offset int) ([]Camera
 		offset = 0
 	}
 
-	cameras, err := gorm.G[Camera](db).
-		Preload("Streams", nil).
-		Order("created_at DESC, id ASC").
-		Limit(limit).
-		Offset(offset).
-		Find(ctx)
+	rows, err := q.ListCameras(ctx, sqlcgen.ListCamerasParams{
+		Limit:  int64(limit),
+		Offset: int64(offset),
+	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("list cameras: %w", err)
 	}
-	if cameras == nil {
-		cameras = []Camera{}
+	if len(rows) == 0 {
+		return []Camera{}, total, nil
+	}
+
+	cameraIDs := make([]string, len(rows))
+	cameras := make([]Camera, len(rows))
+	for i, row := range rows {
+		cameras[i] = mapCamera(row)
+		cameraIDs[i] = row.ID
+	}
+
+	streamRows, err := q.ListCameraStreamsByCameraIDs(ctx, cameraIDs)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list camera streams: %w", err)
+	}
+	streamsByCamera := make(map[string][]CameraStream, len(rows))
+	for _, sRow := range streamRows {
+		streamsByCamera[sRow.CameraID] = append(streamsByCamera[sRow.CameraID], mapCameraStream(sRow))
+	}
+	for i := range cameras {
+		cameras[i].Streams = streamsByCamera[cameras[i].ID]
 	}
 
 	return cameras, total, nil
 }
 
-func (s *gormCameraStore) Update(ctx context.Context, params UpdateCameraParams) (*Camera, error) {
-	db, err := s.db(ctx)
+func (s *sqlcCameraStore) Update(ctx context.Context, params UpdateCameraParams) (*Camera, error) {
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
 
 	var updatedCamera Camera
-	err = db.Transaction(func(tx *gorm.DB) error {
-		current, err := gorm.G[Camera](tx, clause.Locking{Strength: "UPDATE"}).
-			Where("id = ?", params.ID).
-			First(ctx)
+	err = database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		current, err := q.GetCameraByID(ctx, params.ID)
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if errors.Is(err, sql.ErrNoRows) {
 				return ErrCameraNotFound
 			}
 			return fmt.Errorf("find camera for update: %w", err)
@@ -180,68 +204,67 @@ func (s *gormCameraStore) Update(ctx context.Context, params UpdateCameraParams)
 			return ErrRevisionConflict
 		}
 
-		updates := map[string]any{
-			"revision":   current.Revision + 1,
-			"updated_at": time.Now().UTC(),
-		}
+		name := current.Name
 		if params.Name != nil {
-			updates["name"] = *params.Name
+			name = *params.Name
 		}
+		enabled := current.Enabled
 		if params.Enabled != nil {
-			updates["enabled"] = *params.Enabled
+			enabled = *params.Enabled
 		}
 
-		res := tx.Model(&Camera{}).
-			Where("id = ? AND revision = ?", params.ID, params.ExpectedRevision).
-			Updates(updates)
-		if res.Error != nil {
-			return fmt.Errorf("update camera: %w", res.Error)
+		now := time.Now().UTC()
+		affected, err := q.UpdateCameraWithRevision(ctx, sqlcgen.UpdateCameraWithRevisionParams{
+			Name:       name,
+			Enabled:    enabled,
+			Revision:   current.Revision + 1,
+			UpdatedAt:  now,
+			ID:         params.ID,
+			Revision_2: params.ExpectedRevision,
+		})
+		if err != nil {
+			return fmt.Errorf("update camera: %w", err)
 		}
-		if res.RowsAffected == 0 {
+		if affected == 0 {
 			return ErrRevisionConflict
 		}
 
 		if params.UpdateStreams {
-			if _, err := gorm.G[CameraStream](tx).Where("camera_id = ?", params.ID).Delete(ctx); err != nil {
+			if err := q.DeleteCameraStreamsByCameraID(ctx, params.ID); err != nil {
 				return fmt.Errorf("delete old camera streams: %w", err)
 			}
-
-			now := time.Now().UTC()
-			for i := range params.Streams {
-				params.Streams[i].CameraID = params.ID
-				params.Streams[i].CreatedAt = now
-				params.Streams[i].UpdatedAt = now
-			}
-			if len(params.Streams) > 0 {
-				batchErr := gorm.G[CameraStream](tx).
-					CreateInBatches(ctx, &params.Streams, len(params.Streams))
-				if batchErr != nil {
-					return fmt.Errorf("insert updated camera streams: %w", batchErr)
-				}
+			if err := insertCameraStreams(ctx, q, params.ID, params.Streams, now); err != nil {
+				return fmt.Errorf("insert updated camera streams: %w", err)
 			}
 		}
 
-		updatedCamera, err = gorm.G[Camera](tx).
-			Preload("Streams", nil).
-			Where("id = ?", params.ID).
-			First(ctx)
-		return err
+		row, err := q.GetCameraByID(ctx, params.ID)
+		if err != nil {
+			return err
+		}
+		streamRows, err := q.ListCameraStreamsByCameraID(ctx, params.ID)
+		if err != nil {
+			return err
+		}
+		updatedCamera = mapCamera(row)
+		updatedCamera.Streams = mapCameraStreams(streamRows)
+		return nil
 	})
-
 	if err != nil {
 		return nil, err
 	}
 	return &updatedCamera, nil
 }
 
-func (s *gormCameraStore) Delete(ctx context.Context, id string) error {
-	db, err := s.db(ctx)
+func (s *sqlcCameraStore) Delete(ctx context.Context, id string) error {
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
 
-	return db.Transaction(func(tx *gorm.DB) error {
-		count, err := gorm.G[Camera](tx).Where("id = ?", id).Count(ctx, "*")
+	return database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		count, err := q.CountCamerasByID(ctx, id)
 		if err != nil {
 			return fmt.Errorf("check camera existence: %w", err)
 		}
@@ -249,27 +272,23 @@ func (s *gormCameraStore) Delete(ctx context.Context, id string) error {
 			return ErrCameraNotFound
 		}
 
-		// Delete cascading streams first or rely on foreign key cascade
-		if _, err := gorm.G[CameraStream](tx).Where("camera_id = ?", id).Delete(ctx); err != nil {
+		if err := q.DeleteCameraStreamsByCameraID(ctx, id); err != nil {
 			return fmt.Errorf("delete camera streams: %w", err)
 		}
-
-		if _, err := gorm.G[Camera](tx).Where("id = ?", id).Delete(ctx); err != nil {
+		if err := q.DeleteCameraByID(ctx, id); err != nil {
 			return fmt.Errorf("delete camera: %w", err)
 		}
 		return nil
 	})
 }
 
-func (s *gormCameraStore) HasAnyEncryptedStreams(ctx context.Context) (bool, error) {
-	db, err := s.db(ctx)
+func (s *sqlcCameraStore) HasAnyEncryptedStreams(ctx context.Context) (bool, error) {
+	db, err := s.db()
 	if err != nil {
 		return false, err
 	}
 
-	count, err := gorm.G[CameraStream](db).
-		Where("encrypted_uri IS NOT NULL AND length(encrypted_uri) > 0").
-		Count(ctx, "*")
+	count, err := sqlcgen.New(db).CountEncryptedCameraStreams(ctx)
 	if err != nil {
 		return false, fmt.Errorf("count encrypted streams: %w", err)
 	}
@@ -277,16 +296,16 @@ func (s *gormCameraStore) HasAnyEncryptedStreams(ctx context.Context) (bool, err
 }
 
 // FindMissingIDs returns the subset of cameraIDs that have no matching camera row.
-func (s *gormCameraStore) FindMissingIDs(ctx context.Context, cameraIDs []string) ([]string, error) {
+func (s *sqlcCameraStore) FindMissingIDs(ctx context.Context, cameraIDs []string) ([]string, error) {
 	if len(cameraIDs) == 0 {
 		return []string{}, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	var found []string
-	if err := db.Model(&Camera{}).Where("id IN (?)", cameraIDs).Pluck("id", &found).Error; err != nil {
+	found, err := sqlcgen.New(db).FindExistingCameraIDs(ctx, cameraIDs)
+	if err != nil {
 		return nil, fmt.Errorf("lookup camera ids: %w", err)
 	}
 	existing := make(map[string]struct{}, len(found))
@@ -301,4 +320,84 @@ func (s *gormCameraStore) FindMissingIDs(ctx context.Context, cameraIDs []string
 	}
 	slices.Sort(missing)
 	return missing, nil
+}
+
+func insertCameraStreams(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	cameraID string,
+	streams []CameraStream,
+	now time.Time,
+) error {
+	for i := range streams {
+		s := &streams[i]
+		s.CameraID = cameraID
+		s.CreatedAt = now
+		s.UpdatedAt = now
+		if s.Protocol == "" {
+			s.Protocol = ProtocolRTSP
+		}
+		if s.Transport == "" {
+			s.Transport = TransportTCP
+		}
+		if s.FPSDenominator == 0 {
+			s.FPSDenominator = 1
+		}
+		id, err := q.CreateCameraStream(ctx, sqlcgen.CreateCameraStreamParams{
+			CameraID:       s.CameraID,
+			Role:           s.Role,
+			Protocol:       s.Protocol,
+			EncryptedUri:   s.EncryptedURI,
+			Transport:      s.Transport,
+			Codec:          s.Codec,
+			Width:          int64(s.Width),
+			Height:         int64(s.Height),
+			FpsNumerator:   int64(s.FPSNumerator),
+			FpsDenominator: int64(s.FPSDenominator),
+			CreatedAt:      s.CreatedAt,
+			UpdatedAt:      s.UpdatedAt,
+		})
+		if err != nil {
+			return err
+		}
+		s.ID = id
+	}
+	return nil
+}
+
+func mapCamera(row sqlcgen.Camera) Camera {
+	return Camera{
+		ID:        row.ID,
+		Name:      row.Name,
+		Enabled:   row.Enabled,
+		Revision:  row.Revision,
+		CreatedAt: row.CreatedAt,
+		UpdatedAt: row.UpdatedAt,
+	}
+}
+
+func mapCameraStream(row sqlcgen.CameraStream) CameraStream {
+	return CameraStream{
+		ID:             row.ID,
+		CameraID:       row.CameraID,
+		Role:           row.Role,
+		Protocol:       row.Protocol,
+		EncryptedURI:   row.EncryptedUri,
+		Transport:      row.Transport,
+		Codec:          row.Codec,
+		Width:          int(row.Width),
+		Height:         int(row.Height),
+		FPSNumerator:   int(row.FpsNumerator),
+		FPSDenominator: int(row.FpsDenominator),
+		CreatedAt:      row.CreatedAt,
+		UpdatedAt:      row.UpdatedAt,
+	}
+}
+
+func mapCameraStreams(rows []sqlcgen.CameraStream) []CameraStream {
+	out := make([]CameraStream, len(rows))
+	for i, row := range rows {
+		out[i] = mapCameraStream(row)
+	}
+	return out
 }

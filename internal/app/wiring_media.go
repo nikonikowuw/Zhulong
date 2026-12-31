@@ -40,7 +40,7 @@ type cameraOut struct {
 
 type cameraParams struct {
 	Config       Config
-	DBProvider   database.DBProvider
+	DBProvider   database.SQLProvider
 	Engine       *engine.Engine
 	AuthService  auth.AuthService
 	AuditService *audit.Service

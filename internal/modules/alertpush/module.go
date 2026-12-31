@@ -13,7 +13,7 @@ import (
 
 // Options holds parameters required to instantiate AlertPush components.
 type Options struct {
-	DBProvider   database.DBProvider
+	DBProvider   database.SQLProvider
 	Cipher       Cipher
 	MediaService *mediafile.Service
 	MediaHandler *mediafile.Handler

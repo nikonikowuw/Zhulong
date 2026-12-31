@@ -2,11 +2,11 @@ package camera
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 func setupTestStore(t *testing.T) (CameraStore, func()) {
@@ -174,7 +174,7 @@ func TestCameraStoreCRUD(t *testing.T) {
 
 type mockNilDBProvider struct{}
 
-func (mockNilDBProvider) DB() *gorm.DB { return nil }
+func (mockNilDBProvider) SQLDB() *sql.DB { return nil }
 
 func TestGORMCameraStore_UnreadyDatabase(t *testing.T) {
 	ctx := context.Background()

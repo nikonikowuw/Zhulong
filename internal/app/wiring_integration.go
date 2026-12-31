@@ -158,7 +158,7 @@ type alertPushOut struct {
 }
 
 type alertPushParams struct {
-	DBProvider     database.DBProvider
+	DBProvider     database.SQLProvider
 	CameraCipher   *camera.LazyCipher
 	CameraManager  *camera.LifecycleManager
 	MediaService   *mediafile.Service
