@@ -232,16 +232,8 @@ func waitForChildOf(t *testing.T, parentPID int, runnerPath string) int {
 
 func parentOf(t *testing.T, pid int) int {
 	t.Helper()
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return -1
-	}
-	closeParen := strings.LastIndexByte(string(raw), ')')
-	if closeParen < 0 || closeParen+2 >= len(raw) {
-		return -1
-	}
-	fields := strings.Fields(string(raw[closeParen+2:]))
-	if len(fields) < 2 {
+	fields, err := procStatFields(pid)
+	if err != nil || len(fields) < 2 {
 		return -1
 	}
 	ppid, convErr := strconv.Atoi(fields[1])
@@ -501,7 +493,7 @@ func TestShmHoldState_DetectsMappedSegment(t *testing.T) {
 	root := fakeProcRoot(t)
 	fakeProcess(t, root, 4242, []string{fakeMappingLine(id, segment)}, nil)
 
-	state, err := shmHoldState(segment)
+	_, state, err := shmHoldState(segment)
 	if err != nil {
 		t.Fatalf("shmHoldState: %v", err)
 	}
@@ -524,7 +516,7 @@ func TestShmHoldState_DetectsUnmappedButOpenSegment(t *testing.T) {
 		[]string{segment},
 	)
 
-	state, err := shmHoldState(segment)
+	_, state, err := shmHoldState(segment)
 	if err != nil {
 		t.Fatalf("shmHoldState: %v", err)
 	}
@@ -548,7 +540,7 @@ func TestShmHoldState_UnreadableProcessIsUnknown(t *testing.T) {
 		t.Fatalf("create maps directory: %v", err)
 	}
 
-	state, err := shmHoldState(segment)
+	_, state, err := shmHoldState(segment)
 	if err != nil {
 		t.Fatalf("shmHoldState: %v", err)
 	}
@@ -573,7 +565,7 @@ func TestShmHoldState_FreeSegmentIsReclaimable(t *testing.T) {
 		t.Fatalf("create vanished pid dir: %v", err)
 	}
 
-	state, err := shmHoldState(segment)
+	_, state, err := shmHoldState(segment)
 	if err != nil {
 		t.Fatalf("shmHoldState: %v", err)
 	}
@@ -852,16 +844,7 @@ func processGoneOrZombie(pid int) bool {
 	if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 		return true
 	}
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return true
-	}
-	closeParen := strings.LastIndexByte(string(raw), ')')
-	if closeParen < 0 || closeParen+2 >= len(raw) {
-		return false
-	}
-	fields := strings.Fields(string(raw[closeParen+2:]))
-	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
+	return processIsZombie(pid)
 }
 
 // waitForReparent polls until the process no longer belongs to this test binary,
@@ -873,17 +856,8 @@ func waitForReparent(t *testing.T, pid int) {
 	self := os.Getpid()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if err == nil {
-			if closeParen := strings.LastIndexByte(string(raw), ')'); closeParen >= 0 {
-				fields := strings.Fields(string(raw[closeParen+2:]))
-				if len(fields) >= 2 {
-					ppid, convErr := strconv.Atoi(fields[1])
-					if convErr == nil && ppid != self && ppid > 0 {
-						return
-					}
-				}
-			}
+		if ppid := parentOf(t, pid); ppid != self && ppid > 0 {
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1076,7 +1050,7 @@ func TestSweepReapedRunnerSockets_IgnoresForgedBrokerPaths(t *testing.T) {
 
 	report := emptyOrphanCleanupReport()
 	report.Killed = append(report.Killed, 4242)
-	candidates := []orphanCandidate{{PID: 4242, brokerSocks: []string{legit, forged}}}
+	candidates := []orphanCandidate{{PID: 4242, brokerSocks: []string{legit, forged}, confirmedExited: true}}
 
 	core, observed := observer.New(zapcore.DebugLevel)
 	if failures := sweepReapedRunnerSockets(context.Background(), candidates, &report, zap.New(core)); len(failures) != 0 {
@@ -1148,5 +1122,104 @@ func TestCandidateFromArgvRoundTripsRunnerArgs(t *testing.T) {
 	got := candidateFromArgv(1, []string{cfg.ExecutablePath, flagBroker, flagAlgorithmID})
 	if !slices.Equal(got.brokerSocks, []string{flagAlgorithmID}) || got.algorithmID != "" {
 		t.Fatalf("flag value was not consumed: sockets=%v algorithmID=%q", got.brokerSocks, got.algorithmID)
+	}
+}
+
+func TestParentIsReaperAndProcessIsZombie_FailClosed(t *testing.T) {
+	root := fakeProcRoot(t)
+
+	// Unreadable /proc/<pid>/stat (directory causes EISDIR).
+	unreadable := filepath.Join(root, "8001")
+	if err := os.MkdirAll(filepath.Join(unreadable, "stat"), 0o755); err != nil {
+		t.Fatalf("mkdir fake stat dir: %v", err)
+	}
+	if parentIsReaper(8001) {
+		t.Fatal("parentIsReaper must fail closed on unreadable stat")
+	}
+	if processIsZombie(8001) {
+		t.Fatal("processIsZombie must fail closed on unreadable stat")
+	}
+
+	// Vanished PID (ENOENT): parentIsReaper returns false to narrow PID reuse,
+	// while processIsZombie treats vanished as gone.
+	if parentIsReaper(8002) {
+		t.Fatal("parentIsReaper must return false for vanished PID")
+	}
+	if !processIsZombie(8002) {
+		t.Fatal("processIsZombie must return true for vanished PID")
+	}
+
+	// ppid == 0 (outside PID namespace) must not be treated as init-adopted.
+	nsProc := filepath.Join(root, "8003")
+	if err := os.MkdirAll(nsProc, 0o755); err != nil {
+		t.Fatalf("mkdir fake ns proc: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nsProc, "stat"), []byte("8003 (runner) S 0 0 0 0 0\n"), 0o644); err != nil {
+		t.Fatalf("write fake stat: %v", err)
+	}
+	if parentIsReaper(8003) {
+		t.Fatal("parentIsReaper must return false for ppid == 0")
+	}
+}
+
+func TestUnixSocketPathField_PreservesSpaces(t *testing.T) {
+	line := "0000000000000000: 00000002 00000000 00010000 0001 01 12345 /tmp/dir with spaces/zhulong_broker_1.sock"
+	got, ok := unixSocketPathField(line)
+	if !ok || got != "/tmp/dir with spaces/zhulong_broker_1.sock" {
+		t.Fatalf("unixSocketPathField() = (%q, %v), want full path with spaces", got, ok)
+	}
+	if _, ok := unixSocketPathField("0000000000000000: 00000002 00000000 00010000 0001 01 12345"); ok {
+		t.Fatal("unnamed socket row must not report a path")
+	}
+}
+
+func TestCandidateIdentityMatches_RejectsChangedStartTime(t *testing.T) {
+	root := fakeProcRoot(t)
+	procDir := filepath.Join(root, "9001")
+	if err := os.MkdirAll(procDir, 0o755); err != nil {
+		t.Fatalf("mkdir fake proc: %v", err)
+	}
+	exe := filepath.Join(t.TempDir(), "pkg")
+	if err := os.Symlink(exe, filepath.Join(procDir, "exe")); err != nil {
+		t.Fatalf("symlink exe: %v", err)
+	}
+	// Fields after ")": index 0=state, 1=ppid, ..., 19=starttime ("555").
+	fields := make([]string, 20)
+	for i := range fields {
+		fields[i] = "0"
+	}
+	fields[0] = "S"
+	fields[1] = "1"
+	fields[19] = "555"
+	if err := os.WriteFile(filepath.Join(procDir, "stat"), []byte("9001 (pkg) "+strings.Join(fields, " ")+"\n"), 0o644); err != nil {
+		t.Fatalf("write fake stat: %v", err)
+	}
+
+	if !candidateIdentityMatches(orphanCandidate{PID: 9001, exePath: exe, startTime: "555"}) {
+		t.Fatal("expected matching exe and starttime to succeed")
+	}
+	if candidateIdentityMatches(orphanCandidate{PID: 9001, exePath: exe, startTime: "999"}) {
+		t.Fatal("expected mismatched starttime to fail closed")
+	}
+}
+
+func TestKillOrphan_FallsBackToDirectSignalOnESRCH(t *testing.T) {
+	// Spawn a child in its own session (setsid) so kill(-pid) fails with ESRCH
+	// while the process itself is alive and killable directly.
+	cmd := exec.Command("/bin/sh", "-c", "sleep 30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	})
+	// Wait briefly until setsid takes effect (Wait is not called yet).
+	if err := killOrphan(cmd.Process.Pid); err != nil {
+		t.Fatalf("killOrphan: %v", err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("expected killed child to exit non-zero")
 	}
 }

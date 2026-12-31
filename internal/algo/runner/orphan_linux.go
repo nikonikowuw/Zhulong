@@ -125,7 +125,8 @@ func sweepOrphanProcesses(
 	logger *zap.Logger,
 ) []error {
 	failures := []error{}
-	for _, cand := range candidates {
+	for i := range candidates {
+		cand := &candidates[i]
 		if err := ctx.Err(); err != nil {
 			return append(failures, err)
 		}
@@ -134,6 +135,12 @@ func sweepOrphanProcesses(
 			logger.Warn("leaving runner alone: it still has a live supervisor",
 				zap.Int("pid", cand.PID),
 				zap.Strings("broker_socks", cand.brokerSocks),
+			)
+			continue
+		}
+		if !candidateIdentityMatches(*cand) {
+			logger.Debug("skipping orphan candidate whose identity changed before kill",
+				zap.Int("pid", cand.PID),
 			)
 			continue
 		}
@@ -154,7 +161,9 @@ func sweepOrphanProcesses(
 		// deciding the files are reclaimable.
 		if waitErr := waitForProcessExit(ctx, cand.PID, orphanExitTimeout); waitErr != nil {
 			failures = append(failures, fmt.Errorf("orphan runner %d did not exit after SIGKILL: %w", cand.PID, waitErr))
+			continue
 		}
+		cand.confirmedExited = true
 	}
 	return failures
 }
@@ -224,7 +233,7 @@ func sweepReapedRunnerSockets(
 			return append(failures, fmt.Errorf("orphan socket sweep aborted after %d/%d candidates: %w",
 				i, len(candidates), err))
 		}
-		if !slices.Contains(report.Killed, cand.PID) {
+		if !cand.confirmedExited || !slices.Contains(report.Killed, cand.PID) {
 			continue
 		}
 		for _, sock := range cand.brokerSocks {
@@ -274,9 +283,12 @@ func logSweepOutcome(report *OrphanCleanupReport, logger *zap.Logger) {
 }
 
 type orphanCandidate struct {
-	PID         int
-	brokerSocks []string
-	algorithmID string
+	PID             int
+	exePath         string
+	startTime       string
+	brokerSocks     []string
+	algorithmID     string
+	confirmedExited bool
 }
 
 // isPackageEntryPath reports whether exePath is `<algorithmsRoot>/<id>/<version>/<id>`,
@@ -353,13 +365,22 @@ func findOrphanCandidates(algorithmsRoot string) ([]orphanCandidate, error) {
 		if !isPackageEntryPath(exePath, algorithmsRoot) {
 			continue
 		}
-		// An unreadable cmdline is not disqualifying: the executable is ours, so
-		// the process is a candidate, just without broker bookkeeping.
-		if argv, readErr := readCmdline(pid); readErr == nil {
-			candidates = append(candidates, candidateFromArgv(pid, argv))
+		startTime, startErr := procStartTime(pid)
+		if startErr != nil {
+			// Cannot pin process identity against PID reuse; fail closed.
 			continue
 		}
-		candidates = append(candidates, orphanCandidate{PID: pid})
+		// An unreadable cmdline is not disqualifying: the executable is ours, so
+		// the process is a candidate, just without broker bookkeeping.
+		var cand orphanCandidate
+		if argv, readErr := readCmdline(pid); readErr == nil {
+			cand = candidateFromArgv(pid, argv)
+		} else {
+			cand = orphanCandidate{PID: pid}
+		}
+		cand.exePath = exePath
+		cand.startTime = startTime
+		candidates = append(candidates, cand)
 	}
 	return candidates, nil
 }
@@ -443,6 +464,34 @@ func isReaperName(name string) bool {
 	}
 }
 
+// procStartTime returns field 22 (starttime) of /proc/<pid>/stat, which stays
+// constant for a process's lifetime and changes when a PID is reused.
+func procStartTime(pid int) (string, error) {
+	fields, err := procStatFields(pid)
+	if err != nil {
+		return "", err
+	}
+	const startTimeIdx = 19 // field 22 minus the 3 leading fields (pid, comm, state-offset=2)
+	if len(fields) <= startTimeIdx {
+		return "", errMalformedProcStat
+	}
+	return fields[startTimeIdx], nil
+}
+
+// candidateIdentityMatches re-checks exe and starttime right before signalling
+// so a PID recycled during the sweep is never killed.
+func candidateIdentityMatches(cand orphanCandidate) bool {
+	if cand.exePath == "" || cand.startTime == "" {
+		return false
+	}
+	exePath, err := readExePath(cand.PID)
+	if err != nil || exePath != cand.exePath {
+		return false
+	}
+	startTime, err := procStartTime(cand.PID)
+	return err == nil && startTime == cand.startTime
+}
+
 // parentIsReaper reports whether pid was reparented to an init/systemd reaper,
 // which is the only reliable signature of an orphan.
 //
@@ -457,19 +506,20 @@ func isReaperName(name string) bool {
 func parentIsReaper(pid int) bool {
 	fields, err := procStatFields(pid)
 	if err != nil {
-		// The entry is gone. Whether it was a zombie or vanished, no supervisor
-		// remains to own this process, so the caller may reap it. An unparseable
-		// line is not evidence of that, so it is treated as "not an orphan".
-		return !errors.Is(err, errMalformedProcStat)
+		// Fail closed on vanished, unreadable, or malformed /proc entries so we
+		// neither kill a live process whose stat could not be read nor chase a
+		// PID that already exited and may be reused.
+		return false
 	}
 	if len(fields) < 2 {
 		return false
 	}
 	ppid, convErr := strconv.Atoi(fields[1])
-	if convErr != nil {
+	if convErr != nil || ppid <= 0 {
+		// ppid == 0 can mean a parent outside the current PID namespace.
 		return false
 	}
-	if ppid <= 1 {
+	if ppid == 1 {
 		// Adopted by init itself: definitively orphaned.
 		return true
 	}
@@ -551,9 +601,9 @@ func waitForProcessExit(ctx context.Context, pid int, timeout time.Duration) err
 func processIsZombie(pid int) bool {
 	fields, err := procStatFields(pid)
 	if err != nil {
-		// The entry is gone, which is the outcome the caller wants anyway. An
-		// unparseable line proves nothing, so it is not reported as a zombie.
-		return !errors.Is(err, errMalformedProcStat)
+		// Fail closed: only a vanished process counts as gone; EACCES/EPERM/I/O
+		// or malformed stat lines must not be reported as exited.
+		return processVanished(err)
 	}
 	return fields[0] == "Z" || fields[0] == "X"
 }

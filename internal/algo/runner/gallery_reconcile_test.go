@@ -12,7 +12,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
-// wireGalleryForTest installs the gallery wiring SetGallerySync installs, but
+// wireGalleryForTest installs the gallery wiring AttachGallerySync installs, but
 // without starting the loop at the production 30s cadence: each test drives
 // either the loop itself (with a millisecond tick) or a single pass.
 func wireGalleryForTest(supervisor *Supervisor, provider GallerySyncProvider, broadcaster *GalleryBroadcaster) {
@@ -22,7 +22,7 @@ func wireGalleryForTest(supervisor *Supervisor, provider GallerySyncProvider, br
 	supervisor.mu.Unlock()
 }
 
-// startReconcileLoopForTest runs the reconcile loop the way SetGallerySync does,
+// startReconcileLoopForTest runs the reconcile loop the way AttachGallerySync does,
 // at a test cadence. The started flag is set here so StopAll joins this loop
 // exactly as it joins a production one.
 func startReconcileLoopForTest(supervisor *Supervisor, interval time.Duration, liveRunners func() int) {

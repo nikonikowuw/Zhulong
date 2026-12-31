@@ -33,7 +33,7 @@ func removeStaleBrokerSocket(sockPath string) socketSweepResult {
 	if sockPath == "" {
 		return socketSweepResult{}
 	}
-	before, err := statFileID(sockPath)
+	before, err := lstatFileID(sockPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return socketSweepResult{}
@@ -73,7 +73,7 @@ func removeStaleBrokerSocket(sockPath string) socketSweepResult {
 // delete the NEW socket and leave an unreachable live broker, so the identity is
 // re-checked immediately before the removal.
 func removeIfUnchanged(path string, expected fileID) (bool, error) {
-	current, err := statFileID(path)
+	current, err := lstatFileID(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
@@ -84,7 +84,7 @@ func removeIfUnchanged(path string, expected fileID) (bool, error) {
 		return false, nil
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("remove stale broker socket %q: %w", path, err)
+		return false, fmt.Errorf("remove stale artifact %q: %w", path, err)
 	}
 	return true, nil
 }
@@ -126,16 +126,34 @@ func unixSocketPaths() (map[string]struct{}, error) {
 	}
 	paths := make(map[string]struct{})
 	for _, line := range strings.Split(string(raw), "\n")[1:] {
-		fields := strings.Fields(line)
-		if len(fields) < 8 {
-			continue // Unnamed endpoint (no path column).
-		}
-		path := fields[7]
-		if strings.HasPrefix(path, "/") {
+		if path, ok := unixSocketPathField(line); ok && strings.HasPrefix(path, "/") {
 			paths[path] = struct{}{}
 		}
 	}
 	return paths, nil
+}
+
+// unixSocketPathField extracts column 8 (Path) from a /proc/net/unix row while
+// preserving spaces inside the path.
+func unixSocketPathField(line string) (string, bool) {
+	inField := false
+	fieldCount := 0
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		isSpace := c == ' ' || c == '\t' || c == '\r'
+		if isSpace {
+			inField = false
+			continue
+		}
+		if !inField {
+			fieldCount++
+			if fieldCount == 8 {
+				return strings.TrimRight(line[i:], " \t\r"), true
+			}
+			inField = true
+		}
+	}
+	return "", false
 }
 
 // resolveBrokerSocketBaseDir returns the broker socket base directory with every
@@ -278,7 +296,7 @@ func removeUnheldShmSegments(ctx context.Context, logger *zap.Logger) sweepBatch
 			continue
 		}
 		full := filepath.Join(shmRoot, name)
-		state, stateErr := shmHoldState(full)
+		id, state, stateErr := shmHoldState(full)
 		if stateErr != nil {
 			result.failures = append(result.failures, stateErr)
 			continue
@@ -292,35 +310,39 @@ func removeUnheldShmSegments(ctx context.Context, logger *zap.Logger) sweepBatch
 			result.unverified = append(result.unverified, full)
 			continue
 		}
-		if rmErr := os.Remove(full); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		removed, rmErr := removeIfUnchanged(full, id)
+		if rmErr != nil {
 			result.failures = append(result.failures, fmt.Errorf("remove leaked shm segment %q: %w", full, rmErr))
 			continue
 		}
-		result.removed = append(result.removed, full)
+		if removed {
+			result.removed = append(result.removed, full)
+		}
 	}
 	return result
 }
 
 // shmHoldState reports whether any live process still maps or has open the shm
-// object at path.
+// object at path, returning the inspected fileID so removal can verify the
+// inode did not change between scan and unlink.
 //
 // ⚠️ Fail-closed: an unreadable process (EACCES under hidepid or for another
 // uid, an I/O error mid-scan) is NOT evidence that the segment is free. Only a
 // process the kernel proves gone (ENOENT / ESRCH) is skipped. Getting this
 // backwards deletes a segment a live runner still maps, which surfaces as a
 // broken stream rather than a leaked file.
-func shmHoldState(path string) (holdState, error) {
-	id, err := statFileID(path)
+func shmHoldState(path string) (fileID, holdState, error) {
+	id, err := lstatFileID(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return holdNone, nil // Already gone; nothing to decide.
+			return fileID{}, holdNone, nil // Already gone; nothing to decide.
 		}
-		return holdUnknown, fmt.Errorf("stat shm segment %q: %w", path, err)
+		return fileID{}, holdUnknown, fmt.Errorf("stat shm segment %q: %w", path, err)
 	}
 
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		return holdUnknown, fmt.Errorf("orphan sweep: read %q: %w", procRoot, err)
+		return fileID{}, holdUnknown, fmt.Errorf("orphan sweep: read %q: %w", procRoot, err)
 	}
 	var unknown bool
 	for _, entry := range entries {
@@ -333,7 +355,7 @@ func shmHoldState(path string) (holdState, error) {
 		}
 		switch processHoldsFile(pid, id, path) {
 		case holdLive:
-			return holdLive, nil
+			return id, holdLive, nil
 		case holdUnknown:
 			// Keep scanning: a later process may prove the segment is live, which
 			// is the answer the caller acts on either way.
@@ -341,9 +363,9 @@ func shmHoldState(path string) (holdState, error) {
 		}
 	}
 	if unknown {
-		return holdUnknown, nil
+		return id, holdUnknown, nil
 	}
-	return holdNone, nil
+	return id, holdNone, nil
 }
 
 // processHoldsFile reports whether pid maps or has an open descriptor for the
@@ -400,6 +422,7 @@ func processHoldsOpenFile(procDir string, id fileID, path string) holdState {
 		return stateForProcError(readErr)
 	}
 
+	unknown := false
 	for _, fd := range fds {
 		target, linkErr := os.Readlink(filepath.Join(procDir, "fd", fd))
 		if linkErr != nil {
@@ -408,9 +431,16 @@ func processHoldsOpenFile(procDir string, id fileID, path string) holdState {
 			}
 			return holdUnknown
 		}
-		if fdTargetsFile(target, id, path) {
+		matched, state := fdTargetsFile(target, id, path)
+		if matched {
 			return holdLive
 		}
+		if state == holdUnknown {
+			unknown = true
+		}
+	}
+	if unknown {
+		return holdUnknown
 	}
 	return holdNone
 }
@@ -425,27 +455,32 @@ func stateForProcError(err error) holdState {
 }
 
 // fdTargetsFile reports whether an /proc/<pid>/fd link target refers to the file
-// identified by id.
+// identified by id, returning holdUnknown when stat fails for a reason other
+// than the target vanishing.
 //
 // The textual comparison is the common case (a descriptor opened on the very path
 // we are about to unlink). The identity comparison catches aliases — a bind
 // mount, a rename, a hardlink — and is only attempted for targets under shmRoot
 // so a process with thousands of unrelated descriptors stays cheap.
-func fdTargetsFile(target string, id fileID, path string) bool {
+func fdTargetsFile(target string, id fileID, path string) (bool, holdState) {
 	target = strings.TrimSuffix(target, " (deleted)")
 	if target == path {
-		return true
+		return true, holdLive
 	}
 	if !strings.HasPrefix(target, shmRoot+"/") {
-		return false
+		return false, holdNone
 	}
 	targetID, err := statFileID(target)
 	if err != nil {
-		// Vanished (deleted) or unreadable target: the textual comparison above is
-		// the only evidence available, and it did not match.
-		return false
+		if processVanished(err) {
+			return false, holdNone
+		}
+		return false, holdUnknown
 	}
-	return targetID == id
+	if targetID == id {
+		return true, holdLive
+	}
+	return false, holdNone
 }
 
 // processVanished reports whether err means the process (or its /proc entry)

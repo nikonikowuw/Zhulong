@@ -192,7 +192,7 @@ func TestSupervisorPushTaskConfigs(t *testing.T) {
 }
 
 // TestSupervisorPushTaskConfigsWithoutWiringIsNoop keeps the pre-spawn hook safe
-// for hosts (and tests) that never call SetTaskConfig.
+// for hosts (and tests) that never call AttachTaskConfig.
 func TestSupervisorPushTaskConfigsWithoutWiringIsNoop(t *testing.T) {
 	s := &Supervisor{logger: zap.NewNop()}
 	s.pushTaskConfigs("face_recognition") // must not panic or block

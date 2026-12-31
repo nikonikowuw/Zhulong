@@ -22,24 +22,6 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
-func findMockDetectorPlugin(t *testing.T) string {
-	t.Helper()
-	candidates := []string{
-		"../../../build/native/host/libMockDetector.so",
-		"build/native/host/libMockDetector.so",
-	}
-	for _, c := range candidates {
-		abs, err := filepath.Abs(c)
-		if err == nil {
-			if fi, err := os.Stat(abs); err == nil && !fi.IsDir() {
-				return abs
-			}
-		}
-	}
-	t.Skip("libMockDetector.so not found, skipping dynamic runner test")
-	return ""
-}
-
 func TestIpcPayloadSizeGate(t *testing.T) {
 	// Exactly at the limit must pass.
 	exact := make([]byte, algoipc.MaxIpcPayloadSize)
@@ -179,7 +161,7 @@ func TestRunnerProcessMissingDotEnvIsOptional(t *testing.T) {
 // stays, because broker paths are per-task plumbing the host still owns.
 func TestPackageProcessDetectsBrokerUnavailable(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "broker_probe_pkg")
-	body := "#!/bin/sh\nprintf '{\"step\":\"failed\",\"stage\":\"connect\"}\\n' >&2\nexit 5\n"
+	body := "#!/bin/sh\nprintf '{\"status\":\"failed\",\"stage\":\"connect\"}\\n' >&2\nexit 5\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatalf("write stub entry: %v", err)
 	}
@@ -208,8 +190,14 @@ func TestPackageProcessDetectsBrokerUnavailable(t *testing.T) {
 		t.Fatal("stub process did not exit within timeout")
 	}
 
-	var foundReason, foundExit5 bool
+	var foundReason, foundExit5, foundProtocolEvent bool
 	for _, entry := range observed.All() {
+		if entry.Message == "runner protocol record rejected" {
+			t.Fatalf("unexpected rejected protocol record: %v", entry)
+		}
+		if entry.Message == "runner protocol event" {
+			foundProtocolEvent = true
+		}
 		fields := entry.ContextMap()
 		if fields == nil {
 			continue
@@ -223,9 +211,9 @@ func TestPackageProcessDetectsBrokerUnavailable(t *testing.T) {
 			}
 		}
 	}
-	if !foundReason || !foundExit5 {
-		t.Fatalf("expected broker_unavailable classification with exit code 5; reason=%v exit5=%v logs=%v",
-			foundReason, foundExit5, observed.All())
+	if !foundReason || !foundExit5 || !foundProtocolEvent {
+		t.Fatalf("expected broker_unavailable classification with exit code 5 and protocol event; reason=%v exit5=%v protocol=%v logs=%v",
+			foundReason, foundExit5, foundProtocolEvent, observed.All())
 	}
 }
 

@@ -68,6 +68,15 @@ func statFileID(path string) (fileID, error) {
 	return fileIDFromStat(&st), nil
 }
 
+// lstatFileID returns the identity of path without following a trailing symlink.
+func lstatFileID(path string) (fileID, error) {
+	var st syscall.Stat_t
+	if err := syscall.Lstat(path, &st); err != nil {
+		return fileID{}, err
+	}
+	return fileIDFromStat(&st), nil
+}
+
 // fileIDFromStat converts a stat result to the kernel's (major, minor, inode)
 // identity.
 func fileIDFromStat(st *syscall.Stat_t) fileID {

@@ -210,6 +210,9 @@ func (w *workerWatcher) superviseLoop() {
 	for {
 		select {
 		case <-w.stopCh:
+			if w.currentStatus() != StatusCrashLoop {
+				w.setStatus(StatusDisabled)
+			}
 			return
 		case <-guardCh:
 			w.markGuardStable()
@@ -349,11 +352,20 @@ func (w *workerWatcher) enterCrashLoop() {
 	w.supervisor.logger.Error("algorithm entered CRASH_LOOP (circuit broken), halting auto-restart",
 		zap.String("algorithm", w.algo.ID),
 	)
-	w.supervisor.persistStatus(context.Background(), w.algo.ID, StatusCrashLoop, "crash_loop")
+	if !w.stopRequested() && w.supervisor.watcherFor(w.algo.ID) == w {
+		w.supervisor.persistStatus(context.Background(), w.algo.ID, StatusCrashLoop, "crash_loop")
+	}
 }
 
 // rollbackToPreviousVersion hands this watcher's slot to the previous version.
 func (w *workerWatcher) rollbackToPreviousVersion() {
+	w.stopMu.Lock()
+	if w.stopRequested() || !w.supervisor.retireWatcher(w.algo.ID, w) {
+		w.stopMu.Unlock()
+		return
+	}
+	w.stopMu.Unlock()
+
 	prevVer := w.guard.PreviousVersion()
 	failedVer := w.algo.Version
 
@@ -367,8 +379,9 @@ func (w *workerWatcher) rollbackToPreviousVersion() {
 		zap.String("failed_version", failedVer),
 	)
 
-	w.supervisor.retireWatcher(w.algo.ID, w)
-
+	if w.stopRequested() {
+		return
+	}
 	if err := w.supervisor.rollbackToOld(context.Background(), oldAlgo); err != nil {
 		w.supervisor.logger.Error("automatic rollback failed to restore previous version",
 			zap.String("algorithm", w.algo.ID),
@@ -390,6 +403,9 @@ func (w *workerWatcher) restartAfterBackoff(delay time.Duration) supervisionVerd
 	defer backoff.Stop()
 	select {
 	case <-w.stopCh:
+		if w.currentStatus() != StatusCrashLoop {
+			w.setStatus(StatusDisabled)
+		}
 		return supervisionEnds
 	case <-backoff.C:
 	}
@@ -462,12 +478,6 @@ func (w *workerWatcher) refreshBrokerSocks() bool {
 	return true
 }
 
-// respawn creates and starts a fresh process for the watcher, reporting whether
-// supervision must end.
-func (w *workerWatcher) respawn() supervisionVerdict {
-	return w.respawnWithConfigSync(true)
-}
-
 // respawnWithConfigSync creates and starts a fresh process for the watcher.
 // When pushTaskConfigs is true, it re-seeds per-stream task regions and configs
 // into each live FrameBroker before spawning so a recreated broker (e.g. after a
@@ -488,6 +498,9 @@ func (w *workerWatcher) respawnWithConfigSync(pushTaskConfigs bool) supervisionV
 			zap.String("algorithm", w.algo.ID),
 			zap.Error(cfgErr),
 		)
+		if !w.stopRequested() && w.supervisor.watcherFor(w.algo.ID) == w {
+			w.supervisor.persistStatus(context.Background(), w.algo.ID, StatusCrashLoop, "entry_unusable")
+		}
 		return supervisionEnds
 	}
 

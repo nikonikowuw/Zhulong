@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -180,6 +181,11 @@ type RunnerProcess struct {
 	// the moment the supervise loop asks.
 	lastRun time.Duration
 
+	// signalMu prevents syscall.Kill(-pid, sig) from racing cmd.Wait() releasing
+	// the child PID for reuse. Lock order when nested: signalMu -> mu.
+	signalMu sync.RWMutex
+	reaped   bool
+
 	// logRateMu guards the runner output rate limiter and drop counters. It is
 	// separate from mu because the log path is a hot loop that must never contend
 	// with lifecycle calls.
@@ -348,6 +354,7 @@ func (p *RunnerProcess) Start() error {
 	// arms Pdeathsig, the only defence that survives host death without Go code
 	// running (SIGKILL / OOM / native crash). See runnerSysProcAttr.
 	cmd.SysProcAttr = runnerSysProcAttr()
+	cmd.Dir = filepath.Dir(p.config.ExecutablePath)
 	cmd.Env = env
 
 	// Create pipes manually so cmd.Wait() does not close them prematurely while scanning.
@@ -425,6 +432,7 @@ func (p *RunnerProcess) Start() error {
 func (p *RunnerProcess) beginStart() {
 	p.state = StatusStarting
 	p.doneCh = make(chan struct{})
+	p.reaped = false
 	p.exitErr = nil
 	p.exitCode = 0
 	p.failureStage = ""
@@ -445,6 +453,16 @@ func (p *RunnerProcess) watchExit(cmd *exec.Cmd, pipes *runnerPipes, logWg *sync
 	// would fire on a healthy runner. This is the only unlock site, and only a
 	// goroutine that actually holds the lock may unlock it.
 	defer runtime.UnlockOSThread()
+
+	// Wait without reaping first so we can flip p.reaped under signalMu.Lock
+	// after all in-flight signalRunner callers leave RLock, guaranteeing
+	// cmd.Wait never releases a PID while Kill(-pid, sig) could still run.
+	waitExitWithoutReap(cmd.Process.Pid)
+	p.signalMu.Lock()
+	p.mu.Lock()
+	p.reaped = true
+	p.mu.Unlock()
+	p.signalMu.Unlock()
 
 	err := cmd.Wait()
 	p.drainRunnerLogs(pipes, logWg)
@@ -550,11 +568,29 @@ func (p *RunnerProcess) setFailureStage(stage string) {
 // cmd is passed in rather than read from p.cmd so callers keep using the same
 // lock-captured handle they already validated, instead of re-reading a field
 // that Start owns under p.mu.
+// signalRunner signals the runner's process group while holding signalMu.RLock
+// so cmd.Wait cannot reap and recycle the PID mid-signal. If the group signal
+// reports ESRCH (e.g. a child moved to a new group via setsid), fall back to
+// signalling the child PID directly.
 func (p *RunnerProcess) signalRunner(cmd *exec.Cmd, sig syscall.Signal) error {
+	p.signalMu.RLock()
+	defer p.signalMu.RUnlock()
+
+	p.mu.Lock()
+	alreadyGone := (p.cmd == cmd && p.reaped) || isChanClosed(p.doneCh)
+	p.mu.Unlock()
+	if alreadyGone {
+		return nil
+	}
+
 	pid := cmd.Process.Pid
 	if err := syscall.Kill(-pid, sig); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
-			return nil
+			directErr := cmd.Process.Signal(sig)
+			if errors.Is(directErr, os.ErrProcessDone) || errors.Is(directErr, syscall.ESRCH) {
+				return nil
+			}
+			return directErr
 		}
 		return cmd.Process.Signal(sig)
 	}
@@ -568,13 +604,14 @@ func (p *RunnerProcess) Stop(timeout time.Duration) error {
 	state := p.state
 	doneCh := p.doneCh
 	noProcessHandle := cmd == nil || cmd.Process == nil
-	if !noProcessHandle && state != StatusDisabled {
+	alreadyDone := isChanClosed(doneCh)
+	if !noProcessHandle && !alreadyDone && state != StatusDisabled {
 		// Mark target state as disabled to prevent treating clean stop as crash.
 		p.state = StatusDisabled
 	}
 	p.mu.Unlock()
 
-	if noProcessHandle || state == StatusDisabled {
+	if noProcessHandle || alreadyDone || state == StatusDisabled {
 		return nil
 	}
 

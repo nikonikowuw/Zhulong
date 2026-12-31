@@ -59,12 +59,13 @@ var (
 	ErrInvalidEntry = errors.New("package entry is not a regular file")
 )
 
-// entryIDPattern mirrors the manifest token charset: a package id becomes a
-// path component *and* an executable name, so it must not carry separators,
-// dots or anything a shell could reinterpret.
-var entryIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+// entryIDPattern mirrors manifestTokenPattern (internal/algo/catalog/verifier.go):
+// a package id becomes a path component *and* an executable name, so it must not
+// carry separators, leading dots/dashes, or exceed 64 bytes.
+var entryIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // IDDir returns the directory grouping every installed version of one package.
+// Callers must pass pre-validated id/version tokens; ResolveEntry validates id.
 func (r Runtime) IDDir(id string) string {
 	return filepath.Join(r.AlgorithmsDir, id)
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 // writeExecutableScript installs body as an executable shell script and returns
@@ -132,5 +133,58 @@ func TestRunnerProcessStopReturnsNotTerminated(t *testing.T) {
 	err := process.Stop(20 * time.Millisecond)
 	if !errors.Is(err, errProcessNotTerminated) {
 		t.Fatalf("Stop = %v, want errProcessNotTerminated", err)
+	}
+}
+
+func TestEmitLogLine_IgnoresStdoutFailureStage(t *testing.T) {
+	proc := NewRunnerProcess(ProcessConfig{
+		AlgorithmID: "spoof_test_pkg",
+		Logger:      zap.NewNop(),
+	})
+
+	proc.emitLogLine("stdout", zapcore.DebugLevel, runnerLogLine{
+		data: []byte(`{"status":"failed","stage":"broker_disconnected"}`),
+	})
+	if got := proc.FailureStage(); got != "" {
+		t.Fatalf("stdout must not set failureStage, got %q", got)
+	}
+
+	proc.emitLogLine("stderr", zapcore.WarnLevel, runnerLogLine{
+		data: []byte(`{"status":"info","stage":"broker_disconnected"}`),
+	})
+	if got := proc.FailureStage(); got != "broker_disconnected" {
+		t.Fatalf("stderr failureStage = %q, want broker_disconnected", got)
+	}
+}
+
+func TestLoadDotEnv_Validation(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.env")
+	if err := os.WriteFile(outside, []byte("FOO=bar\n"), 0o600); err != nil {
+		t.Fatalf("write outside env: %v", err)
+	}
+	sym := filepath.Join(dir, "sym.env")
+	if err := os.Symlink(outside, sym); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if _, err := LoadDotEnv(sym); err == nil {
+		t.Fatal("expected symlink .env to be rejected")
+	}
+
+	for name, content := range map[string]string{
+		"invalid key":       "1BAD=value\n",
+		"LD_PRELOAD":        "LD_PRELOAD=/tmp/evil.so\n",
+		"broker override":   "ZHULONG_FRAME_BROKER_SOCK=/tmp/other\n",
+		"nul byte in value": "OK_KEY=abc\x00def\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, name+".env")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatalf("write env: %v", err)
+			}
+			if _, err := LoadDotEnv(path); err == nil {
+				t.Fatalf("expected %s to be rejected", name)
+			}
+		})
 	}
 }

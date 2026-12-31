@@ -86,12 +86,18 @@ type Supervisor struct {
 	gallerySyncMu sync.Mutex
 
 	// galleryReconcileStarted guards the reconcile loop against a second start
-	// when SetGallerySync runs again during a re-wire.
+	// when AttachGallerySync runs again during a re-wire.
 	galleryReconcileStarted bool
 
 	// galleryReconcileDone closes when the reconcile loop returns, so StopAll can
 	// confirm the goroutine converged instead of leaving it to the runtime.
 	galleryReconcileDone chan struct{}
+
+	// gallerySyncWG tracks in-flight pushGalleryUntilDelivered goroutines so
+	// StopAll can wait for them (bounded) before closing dependencies. Additions
+	// happen under s.mu.RLock() after checking !s.stopping.
+	gallerySyncWG sync.WaitGroup
+	stopping      bool
 
 	// stopCh is closed by StopAll so background goroutines (gallery sync) have a
 	// deterministic exit instead of only their own timeout.
@@ -118,7 +124,7 @@ var errNoLifecycleStore = errors.New("no lifecycle store configured")
 // NewSupervisor creates a Supervisor instance.
 //
 // Broker socket paths are resolved per algorithm package through
-// SetBrokerSubscriptionResolver: the broker host lives in the native engine and derives
+// AttachBrokerSubscriptionResolver: the broker host lives in the native engine and derives
 // one socket per physical stream, so there is no process-wide default to fall
 // back to.
 func NewSupervisor(
@@ -489,33 +495,11 @@ func (s *Supervisor) abortSpawn(w *workerWatcher) {
 
 // StopAlgorithm gracefully stops an algorithm runner and ceases supervision.
 func (s *Supervisor) StopAlgorithm(ctx context.Context, algoID string) error {
-	w := s.watcherFor(algoID)
-	if w == nil {
-		return nil
-	}
-
-	stopErr := w.stopProcess(stopAlgorithmTimeout)
-
-	// The watcher loop must be observed to finish before the registry entry is
-	// dropped, but the wait is bounded by the caller's context: an HTTP request
-	// that already gave up must not keep this goroutine parked.
-	select {
-	case <-w.doneCh:
-	case <-ctx.Done():
-		return fmt.Errorf("wait for algorithm %q to stop: %w", algoID, ctx.Err())
-	}
-
-	// The complement stop in startProcess runs after stopProcess has already
-	// returned, so its failure cannot reach stopErr above. Reading it here — after
-	// doneCh, i.e. after the only writer has finished — keeps "the child is still
-	// running" from being reported as a clean stop. errors.Join(nil, nil) is nil,
-	// so the common path stays nil.
-	stopErr = errors.Join(stopErr, w.spawnedStopError())
-
-	// Only persist DISABLED when this call actually retired its own watcher. If a
-	// rollback/upgrade re-registered a live watcher under the same ID, the DB
-	// must keep reflecting that running process.
-	if s.retireWatcher(algoID, w) {
+	retired, stopErr := s.stopWatcher(ctx, algoID)
+	if retired {
+		// Only persist DISABLED when this call actually retired its own watcher. If a
+		// rollback/upgrade re-registered a live watcher under the same ID, the DB
+		// must keep reflecting that running process.
 		s.persistStatus(
 			ctx,
 			algoID,
@@ -526,26 +510,62 @@ func (s *Supervisor) StopAlgorithm(ctx context.Context, algoID string) error {
 	return stopErr
 }
 
+// stopWatcher stops and retires algoID's current watcher without writing
+// StatusDisabled to the store. It returns retired=true only when this call
+// removed the watcher it stopped.
+func (s *Supervisor) stopWatcher(ctx context.Context, algoID string) (bool, error) {
+	w := s.watcherFor(algoID)
+	if w == nil {
+		return false, nil
+	}
+
+	stopErr := w.stopProcess(stopAlgorithmTimeout)
+
+	// The watcher loop must be observed to finish before the registry entry is
+	// dropped, but the wait is bounded by the caller's context: an HTTP request
+	// that already gave up must not keep this goroutine parked.
+	select {
+	case <-w.doneCh:
+	case <-ctx.Done():
+		return false, fmt.Errorf("wait for algorithm %q to stop: %w", algoID, ctx.Err())
+	}
+
+	// The complement stop in startProcess runs after stopProcess has already
+	// returned, so its failure cannot reach stopErr above. Reading it here — after
+	// doneCh, i.e. after the only writer has finished — keeps "the child is still
+	// running" from being reported as a clean stop. errors.Join(nil, nil) is nil,
+	// so the common path stays nil.
+	stopErr = errors.Join(stopErr, w.spawnedStopError())
+	return s.retireWatcher(algoID, w), stopErr
+}
+
 // RestartAlgorithm stops the running algorithm instance (if active) and restarts it,
 // re-resolving broker paths for newly added or removed tasks.
 //
 // ⚠️ 重启是「同版本换订阅集」，不是停用：DB 中的状态必须保持 ACTIVE。
-// StopAlgorithm 会把状态写成 DISABLED，因此这里在重新拉起后要写回 ACTIVE；
-// 重启失败时同样要写回，否则一次失败的任务变更会静默停用该算法包。
+// 这里走 stopWatcher 而非 StopAlgorithm，避免在重启窗口或失败路径把 DB 写成 DISABLED；
+// 若停机期间发生并发 DisableAlgorithm（ACTIVE → DISABLED），则直接返回不覆写。
 func (s *Supervisor) RestartAlgorithm(ctx context.Context, algoID string) error {
-	status := s.GetStatus(algoID)
-	wasActive := status == StatusRunning || status == StatusStarting
-	if wasActive {
-		if err := s.StopAlgorithm(ctx, algoID); err != nil {
-			return fmt.Errorf("stop algorithm for restart: %w", err)
-		}
-	}
 	if s.store == nil {
 		return errNoLifecycleStore
 	}
+	algoBefore, beforeErr := s.store.GetAlgorithmPackage(ctx, algoID)
+
+	status := s.GetStatus(algoID)
+	wasActive := status == StatusRunning || status == StatusStarting || status == StatusRollingBack
+	if wasActive {
+		if _, err := s.stopWatcher(ctx, algoID); err != nil {
+			return fmt.Errorf("stop algorithm for restart: %w", err)
+		}
+	}
+
 	algo, err := s.store.GetAlgorithmPackage(ctx, algoID)
 	if err != nil {
 		return fmt.Errorf("get algorithm for restart: %w", err)
+	}
+	if beforeErr == nil && algoBefore.Status == StatusActive && algo.Status != StatusActive {
+		// Disabled concurrently while stopping; do not undo the disable.
+		return nil
 	}
 
 	// ErrNoBrokerSockets is not a failure here: every task was removed or
@@ -553,14 +573,6 @@ func (s *Supervisor) RestartAlgorithm(ctx context.Context, algoID string) error 
 	startErr := s.StartAlgorithm(ctx, algo)
 	if startErr != nil && !errors.Is(startErr, ErrNoBrokerSockets) {
 		return startErr
-	}
-
-	// StopAlgorithm wrote DISABLED above; both the standby and the restarted case
-	// must end up ACTIVE again.
-	if wasActive {
-		if err := s.store.UpdateAlgorithmStatus(ctx, algoID, StatusActive); err != nil {
-			return fmt.Errorf("restore algorithm status after restart: %w", err)
-		}
 	}
 	return nil
 }
@@ -635,11 +647,9 @@ func (s *Supervisor) stopForUpgrade(ctx context.Context, algoID string) error {
 	case <-ctx.Done():
 		return fmt.Errorf("wait for algorithm %q to stop: %w", algoID, ctx.Err())
 	}
+	stopErr = errors.Join(stopErr, oldWatcher.spawnedStopError())
 	if stopErr != nil {
-		s.logger.Warn("failed to stop old algorithm process during upgrade",
-			zap.String("id", algoID),
-			zap.Error(stopErr),
-		)
+		return fmt.Errorf("stop old algorithm %q during upgrade: %w", algoID, stopErr)
 	}
 	return nil
 }
@@ -649,17 +659,23 @@ func (s *Supervisor) stopForUpgrade(ctx context.Context, algoID string) error {
 // Both IO steps (broker resolution, entry resolution + spawn) run outside s.mu;
 // only the registration takes the write lock.
 func (s *Supervisor) rollbackToOld(ctx context.Context, oldAlgo PackageMeta) error {
-	brokerSocks, err := s.resolveBrokerSocks(ctx, s.brokerResolver(), oldAlgo.ID)
+	resolver := s.brokerResolver()
+	brokerSocks, err := s.resolveBrokerSocks(ctx, resolver, oldAlgo.ID)
 	if err != nil {
 		// 回滚目标同样解析不出 broker 路径：不启动半瘫的回滚进程，向上报错。
 		return fmt.Errorf("resolve broker paths for rollback target %q: %w", oldAlgo.ID, err)
+	}
+	if resolver != nil && len(brokerSocks) == 0 {
+		// No active tasks: enter standby without spawning a broker-less runner.
+		s.persistRollbackVersion(ctx, oldAlgo)
+		return nil
 	}
 
 	w := newWorkerWatcher(s, oldAlgo, brokerSocks)
 	w.setStatus(StatusRollingBack)
 
 	if startErr := s.spawnWatcher(w); startErr != nil {
-		if errors.Is(startErr, ErrAlgorithmAlreadyRunning) {
+		if errors.Is(startErr, ErrAlgorithmAlreadyRunning) || errors.Is(startErr, ErrSupervisorStopped) {
 			return startErr
 		}
 		// The rollback target itself cannot run: the package is definitively
@@ -674,8 +690,13 @@ func (s *Supervisor) rollbackToOld(ctx context.Context, oldAlgo PackageMeta) err
 		return fmt.Errorf("rollback failed: %w", startErr)
 	}
 
+	s.persistRollbackVersion(ctx, oldAlgo)
+	return nil
+}
+
+func (s *Supervisor) persistRollbackVersion(ctx context.Context, oldAlgo PackageMeta) {
 	if s.store == nil {
-		return nil
+		return
 	}
 	if err := s.store.RollbackAlgorithmVersion(
 		ctx,
@@ -689,7 +710,6 @@ func (s *Supervisor) rollbackToOld(ctx context.Context, oldAlgo PackageMeta) err
 			zap.Error(err),
 		)
 	}
-	return nil
 }
 
 // ResetAlgorithm clears the circuit breaker for an algorithm in CRASH_LOOP.
@@ -709,7 +729,9 @@ func (s *Supervisor) ResetAlgorithm(ctx context.Context, algoID string) error {
 		return fmt.Errorf("wait for algorithm %q to stop: %w", algoID, ctx.Err())
 	}
 
-	s.retireWatcher(algoID, w)
+	if !s.retireWatcher(algoID, w) {
+		return nil
+	}
 	if s.store == nil {
 		return nil
 	}
@@ -748,20 +770,23 @@ func (s *Supervisor) GetStatus(algoID string) string {
 	return w.currentStatus()
 }
 
-// SummaryCounts returns the number of active (running/starting/rolling-back) and
-// failed (crashed/crash-loop) runner watchers currently tracked in memory.
-func (s *Supervisor) SummaryCounts() (active, failed int) {
-	if s == nil {
-		return 0, 0
-	}
+func (s *Supervisor) snapshotWatchers() []*workerWatcher {
 	s.mu.RLock()
 	watchers := make([]*workerWatcher, 0, len(s.watchers))
 	for _, w := range s.watchers {
 		watchers = append(watchers, w)
 	}
 	s.mu.RUnlock()
+	return watchers
+}
 
-	for _, w := range watchers {
+// SummaryCounts returns the number of active (running/starting/rolling-back) and
+// failed (crashed/crash-loop) runner watchers currently tracked in memory.
+func (s *Supervisor) SummaryCounts() (active, failed int) {
+	if s == nil {
+		return 0, 0
+	}
+	for _, w := range s.snapshotWatchers() {
 		switch w.currentStatus() {
 		case StatusRunning, StatusStarting, StatusRollingBack:
 			active++
@@ -774,16 +799,20 @@ func (s *Supervisor) SummaryCounts() (active, failed int) {
 
 // StopAll stops all managed processes gracefully on application shutdown.
 func (s *Supervisor) StopAll(timeout time.Duration) {
-	s.stopOnce.Do(func() { close(s.stopCh) })
-	s.stopGalleryReconcile()
-
 	s.mu.Lock()
+	s.stopping = true
+	if s.stopCh != nil {
+		s.stopOnce.Do(func() { close(s.stopCh) })
+	}
 	watchers := make([]*workerWatcher, 0, len(s.watchers))
 	for _, w := range s.watchers {
 		watchers = append(watchers, w)
 	}
 	s.watchers = make(map[string]*workerWatcher)
 	s.mu.Unlock()
+
+	s.stopGalleryReconcile()
+	s.waitGallerySyncs(timeout)
 
 	var wg sync.WaitGroup
 	for _, w := range watchers {

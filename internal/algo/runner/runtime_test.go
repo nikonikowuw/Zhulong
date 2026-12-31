@@ -128,6 +128,19 @@ func TestResolveEntry(t *testing.T) {
 			setup:   func(t *testing.T, dir string) {},
 			wantErr: algorunner.ErrInvalidEntry,
 		},
+		{
+			name:  "id matching manifest token charset with uppercase and dot",
+			pkgID: "Pkg.A_1-2",
+			setup: func(t *testing.T, dir string) {
+				writeFile(t, filepath.Join(dir, "Pkg.A_1-2"), 0o755)
+			},
+		},
+		{
+			name:    "id exceeding 64 bytes",
+			pkgID:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			setup:   func(t *testing.T, dir string) {},
+			wantErr: algorunner.ErrInvalidEntry,
+		},
 	}
 
 	for _, tc := range tests {
@@ -149,7 +162,7 @@ func TestResolveEntry(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if want := filepath.Join(dir, "pkg_a"); got != want {
+			if want := filepath.Join(dir, id); got != want {
 				t.Errorf("got %q, want %q", got, want)
 			}
 		})

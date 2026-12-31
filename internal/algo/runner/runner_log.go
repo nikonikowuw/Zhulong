@@ -142,6 +142,9 @@ func (p *RunnerProcess) emitLogLine(source string, fallback zapcore.Level, line 
 	if len(line.data) == 0 {
 		return
 	}
+	if !p.allowRunnerEvent(source) {
+		return
+	}
 	parsed := classifyRunnerLine(line.data, fallback)
 	if parsed.invalid {
 		p.countRunnerIssue(source, runnerIssueInvalid)
@@ -151,10 +154,12 @@ func (p *RunnerProcess) emitLogLine(source string, fallback zapcore.Level, line 
 	//
 	// 判据复用 isDependencyFailure：它同时决定这条退出是否计入熔断配额，两份
 	// 实现一旦漂移，日志分析与重启策略就会各说各话。
-	if isDependencyFailure(parsed.stage) {
+	// Only stderr may report a failure stage so stdout chatter cannot spoof a
+	// dependency exit and bypass RollbackGuard / CRASH_LOOP.
+	if source == "stderr" && isDependencyFailure(parsed.stage) {
 		p.setFailureStage(parsed.stage)
 	}
-	p.emitRunnerEvent(
+	p.emitAllowedRunnerEvent(
 		source,
 		parsed.level,
 		parsed.message,
@@ -462,6 +467,13 @@ func (p *RunnerProcess) emitRunnerEvent(
 	message string,
 	fields ...zap.Field,
 ) {
+	if !p.allowRunnerEvent(source) {
+		return
+	}
+	p.emitAllowedRunnerEvent(source, level, message, fields...)
+}
+
+func (p *RunnerProcess) allowRunnerEvent(source string) bool {
 	index := runnerSourceIndex(source)
 
 	p.logRateMu.Lock()
@@ -474,11 +486,19 @@ func (p *RunnerProcess) emitRunnerEvent(
 	if window.emitted >= runnerLogRate {
 		p.countRunnerIssueLocked(source, runnerIssueRateLimited)
 		p.logRateMu.Unlock()
-		return
+		return false
 	}
 	window.emitted++
 	p.logRateMu.Unlock()
+	return true
+}
 
+func (p *RunnerProcess) emitAllowedRunnerEvent(
+	source string,
+	level zapcore.Level,
+	message string,
+	fields ...zap.Field,
+) {
 	p.reportRunnerIssues(source)
 	p.logger.Log(level, message, append([]zap.Field{zap.String("source", source)}, fields...)...)
 }

@@ -35,7 +35,38 @@ func (s *Supervisor) dispatchGallerySync(provider GallerySyncProvider, broadcast
 		return
 	}
 
-	go s.pushGalleryUntilDelivered(provider, broadcaster, gallerySyncRetryInterval, gallerySyncAttempts)
+	s.mu.RLock()
+	stopping := s.stopping || isChanClosed(s.stopCh)
+	if !stopping {
+		s.gallerySyncWG.Add(1)
+	}
+	s.mu.RUnlock()
+	if stopping {
+		return
+	}
+
+	go func() {
+		defer s.gallerySyncWG.Done()
+		s.pushGalleryUntilDelivered(provider, broadcaster, gallerySyncRetryInterval, gallerySyncAttempts)
+	}()
+}
+
+func (s *Supervisor) waitGallerySyncs(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.gallerySyncWG.Wait()
+	}()
+	if timeout <= 0 {
+		timeout = stopAlgorithmTimeout
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		s.logger.Debug("gallery sync goroutine still finishing at shutdown")
+	}
 }
 
 // pushGalleryUntilDelivered is the retry ladder behind dispatchGallerySync.
@@ -101,12 +132,15 @@ func (s *Supervisor) pushGalleryUntilDelivered(
 			return
 		}
 
+		timer := time.NewTimer(retryInterval)
 		select {
-		case <-time.After(retryInterval):
+		case <-timer.C:
 		case <-s.stopCh:
+			timer.Stop()
 			// 停机打断的重试不是故障：下一个 runner 起来时会再走一遍。
 			return
 		}
+		timer.Stop()
 	}
 }
 
@@ -135,7 +169,7 @@ func (s *Supervisor) pushGallerySnapshot(
 			// is what has to find a connected runner.
 			return items, syncID, delivered, err
 		}
-		if republish >= followUps || broadcaster.Generation() == generation {
+		if republish >= followUps || broadcaster.Generation() == generation || isChanClosed(s.stopCh) {
 			return items, syncID, delivered, nil
 		}
 		s.logger.Debug("gallery snapshot raced a gallery mutation; republishing",
@@ -151,8 +185,30 @@ func (s *Supervisor) pushGalleryOnce(
 	provider GallerySyncProvider,
 	broadcaster *GalleryBroadcaster,
 ) (items []GallerySyncItem, syncID string, delivered int, err error) {
+	s.mu.RLock()
+	stopCh := s.stopCh
+	s.mu.RUnlock()
+	if isChanClosed(stopCh) {
+		return nil, "", 0, context.Canceled
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), gallerySyncTimeout)
 	defer cancel()
+	if stopCh != nil {
+		stopDone := make(chan struct{})
+		go func() {
+			defer close(stopDone)
+			select {
+			case <-stopCh:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		defer func() {
+			cancel()
+			<-stopDone
+		}()
+	}
 
 	items, err = provider.GetGallerySyncData(ctx)
 	if err != nil {
@@ -267,15 +323,8 @@ func (s *Supervisor) reconcileGallery(liveRunners func() int) {
 // watcher whose process exists or is about to. Backoff and crash-loop watchers
 // have no runner attached, so a snapshot push would only cost marshalling.
 func (s *Supervisor) countLiveRunners() int {
-	s.mu.RLock()
-	watchers := make([]*workerWatcher, 0, len(s.watchers))
-	for _, w := range s.watchers {
-		watchers = append(watchers, w)
-	}
-	s.mu.RUnlock()
-
 	alive := 0
-	for _, w := range watchers {
+	for _, w := range s.snapshotWatchers() {
 		switch w.currentStatus() {
 		case StatusRunning, StatusStarting, StatusRollingBack:
 			alive++
@@ -291,13 +340,14 @@ func (s *Supervisor) countLiveRunners() int {
 func (s *Supervisor) stopGalleryReconcile() {
 	s.mu.RLock()
 	started := s.galleryReconcileStarted
+	done := s.galleryReconcileDone
 	s.mu.RUnlock()
-	if !started {
+	if !started || done == nil {
 		return
 	}
 
 	select {
-	case <-s.galleryReconcileDone:
+	case <-done:
 	case <-time.After(stopAlgorithmTimeout):
 		// The loop is mid-push, and one push is bounded by gallerySyncTimeout
 		// rather than by the shutdown budget. Say so instead of stalling the

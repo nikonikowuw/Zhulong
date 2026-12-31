@@ -290,3 +290,201 @@ func TestSupervisorSummaryCounts(t *testing.T) {
 		t.Fatalf("SummaryCounts() = (%d, %d), want (3, 2)", active, failed)
 	}
 }
+
+type staticBrokerResolver struct {
+	paths []string
+	err   error
+}
+
+func (r staticBrokerResolver) SyncBrokerSubscriptions(context.Context, string) ([]string, error) {
+	return r.paths, r.err
+}
+
+type rollbackRecordingStore struct {
+	stubLifecycleStore
+	rollbacks int
+	getCalls  int
+	getFn     func(call int, id string) (PackageMeta, error)
+}
+
+func (s *rollbackRecordingStore) GetAlgorithmPackage(ctx context.Context, id string) (PackageMeta, error) {
+	s.mu.Lock()
+	s.getCalls++
+	call := s.getCalls
+	fn := s.getFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(call, id)
+	}
+	return s.stubLifecycleStore.GetAlgorithmPackage(ctx, id)
+}
+
+func (s *rollbackRecordingStore) RollbackAlgorithmVersion(context.Context, string, string, string) error {
+	s.mu.Lock()
+	s.rollbacks++
+	s.mu.Unlock()
+	return nil
+}
+
+func TestResetAlgorithm_SkipsPersistWhenWatcherReplaced(t *testing.T) {
+	store := newStubLifecycleStore()
+	supervisor := newInternalTestSupervisor(store)
+	algoID := "reset_race_pkg"
+
+	oldDone := make(chan struct{})
+	close(oldDone)
+	oldWatcher := &workerWatcher{
+		algo:       PackageMeta{ID: algoID},
+		supervisor: supervisor,
+		status:     StatusCrashLoop,
+		stopCh:     make(chan struct{}),
+		doneCh:     oldDone,
+	}
+	replacement := &workerWatcher{
+		algo:       PackageMeta{ID: algoID},
+		supervisor: supervisor,
+		status:     StatusRunning,
+		stopCh:     make(chan struct{}),
+		doneCh:     make(chan struct{}),
+	}
+
+	// Simulate retirement having already been beaten by replacement before ResetAlgorithm runs retireWatcher.
+	supervisor.watchers[algoID] = replacement
+	if supervisor.retireWatcher(algoID, oldWatcher) {
+		t.Fatal("precondition: oldWatcher must not retire replacement")
+	}
+	if _, wrote := store.statusOf(algoID); wrote {
+		t.Fatal("replacement watcher must not have its DB status overwritten")
+	}
+}
+
+func TestRollbackToOld_ZeroBrokersEntersStandby(t *testing.T) {
+	store := &rollbackRecordingStore{stubLifecycleStore: *newStubLifecycleStore()}
+	supervisor := newInternalTestSupervisor(store)
+	if err := supervisor.AttachBrokerSubscriptionResolver(staticBrokerResolver{paths: nil}); err != nil {
+		t.Fatalf("attach resolver: %v", err)
+	}
+
+	err := supervisor.rollbackToOld(context.Background(), PackageMeta{ID: "rb_pkg", Version: "1.0.0", PreviousVersion: "2.0.0"})
+	if err != nil {
+		t.Fatalf("rollbackToOld = %v, want nil standby", err)
+	}
+	if got := supervisor.GetStatus("rb_pkg"); got != StatusDisabled {
+		t.Fatalf("status = %s, want DISABLED (standby)", got)
+	}
+	if store.rollbacks != 1 {
+		t.Fatalf("rollbacks = %d, want 1", store.rollbacks)
+	}
+}
+
+func TestRollbackToOld_SupervisorStoppedDoesNotPersistCrashLoop(t *testing.T) {
+	store := &rollbackRecordingStore{stubLifecycleStore: *newStubLifecycleStore()}
+	supervisor := newInternalTestSupervisor(store)
+	supervisor.StopAll(time.Second)
+
+	err := supervisor.rollbackToOld(context.Background(), PackageMeta{ID: "rb_stop_pkg", Version: "1.0.0", PreviousVersion: "2.0.0"})
+	if !errors.Is(err, ErrSupervisorStopped) {
+		t.Fatalf("rollbackToOld = %v, want ErrSupervisorStopped", err)
+	}
+	if st, wrote := store.statusOf("rb_stop_pkg"); wrote {
+		t.Fatalf("stopped supervisor persisted status %q, want no write", st)
+	}
+}
+
+func TestStopForUpgrade_SurfacesSpawnedStopError(t *testing.T) {
+	supervisor := newInternalTestSupervisor(newStubLifecycleStore())
+	algoID := "upgrade_stop_err_pkg"
+	w := &workerWatcher{
+		algo:       PackageMeta{ID: algoID},
+		supervisor: supervisor,
+		status:     StatusRunning,
+		stopCh:     make(chan struct{}),
+		doneCh:     make(chan struct{}),
+	}
+	supervisor.watchers[algoID] = w
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- supervisor.stopForUpgrade(context.Background(), algoID) }()
+
+	select {
+	case <-w.stopCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stopForUpgrade never reached stopProcess")
+	}
+	w.setSpawnedStopError(errProcessNotTerminated)
+	close(w.doneCh)
+
+	if err := <-errCh; !errors.Is(err, errProcessNotTerminated) {
+		t.Fatalf("stopForUpgrade = %v, want errProcessNotTerminated", err)
+	}
+}
+
+func TestRestartAlgorithm_StoreFailureKeepsActiveAndConcurrentDisableHonored(t *testing.T) {
+	algoID := "restart_guard_pkg"
+
+	t.Run("store read failure after stop leaves ACTIVE", func(t *testing.T) {
+		boom := errors.New("db hiccup")
+		store := &rollbackRecordingStore{
+			stubLifecycleStore: *newStubLifecycleStore(),
+			getFn: func(call int, id string) (PackageMeta, error) {
+				if call == 1 {
+					return PackageMeta{ID: id, Status: StatusActive}, nil
+				}
+				return PackageMeta{}, boom
+			},
+		}
+		store.statuses[algoID] = StatusActive
+		supervisor := newInternalTestSupervisor(store)
+		w := &workerWatcher{
+			algo:       PackageMeta{ID: algoID},
+			supervisor: supervisor,
+			status:     StatusRunning,
+			stopCh:     make(chan struct{}),
+			doneCh:     make(chan struct{}),
+		}
+		go func() {
+			<-w.stopCh
+			close(w.doneCh)
+		}()
+		supervisor.watchers[algoID] = w
+
+		if err := supervisor.RestartAlgorithm(context.Background(), algoID); !errors.Is(err, boom) {
+			t.Fatalf("RestartAlgorithm = %v, want %v", err, boom)
+		}
+		if st, _ := store.statusOf(algoID); st != StatusActive {
+			t.Fatalf("DB status = %s, want ACTIVE", st)
+		}
+	})
+
+	t.Run("concurrent disable skips restart", func(t *testing.T) {
+		store := &rollbackRecordingStore{
+			stubLifecycleStore: *newStubLifecycleStore(),
+			getFn: func(call int, id string) (PackageMeta, error) {
+				if call == 1 {
+					return PackageMeta{ID: id, Status: StatusActive}, nil
+				}
+				return PackageMeta{ID: id, Status: StatusDisabled}, nil
+			},
+		}
+		supervisor := newInternalTestSupervisor(store)
+		w := &workerWatcher{
+			algo:       PackageMeta{ID: algoID},
+			supervisor: supervisor,
+			status:     StatusRunning,
+			stopCh:     make(chan struct{}),
+			doneCh:     make(chan struct{}),
+		}
+		go func() {
+			<-w.stopCh
+			close(w.doneCh)
+		}()
+		supervisor.watchers[algoID] = w
+
+		if err := supervisor.RestartAlgorithm(context.Background(), algoID); err != nil {
+			t.Fatalf("RestartAlgorithm = %v, want nil", err)
+		}
+		if got := supervisor.GetStatus(algoID); got != StatusDisabled {
+			t.Fatalf("status = %s, want DISABLED after concurrent disable", got)
+		}
+	})
+}
