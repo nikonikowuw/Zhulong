@@ -1,4 +1,4 @@
-package recording_test
+package eventclip_test
 
 import (
 	"context"
@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/database"
+	"github.com/nikonikowuw/Zhulong/internal/eventclip"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/recording"
 	"go.uber.org/zap"
 )
 
@@ -28,9 +28,9 @@ type fakeHub struct {
 	nextSeq   uint64
 	active    map[string]uint64 // camera → seq
 	offsets   map[uint64]int64
-	requests  []recording.ClipTriggerRequest
-	events    []recording.ClipEvent
-	triggerFn func(cameraID string, req recording.ClipTriggerRequest) (recording.ClipTriggerResult, error)
+	requests  []eventclip.ClipTriggerRequest
+	events    []eventclip.ClipEvent
+	triggerFn func(cameraID string, req eventclip.ClipTriggerRequest) (eventclip.ClipTriggerResult, error)
 	pollErr   error
 }
 
@@ -41,8 +41,8 @@ func newFakeHub() *fakeHub {
 func (h *fakeHub) TriggerClip(
 	_ context.Context,
 	cameraID string,
-	req recording.ClipTriggerRequest,
-) (recording.ClipTriggerResult, error) {
+	req eventclip.ClipTriggerRequest,
+) (eventclip.ClipTriggerResult, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.requests = append(h.requests, req)
@@ -51,29 +51,29 @@ func (h *fakeHub) TriggerClip(
 	}
 	if seq, ok := h.active[cameraID]; ok {
 		h.offsets[seq] += 1000
-		return recording.ClipTriggerResult{Seq: seq, Created: false, Codec: "h264", OffsetMs: h.offsets[seq]}, nil
+		return eventclip.ClipTriggerResult{Seq: seq, Created: false, Codec: "h264", OffsetMs: h.offsets[seq]}, nil
 	}
 	h.nextSeq++
 	seq := h.nextSeq
 	h.active[cameraID] = seq
 	h.offsets[seq] = 5000
-	return recording.ClipTriggerResult{Seq: seq, Created: true, Codec: "h264", OffsetMs: 5000}, nil
+	return eventclip.ClipTriggerResult{Seq: seq, Created: true, Codec: "h264", OffsetMs: 5000}, nil
 }
 
-func (h *fakeHub) PollClipEvents(_ context.Context, max int) ([]recording.ClipEvent, error) {
+func (h *fakeHub) PollClipEvents(_ context.Context, max int) ([]eventclip.ClipEvent, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.pollErr != nil {
 		return nil, h.pollErr
 	}
 	n := min(max, len(h.events))
-	out := append([]recording.ClipEvent(nil), h.events[:n]...)
+	out := append([]eventclip.ClipEvent(nil), h.events[:n]...)
 	h.events = h.events[n:]
 	return out, nil
 }
 
 // finish ends the camera's active clip and queues a completion event.
-func (h *fakeHub) finish(cameraID string, ev recording.ClipEvent) {
+func (h *fakeHub) finish(cameraID string, ev eventclip.ClipEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ev.Seq = h.active[cameraID]
@@ -81,7 +81,7 @@ func (h *fakeHub) finish(cameraID string, ev recording.ClipEvent) {
 	h.events = append(h.events, ev)
 }
 
-func (h *fakeHub) lastRequest(t *testing.T) recording.ClipTriggerRequest {
+func (h *fakeHub) lastRequest(t *testing.T) eventclip.ClipTriggerRequest {
 	t.Helper()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -105,11 +105,11 @@ func (g *gate) CanWrite() bool { return g.open }
 type env struct {
 	t     *testing.T
 	db    *database.Store
-	store *recording.Store
+	store *eventclip.Store
 	hub   *fakeHub
 	root  string
 	gate  *gate
-	svc   *recording.Service
+	svc   *eventclip.Service
 	now   time.Time
 }
 
@@ -132,13 +132,13 @@ func newEnv(t *testing.T) *env {
 	e := &env{
 		t:     t,
 		db:    dbStore,
-		store: recording.NewStore(dbStore),
+		store: eventclip.NewStore(dbStore),
 		hub:   newFakeHub(),
 		root:  t.TempDir(),
 		gate:  &gate{open: true},
 		now:   time.Date(2026, 11, 17, 8, 0, 0, 0, time.UTC),
 	}
-	e.svc = recording.NewService(e.store, e.hub, staticRoot{root: e.root}, e.gate, zap.NewNop(), recording.Options{
+	e.svc = eventclip.NewService(e.store, e.hub, staticRoot{root: e.root}, e.gate, zap.NewNop(), eventclip.Options{
 		PollInterval:        10 * time.Millisecond,
 		CleanupInitialDelay: time.Hour,
 		Now:                 func() time.Time { return e.now },
@@ -153,9 +153,9 @@ type sqlEventClipAttacher struct {
 	db *database.Store
 }
 
-func (a sqlEventClipAttacher) AttachClip(_ context.Context, kind recording.EventKind, eventID, clipID string, offsetMs int64) error {
+func (a sqlEventClipAttacher) AttachClip(_ context.Context, kind eventclip.EventKind, eventID, clipID string, offsetMs int64) error {
 	table := "alarms"
-	if kind == recording.EventKindRecognition {
+	if kind == eventclip.EventKindRecognition {
 		table = "recognitions"
 	}
 	res := a.db.DB().Table(table).Where("id = ?", eventID).Updates(map[string]any{
@@ -166,7 +166,7 @@ func (a sqlEventClipAttacher) AttachClip(_ context.Context, kind recording.Event
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
-		return fmt.Errorf("%w: %s %q", recording.ErrEventNotFound, table, eventID)
+		return fmt.Errorf("%w: %s %q", eventclip.ErrEventNotFound, table, eventID)
 	}
 	return nil
 }
@@ -204,7 +204,7 @@ func (e *env) eventClip(table, id string) eventClipRef {
 	return ref
 }
 
-func (e *env) clip(id string) *recording.EventClip {
+func (e *env) clip(id string) *eventclip.EventClip {
 	e.t.Helper()
 	clip, err := e.store.GetClip(context.Background(), id)
 	if err != nil {
@@ -227,21 +227,21 @@ func writeFile(t *testing.T, p string, size int) {
 
 func ptr[T any](v T) *T { return &v }
 
-func alarmTrigger(eventID string) recording.TriggerRequest {
-	return recording.TriggerRequest{
+func alarmTrigger(eventID string) eventclip.TriggerRequest {
+	return eventclip.TriggerRequest{
 		CameraID:    "cam_01",
 		AlgorithmID: "algo",
-		EventKind:   recording.EventKindAlarm,
+		EventKind:   eventclip.EventKindAlarm,
 		EventID:     eventID,
 		PTSUS:       ptr(int64(123_456)),
 		CapturedAt:  time.Date(2026, 11, 16, 23, 59, 0, 0, time.FixedZone("CST", 8*3600)),
-		Policy:      recording.ClipPolicy{PostSeconds: 10},
+		Policy:      eventclip.ClipPolicy{PostSeconds: 10},
 	}
 }
 
 func TestClipRelPath(t *testing.T) {
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.FixedZone("CST", 8*3600))
-	got := recording.ClipRelPath("cam_01", at, "01ABC")
+	got := eventclip.ClipRelPath("cam_01", at, "01ABC")
 	want := "recordings/cam_01/2026-11-16/evt-01ABC.mp4"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
@@ -265,7 +265,7 @@ func TestTriggerCreatesClipAndLocksAlarm(t *testing.T) {
 	}
 
 	req := e.hub.lastRequest(t)
-	if req.EventPTSUS != 123_456 || req.PostMs != 10_000 || req.MaxMs != recording.DefaultMaxClipMs {
+	if req.EventPTSUS != 123_456 || req.PostMs != 10_000 || req.MaxMs != eventclip.DefaultMaxClipMs {
 		t.Fatalf("unexpected trigger request %+v", req)
 	}
 	// 日期目录按 capturedAt 的 UTC。
@@ -281,7 +281,7 @@ func TestTriggerCreatesClipAndLocksAlarm(t *testing.T) {
 	}
 
 	clip := e.clip(clipID)
-	if clip == nil || clip.Status != recording.ClipStatusRecording || clip.Path != wantRel ||
+	if clip == nil || clip.Status != eventclip.ClipStatusRecording || clip.Path != wantRel ||
 		clip.CameraID != "cam_01" || clip.Codec != "h264" {
 		t.Fatalf("unexpected clip row %+v", clip)
 	}
@@ -308,7 +308,7 @@ func TestTriggerResolvesRelativeMediaRootToAbsolutePath(t *testing.T) {
 		t.Fatalf("test setup: expected relative root, got %q", relRoot)
 	}
 
-	e.svc = recording.NewService(e.store, e.hub, staticRoot{root: relRoot}, e.gate, zap.NewNop(), recording.Options{
+	e.svc = eventclip.NewService(e.store, e.hub, staticRoot{root: relRoot}, e.gate, zap.NewNop(), eventclip.Options{
 		PollInterval:        10 * time.Millisecond,
 		CleanupInitialDelay: time.Hour,
 		Now:                 func() time.Time { return e.now },
@@ -342,7 +342,7 @@ func TestTriggerExtendsActiveClip(t *testing.T) {
 	var offsets []int64
 	for _, id := range []string{"rec_1", "rec_2", "rec_3"} {
 		req := alarmTrigger(id)
-		req.EventKind = recording.EventKindRecognition
+		req.EventKind = eventclip.EventKindRecognition
 		clipID, offset, err := e.svc.Trigger(ctx, req)
 		if err != nil {
 			t.Fatalf("trigger %s: %v", id, err)
@@ -385,13 +385,13 @@ func TestTriggerExtendsActiveClip(t *testing.T) {
 	}
 
 	// 片段结束后再来事件：新片段（120s 切分由 native 判定，这里体现为 Created=true）。
-	e.hub.finish("cam_01", recording.ClipEvent{Status: recording.ClipStatusCompleted})
+	e.hub.finish("cam_01", eventclip.ClipEvent{Status: eventclip.ClipStatusCompleted})
 	if err := e.svc.PollOnce(ctx); err != nil {
 		t.Fatalf("poll: %v", err)
 	}
 	e.insertRecognition("rec_4", "cam_01")
 	req := alarmTrigger("rec_4")
-	req.EventKind = recording.EventKindRecognition
+	req.EventKind = eventclip.EventKindRecognition
 	next, _, err := e.svc.Trigger(ctx, req)
 	if err != nil || next == clipIDs[0] {
 		t.Fatalf("expected a new clip, got %q err=%v", next, err)
@@ -405,7 +405,7 @@ func TestTriggerFailures(t *testing.T) {
 		e := newEnv(t)
 		e.insertAlarm("a", "cam_01")
 		e.gate.open = false
-		if _, _, err := e.svc.Trigger(ctx, alarmTrigger("a")); !errors.Is(err, recording.ErrClipSkipped) {
+		if _, _, err := e.svc.Trigger(ctx, alarmTrigger("a")); !errors.Is(err, eventclip.ErrClipSkipped) {
 			t.Fatalf("want ErrClipSkipped, got %v", err)
 		}
 		if len(e.hub.requests) != 0 {
@@ -419,8 +419,8 @@ func TestTriggerFailures(t *testing.T) {
 	t.Run("native error", func(t *testing.T) {
 		e := newEnv(t)
 		e.insertAlarm("a", "cam_01")
-		e.hub.triggerFn = func(string, recording.ClipTriggerRequest) (recording.ClipTriggerResult, error) {
-			return recording.ClipTriggerResult{}, errors.New("not ready")
+		e.hub.triggerFn = func(string, eventclip.ClipTriggerRequest) (eventclip.ClipTriggerResult, error) {
+			return eventclip.ClipTriggerResult{}, errors.New("not ready")
 		}
 		if _, _, err := e.svc.Trigger(ctx, alarmTrigger("a")); err == nil {
 			t.Fatal("expected error")
@@ -433,24 +433,24 @@ func TestTriggerFailures(t *testing.T) {
 	t.Run("state lost", func(t *testing.T) {
 		e := newEnv(t)
 		e.insertAlarm("a", "cam_01")
-		e.hub.triggerFn = func(string, recording.ClipTriggerRequest) (recording.ClipTriggerResult, error) {
-			return recording.ClipTriggerResult{Seq: 99, Created: false}, nil
+		e.hub.triggerFn = func(string, eventclip.ClipTriggerRequest) (eventclip.ClipTriggerResult, error) {
+			return eventclip.ClipTriggerResult{Seq: 99, Created: false}, nil
 		}
-		if _, _, err := e.svc.Trigger(ctx, alarmTrigger("a")); !errors.Is(err, recording.ErrClipStateLost) {
+		if _, _, err := e.svc.Trigger(ctx, alarmTrigger("a")); !errors.Is(err, eventclip.ErrClipStateLost) {
 			t.Fatalf("want ErrClipStateLost, got %v", err)
 		}
 	})
 
 	t.Run("missing event row", func(t *testing.T) {
 		e := newEnv(t)
-		if _, _, err := e.svc.Trigger(ctx, alarmTrigger("ghost")); !errors.Is(err, recording.ErrEventNotFound) {
+		if _, _, err := e.svc.Trigger(ctx, alarmTrigger("ghost")); !errors.Is(err, eventclip.ErrEventNotFound) {
 			t.Fatalf("want ErrEventNotFound, got %v", err)
 		}
 	})
 
 	t.Run("media root error", func(t *testing.T) {
 		e := newEnv(t)
-		svc := recording.NewService(e.store, e.hub, staticRoot{err: errors.New("unmounted")}, nil, nil, recording.Options{})
+		svc := eventclip.NewService(e.store, e.hub, staticRoot{err: errors.New("unmounted")}, nil, nil, eventclip.Options{})
 		if _, _, err := svc.Trigger(ctx, alarmTrigger("a")); err == nil {
 			t.Fatal("expected error")
 		}
@@ -458,28 +458,28 @@ func TestTriggerFailures(t *testing.T) {
 
 	t.Run("unavailable", func(t *testing.T) {
 		e := newEnv(t)
-		svc := recording.NewService(e.store, nil, staticRoot{root: e.root}, nil, nil, recording.Options{})
-		if _, _, err := svc.Trigger(ctx, alarmTrigger("a")); !errors.Is(err, recording.ErrClipUnavailable) {
+		svc := eventclip.NewService(e.store, nil, staticRoot{root: e.root}, nil, nil, eventclip.Options{})
+		if _, _, err := svc.Trigger(ctx, alarmTrigger("a")); !errors.Is(err, eventclip.ErrClipUnavailable) {
 			t.Fatalf("want ErrClipUnavailable, got %v", err)
 		}
 	})
 
 	invalid := []struct {
 		name   string
-		mutate func(*recording.TriggerRequest)
+		mutate func(*eventclip.TriggerRequest)
 	}{
-		{name: "camera traversal", mutate: func(r *recording.TriggerRequest) { r.CameraID = "../x" }},
-		{name: "camera empty", mutate: func(r *recording.TriggerRequest) { r.CameraID = "" }},
-		{name: "event id empty", mutate: func(r *recording.TriggerRequest) { r.EventID = "" }},
-		{name: "capture kind", mutate: func(r *recording.TriggerRequest) { r.EventKind = "capture" }},
-		{name: "post zero", mutate: func(r *recording.TriggerRequest) { r.Policy.PostSeconds = 0 }},
+		{name: "camera traversal", mutate: func(r *eventclip.TriggerRequest) { r.CameraID = "../x" }},
+		{name: "camera empty", mutate: func(r *eventclip.TriggerRequest) { r.CameraID = "" }},
+		{name: "event id empty", mutate: func(r *eventclip.TriggerRequest) { r.EventID = "" }},
+		{name: "capture kind", mutate: func(r *eventclip.TriggerRequest) { r.EventKind = "capture" }},
+		{name: "post zero", mutate: func(r *eventclip.TriggerRequest) { r.Policy.PostSeconds = 0 }},
 	}
 	for _, tt := range invalid {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newEnv(t)
 			req := alarmTrigger("a")
 			tt.mutate(&req)
-			if _, _, err := e.svc.Trigger(ctx, req); !errors.Is(err, recording.ErrInvalidTrigger) {
+			if _, _, err := e.svc.Trigger(ctx, req); !errors.Is(err, eventclip.ErrInvalidTrigger) {
 				t.Fatalf("want ErrInvalidTrigger, got %v", err)
 			}
 		})
@@ -489,33 +489,33 @@ func TestTriggerFailures(t *testing.T) {
 func TestPollUpdatesClipStatus(t *testing.T) {
 	tests := []struct {
 		name     string
-		event    recording.ClipEvent
+		event    eventclip.ClipEvent
 		fileSize int
-		want     recording.ClipStatus
+		want     eventclip.ClipStatus
 		wantSize int64
 	}{
 		{
 			name:     "completed",
-			event:    recording.ClipEvent{Status: recording.ClipStatusCompleted, Codec: "hevc", DurationMs: 15_000, SizeBytes: 4096},
-			want:     recording.ClipStatusCompleted,
+			event:    eventclip.ClipEvent{Status: eventclip.ClipStatusCompleted, Codec: "hevc", DurationMs: 15_000, SizeBytes: 4096},
+			want:     eventclip.ClipStatusCompleted,
 			wantSize: 4096,
 		},
 		{
 			name:     "truncated size from file",
-			event:    recording.ClipEvent{Status: recording.ClipStatusTruncated, Codec: "h264", DurationMs: 3_000},
+			event:    eventclip.ClipEvent{Status: eventclip.ClipStatusTruncated, Codec: "h264", DurationMs: 3_000},
 			fileSize: 77,
-			want:     recording.ClipStatusTruncated,
+			want:     eventclip.ClipStatusTruncated,
 			wantSize: 77,
 		},
 		{
 			name:  "failed",
-			event: recording.ClipEvent{Status: recording.ClipStatusFailed},
-			want:  recording.ClipStatusFailed,
+			event: eventclip.ClipEvent{Status: eventclip.ClipStatusFailed},
+			want:  eventclip.ClipStatusFailed,
 		},
 		{
 			name:  "unknown treated as failed",
-			event: recording.ClipEvent{Status: "weird"},
-			want:  recording.ClipStatusFailed,
+			event: eventclip.ClipEvent{Status: "weird"},
+			want:  eventclip.ClipStatusFailed,
 		},
 	}
 	for _, tt := range tests {
@@ -538,7 +538,7 @@ func TestPollUpdatesClipStatus(t *testing.T) {
 			if clip.Status != tt.want || clip.SizeBytes != tt.wantSize || clip.EndedAt == nil {
 				t.Fatalf("unexpected clip %+v", clip)
 			}
-			if clip.DurationMS != tt.event.DurationMs && tt.want != recording.ClipStatusFailed {
+			if clip.DurationMS != tt.event.DurationMs && tt.want != eventclip.ClipStatusFailed {
 				t.Fatalf("duration = %d", clip.DurationMS)
 			}
 			if tt.event.Codec != "" && clip.Codec != tt.event.Codec {
@@ -558,12 +558,12 @@ func TestPollUpdatesClipStatus(t *testing.T) {
 func TestStartRepairsLeftoversAndStopPollsFinal(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	mk := func(id string) *recording.EventClip {
-		clip := &recording.EventClip{
+	mk := func(id string) *eventclip.EventClip {
+		clip := &eventclip.EventClip{
 			ID:        id,
 			CameraID:  "cam_01",
-			Path:      recording.ClipRelPath("cam_01", e.now, id),
-			Status:    recording.ClipStatusRecording,
+			Path:      eventclip.ClipRelPath("cam_01", e.now, id),
+			Status:    eventclip.ClipStatusRecording,
 			StartedAt: e.now,
 		}
 		if err := e.store.CreateClip(ctx, clip); err != nil {
@@ -583,19 +583,19 @@ func TestStartRepairsLeftoversAndStopPollsFinal(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 
-	if c := e.clip("CLIPFILE"); c.Status != recording.ClipStatusCompleted || !c.Partial || c.SizeBytes != 100 {
+	if c := e.clip("CLIPFILE"); c.Status != eventclip.ClipStatusCompleted || !c.Partial || c.SizeBytes != 100 {
 		t.Fatalf("file clip: %+v", c)
 	}
-	if c := e.clip("CLIPPART"); c.Status != recording.ClipStatusCompleted || !c.Partial || c.SizeBytes != 50 {
+	if c := e.clip("CLIPPART"); c.Status != eventclip.ClipStatusCompleted || !c.Partial || c.SizeBytes != 50 {
 		t.Fatalf("part clip: %+v", c)
 	}
 	if _, err := os.Stat(e.abs(withPart.Path)); err != nil {
 		t.Fatalf(".part must be renamed to the final path: %v", err)
 	}
-	if c := e.clip("CLIPGONE"); c.Status != recording.ClipStatusFailed || c.Partial {
+	if c := e.clip("CLIPGONE"); c.Status != eventclip.ClipStatusFailed || c.Partial {
 		t.Fatalf("missing clip: %+v", c)
 	}
-	if c := e.clip("CLIPEMPTY"); c.Status != recording.ClipStatusFailed {
+	if c := e.clip("CLIPEMPTY"); c.Status != eventclip.ClipStatusFailed {
 		t.Fatalf("empty part clip: %+v", c)
 	}
 
@@ -611,11 +611,11 @@ func TestStartRepairsLeftoversAndStopPollsFinal(t *testing.T) {
 	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	// 完成事件可能被后台 loop 或 Stop 的最后一次 poll 处理，两者结果一致。
-	e.hub.finish("cam_01", recording.ClipEvent{Status: recording.ClipStatusCompleted, DurationMs: 9000, SizeBytes: 1})
+	e.hub.finish("cam_01", eventclip.ClipEvent{Status: eventclip.ClipStatusCompleted, DurationMs: 9000, SizeBytes: 1})
 	if err := e.svc.Stop(stopCtx); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if c := e.clip(clipID); c.Status != recording.ClipStatusCompleted {
+	if c := e.clip(clipID); c.Status != eventclip.ClipStatusCompleted {
 		t.Fatalf("clip should be finalized by stop, got %+v", c)
 	}
 	if err := e.svc.Stop(stopCtx); err != nil {
@@ -639,10 +639,10 @@ func TestPollLoopRunsInBackground(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trigger: %v", err)
 	}
-	e.hub.finish("cam_01", recording.ClipEvent{Status: recording.ClipStatusTruncated})
+	e.hub.finish("cam_01", eventclip.ClipEvent{Status: eventclip.ClipStatusTruncated})
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if c := e.clip(clipID); c.Status == recording.ClipStatusTruncated {
+		if c := e.clip(clipID); c.Status == eventclip.ClipStatusTruncated {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -658,11 +658,11 @@ func TestCleanupOnce(t *testing.T) {
 	e.insertRecognition("rec_gone", "cam_01")
 	e.insertRecognition("rec_keep", "cam_01")
 
-	mk := func(id string, status recording.ClipStatus, startedAt time.Time) *recording.EventClip {
-		clip := &recording.EventClip{
+	mk := func(id string, status eventclip.ClipStatus, startedAt time.Time) *eventclip.EventClip {
+		clip := &eventclip.EventClip{
 			ID:        id,
 			CameraID:  "cam_01",
-			Path:      recording.ClipRelPath("cam_01", startedAt, id),
+			Path:      eventclip.ClipRelPath("cam_01", startedAt, id),
 			Status:    status,
 			StartedAt: startedAt,
 		}
@@ -671,12 +671,12 @@ func TestCleanupOnce(t *testing.T) {
 		}
 		return clip
 	}
-	gone := mk("C1GONE", recording.ClipStatusCompleted, e.now)
-	kept := mk("C2KEEP", recording.ClipStatusTruncated, e.now)
+	gone := mk("C1GONE", eventclip.ClipStatusCompleted, e.now)
+	kept := mk("C2KEEP", eventclip.ClipStatusTruncated, e.now)
 	writeFile(t, e.abs(kept.Path), 10)
-	mk("C3REC", recording.ClipStatusRecording, e.now)
-	mk("C4FAILOLD", recording.ClipStatusFailed, e.now.Add(-40*24*time.Hour))
-	mk("C5FAILNEW", recording.ClipStatusFailed, e.now.Add(-time.Hour))
+	mk("C3REC", eventclip.ClipStatusRecording, e.now)
+	mk("C4FAILOLD", eventclip.ClipStatusFailed, e.now.Add(-40*24*time.Hour))
+	mk("C5FAILNEW", eventclip.ClipStatusFailed, e.now.Add(-time.Hour))
 
 	if err := e.db.DB().Table("recognitions").Where("id = ?", "rec_gone").Updates(map[string]any{"clip_id": gone.ID, "clip_offset_ms": 100}).Error; err != nil {
 		t.Fatalf("attach: %v", err)
@@ -704,7 +704,7 @@ func TestCleanupOnce(t *testing.T) {
 		}
 	}
 
-	if err := e.svc.AttachRetentionDaysProvider(recording.RetentionDaysFunc(
+	if err := e.svc.AttachRetentionDaysProvider(eventclip.RetentionDaysFunc(
 		func(context.Context) (int, error) { return 30, nil },
 	)); err != nil {
 		t.Fatalf("attach retention days provider: %v", err)
@@ -720,7 +720,7 @@ func TestCleanupOnce(t *testing.T) {
 	}
 
 	// 媒体根不可用时绝不能把「全都不存在」当真。
-	svc := recording.NewService(e.store, e.hub, staticRoot{root: filepath.Join(e.root, "unmounted")}, nil, nil, recording.Options{})
+	svc := eventclip.NewService(e.store, e.hub, staticRoot{root: filepath.Join(e.root, "unmounted")}, nil, nil, eventclip.Options{})
 	if err := svc.CleanupOnce(ctx); err == nil {
 		t.Fatal("expected error for an unavailable media root")
 	}
@@ -733,7 +733,7 @@ func TestCleanupOnce(t *testing.T) {
 func TestStopFinalPoll(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	svc := recording.NewService(e.store, e.hub, staticRoot{root: e.root}, nil, nil, recording.Options{
+	svc := eventclip.NewService(e.store, e.hub, staticRoot{root: e.root}, nil, nil, eventclip.Options{
 		PollInterval:        time.Hour,
 		CleanupInitialDelay: time.Hour,
 	})
@@ -748,14 +748,14 @@ func TestStopFinalPoll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trigger: %v", err)
 	}
-	e.hub.finish("cam_01", recording.ClipEvent{Status: recording.ClipStatusCompleted, DurationMs: 4200, SizeBytes: 9})
-	if c := e.clip(clipID); c.Status != recording.ClipStatusRecording {
+	e.hub.finish("cam_01", eventclip.ClipEvent{Status: eventclip.ClipStatusCompleted, DurationMs: 4200, SizeBytes: 9})
+	if c := e.clip(clipID); c.Status != eventclip.ClipStatusRecording {
 		t.Fatalf("loop must not have run yet: %+v", c)
 	}
 	if err := svc.Stop(ctx); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if c := e.clip(clipID); c.Status != recording.ClipStatusCompleted || c.DurationMS != 4200 {
+	if c := e.clip(clipID); c.Status != eventclip.ClipStatusCompleted || c.DurationMS != 4200 {
 		t.Fatalf("final poll did not finalize the clip: %+v", c)
 	}
 }
@@ -782,7 +782,7 @@ func TestFallthroughAbortAndOrphanLockCleanup(t *testing.T) {
 	if _, err := os.Stat(lockPath); err != nil {
 		t.Fatalf("expected .lock on alarm clip: %v", err)
 	}
-	e.hub.finish("cam_01", recording.ClipEvent{Status: recording.ClipStatusFailed})
+	e.hub.finish("cam_01", eventclip.ClipEvent{Status: eventclip.ClipStatusFailed})
 	if err := e.svc.PollOnce(ctx); err != nil {
 		t.Fatalf("poll: %v", err)
 	}
@@ -795,21 +795,21 @@ func TestFallthroughAbortAndOrphanLockCleanup(t *testing.T) {
 	}
 
 	// 2. 外置盘卸载（挂载点目录仍在但 ClipFileChecker 报不可用）时，清理与修复都必须中止。
-	kept := &recording.EventClip{
+	kept := &eventclip.EventClip{
 		ID:        "C_FALLTHROUGH",
 		CameraID:  "cam_01",
-		Path:      recording.ClipRelPath("cam_01", e.now, "C_FALLTHROUGH"),
-		Status:    recording.ClipStatusCompleted,
+		Path:      eventclip.ClipRelPath("cam_01", e.now, "C_FALLTHROUGH"),
+		Status:    eventclip.ClipStatusCompleted,
 		StartedAt: e.now,
 	}
 	if err := e.store.CreateClip(ctx, kept); err != nil {
 		t.Fatalf("create kept: %v", err)
 	}
-	rec := &recording.EventClip{
+	rec := &eventclip.EventClip{
 		ID:        "C_REC_FALLTHROUGH",
 		CameraID:  "cam_01",
-		Path:      recording.ClipRelPath("cam_01", e.now, "C_REC_FALLTHROUGH"),
-		Status:    recording.ClipStatusRecording,
+		Path:      eventclip.ClipRelPath("cam_01", e.now, "C_REC_FALLTHROUGH"),
+		Status:    eventclip.ClipStatusRecording,
 		StartedAt: e.now,
 	}
 	if err := e.store.CreateClip(ctx, rec); err != nil {
@@ -832,7 +832,7 @@ func TestFallthroughAbortAndOrphanLockCleanup(t *testing.T) {
 	if err := e.svc.RepairLeftovers(ctx); err == nil {
 		t.Fatal("expected RepairLeftovers error on fallthrough")
 	}
-	if got := e.clip(rec.ID).Status; got != recording.ClipStatusRecording {
+	if got := e.clip(rec.ID).Status; got != eventclip.ClipStatusRecording {
 		t.Fatalf("RepairLeftovers must not fail rows when media root falls through, got %q", got)
 	}
 }
@@ -841,23 +841,23 @@ func TestRepairLeftovers_MixedS3AndLocalStillChecksFallthrough(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 
-	s3Rec := &recording.EventClip{
+	s3Rec := &eventclip.EventClip{
 		ID:             "C_MIX_S3",
 		CameraID:       "cam_01",
-		Path:           recording.ClipRelPath("cam_01", e.now, "C_MIX_S3"),
-		Status:         recording.ClipStatusRecording,
+		Path:           eventclip.ClipRelPath("cam_01", e.now, "C_MIX_S3"),
+		Status:         eventclip.ClipStatusRecording,
 		StorageBackend: filestore.BackendS3,
 		StartedAt:      e.now,
 	}
-	localRec := &recording.EventClip{
+	localRec := &eventclip.EventClip{
 		ID:             "C_MIX_LOCAL",
 		CameraID:       "cam_01",
-		Path:           recording.ClipRelPath("cam_01", e.now, "C_MIX_LOCAL"),
-		Status:         recording.ClipStatusRecording,
+		Path:           eventclip.ClipRelPath("cam_01", e.now, "C_MIX_LOCAL"),
+		Status:         eventclip.ClipStatusRecording,
 		StorageBackend: filestore.BackendLocal,
 		StartedAt:      e.now.Add(time.Second),
 	}
-	for _, row := range []*recording.EventClip{s3Rec, localRec} {
+	for _, row := range []*eventclip.EventClip{s3Rec, localRec} {
 		if err := e.store.CreateClip(ctx, row); err != nil {
 			t.Fatalf("create %s: %v", row.ID, err)
 		}
@@ -879,7 +879,7 @@ func TestRepairLeftovers_MixedS3AndLocalStillChecksFallthrough(t *testing.T) {
 		t.Fatalf("expected fallthrough check against local row %q, got %q", localRec.Path, checkedPath)
 	}
 	for _, id := range []string{s3Rec.ID, localRec.ID} {
-		if got := e.clip(id).Status; got != recording.ClipStatusRecording {
+		if got := e.clip(id).Status; got != eventclip.ClipStatusRecording {
 			t.Fatalf("expected %s to remain recording on fallthrough, got %q", id, got)
 		}
 	}

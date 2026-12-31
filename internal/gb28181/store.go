@@ -13,7 +13,6 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/nikonikowuw/Zhulong/internal/apperr"
-	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/database"
 )
 
@@ -631,7 +630,7 @@ func (s *Store) SyncChannels(ctx context.Context, deviceID string, channels []Ch
 		if ch.DeviceID != deviceID {
 			return apperr.Invalid(CodeDeviceIDInvalid, "channel deviceId does not match target device", nil)
 		}
-		if !camera.IsGB28181ID(ch.ChannelID) {
+		if !IsGB28181ID(ch.ChannelID) {
 			return apperr.Invalid(CodeChannelIDInvalid, "channelId must be 20 digits", nil)
 		}
 	}

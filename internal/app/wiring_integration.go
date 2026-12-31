@@ -153,7 +153,7 @@ func provideAlertPush(p alertPushParams) (alertPushOut, error) {
 	if p.FileStore != nil {
 		var deliveryMode mediafile.DeliveryModeProvider
 		if p.StorageSvc != nil {
-			deliveryMode = mediafile.NewDeliveryModeProvider(p.StorageSvc)
+			deliveryMode = newStorageDeliveryModeProvider(p.StorageSvc)
 		}
 		galleryMedia = newAlertGalleryMediaAdapter(
 			p.FileStore,

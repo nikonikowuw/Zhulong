@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/record"
 )
 
 // countingMediaReader tracks Open/Close pairs so tests can prove no file handle leaks.
@@ -113,11 +113,11 @@ func TestWebhookMultipartV1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewURLSigner: %v", err)
 	}
-	faceEvent := record.AlarmEvent{
-		ID: "01FACE", EventType: record.EventTypeFaceRecognition, CameraID: "cam_01",
+	faceEvent := eventtypes.AlarmEvent{
+		ID: "01FACE", EventType: eventtypes.EventTypeFaceRecognition, CameraID: "cam_01",
 		CapturedAt: time.Now().UTC(),
 		ImagePath:  scenePath, ImageReady: true, CropPath: cropPath, CropReady: true,
-		Face: &record.FaceEventData{Matched: true, PersonID: "EMP_1", GalleryImagePath: refPath},
+		Face: &eventtypes.FaceEventData{Matched: true, PersonID: "EMP_1", GalleryImagePath: refPath},
 	}
 	scene4K := bytes.Repeat([]byte{0xAB}, 2*1024*1024)
 
@@ -125,7 +125,7 @@ func TestWebhookMultipartV1(t *testing.T) {
 		name          string
 		publicBaseURL string
 		media         *countingMediaReader
-		event         record.AlarmEvent
+		event         eventtypes.AlarmEvent
 		wantParts     map[string]int
 		wantImages    []string
 		check         func(t *testing.T, images *EventImages)
@@ -161,7 +161,7 @@ func TestWebhookMultipartV1(t *testing.T) {
 				files:  map[string][]byte{scenePath: []byte("scene"), cropPath: []byte("crop")},
 				failOn: map[string]bool{cropPath: true},
 			},
-			event:      record.AlarmEvent{ID: "01A", CameraID: "cam_01", ImagePath: scenePath, ImageReady: true, CropPath: cropPath, CropReady: true},
+			event:      eventtypes.AlarmEvent{ID: "01A", CameraID: "cam_01", ImagePath: scenePath, ImageReady: true, CropPath: cropPath, CropReady: true},
 			wantParts:  map[string]int{"image_scene": 5},
 			wantImages: []string{ImageRoleScene, ImageRoleObject},
 			check: func(t *testing.T, images *EventImages) {
@@ -179,7 +179,7 @@ func TestWebhookMultipartV1(t *testing.T) {
 				files:  map[string][]byte{scenePath: []byte("scene")},
 				failOn: map[string]bool{scenePath: true},
 			},
-			event:      record.AlarmEvent{ID: "01B", CameraID: "cam_01", ImagePath: scenePath, ImageReady: true},
+			event:      eventtypes.AlarmEvent{ID: "01B", CameraID: "cam_01", ImagePath: scenePath, ImageReady: true},
 			wantParts:  map[string]int{},
 			wantImages: []string{},
 			check: func(t *testing.T, images *EventImages) {
@@ -307,9 +307,9 @@ func TestWebhookRetryKeepsIDAndSeq(t *testing.T) {
 		}
 	}()
 
-	ev := record.AlarmEvent{
-		ID: "01RETRY", EventType: record.EventTypePlateRecognition, CameraID: "cam_01",
-		CapturedAt: time.Now().UTC(), Vehicle: &record.VehicleEventData{PlateNumber: "A1"},
+	ev := eventtypes.AlarmEvent{
+		ID: "01RETRY", EventType: eventtypes.EventTypePlateRecognition, CameraID: "cam_01",
+		CapturedAt: time.Now().UTC(), Vehicle: &eventtypes.VehicleEventData{PlateNumber: "A1"},
 	}
 	if err := sender.Send(context.Background(), Delivery{Event: ev, Seq: 41}); err != nil {
 		t.Fatalf("Send: %v", err)
@@ -403,7 +403,7 @@ func TestWebhookMultipartRetryReadsDiskOnce(t *testing.T) {
 	}()
 
 	err = sender.Send(context.Background(), Delivery{
-		Event: record.AlarmEvent{
+		Event: eventtypes.AlarmEvent{
 			ID: "01MPRETRY", CameraID: "cam_01", CapturedAt: time.Now().UTC(),
 			ImagePath: scenePath, ImageReady: true,
 		},

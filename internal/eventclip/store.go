@@ -1,4 +1,4 @@
-package recording
+package eventclip
 
 import (
 	"context"
@@ -270,7 +270,7 @@ func (s *Store) MarkClipMigrated(ctx context.Context, id, backend string) error 
 		}).Error
 }
 
-// FinishClip writes the terminal state of a clip that is still recording.
+// FinishClip writes the terminal state of a clip that is still eventclip.
 // Returns false when no recording row matched (already finished or deleted).
 func (s *Store) FinishClip(ctx context.Context, id string, result ClipResult) (bool, error) {
 	db, err := s.db(ctx)

@@ -13,7 +13,6 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/audit"
 	audithttp "github.com/nikonikowuw/Zhulong/internal/audit/http"
-	"github.com/nikonikowuw/Zhulong/internal/auth"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
 	"github.com/nikonikowuw/Zhulong/internal/httputil"
 	"go.uber.org/zap"
@@ -29,12 +28,19 @@ var wsUpgrader = websocket.Upgrader{
 
 // Handler exposes REST API, SSE, and WebSocket endpoints for camera management.
 type Handler struct {
-	service    *CameraService
-	hub        *EventHub
-	streamHub  *StreamHub
-	audio      *AudioChannelRegistry
-	sessionVal func(token string) bool
-	logger     *zap.Logger
+	service        *CameraService
+	hub            *EventHub
+	streamHub      *StreamHub
+	audio          *AudioChannelRegistry
+	sessionVal     func(token string) bool
+	sessionTokenFn func(c *gin.Context) string
+	logger         *zap.Logger
+}
+
+// SetSessionTokenExtractor installs the session token reader (e.g. auth.GetSessionToken)
+// so camera does not import internal/auth directly.
+func (h *Handler) SetSessionTokenExtractor(fn func(c *gin.Context) string) {
+	h.sessionTokenFn = fn
 }
 
 // NewHandler creates a new Handler.
@@ -608,7 +614,11 @@ func (h *Handler) StreamAudioWS(c *gin.Context) {
 		role = c.DefaultQuery("role", "main")
 	}
 
-	sessionKey := sessionChannelKey(auth.GetSessionToken(c))
+	var token string
+	if h.sessionTokenFn != nil {
+		token = h.sessionTokenFn(c)
+	}
+	sessionKey := sessionChannelKey(token)
 	if sessionKey == "" {
 		httputil.WriteError(c, apperr.Unauthenticated("UNAUTHORIZED", "Authentication required", nil))
 		return

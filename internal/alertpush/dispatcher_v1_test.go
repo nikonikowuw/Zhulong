@@ -9,7 +9,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/record"
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 )
 
 // blockingSender holds every Send until release is closed, then records deliveries.
@@ -107,7 +107,7 @@ func TestDispatcherSeqGapOnOverflow(t *testing.T) {
 	// Not started yet: fill past capacity (16) so the oldest events are dropped.
 	const total = 20
 	for range total {
-		d.Dispatch(record.AlarmEvent{ID: "ev", CameraID: "cam"})
+		d.Dispatch(eventtypes.AlarmEvent{ID: "ev", CameraID: "cam"})
 	}
 	if w.dropped.Load() != total-16 {
 		t.Fatalf("dropped = %d, want %d", w.dropped.Load(), total-16)
@@ -153,7 +153,7 @@ func TestDispatcherSeqSharedWithHeartbeatNoDuplicates(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 3 {
-				d.Dispatch(record.AlarmEvent{ID: "ev", CameraID: "cam", AlgorithmID: string(rune('a' + g))})
+				d.Dispatch(eventtypes.AlarmEvent{ID: "ev", CameraID: "cam", AlgorithmID: string(rune('a' + g))})
 				time.Sleep(time.Millisecond)
 			}
 		}()
@@ -200,7 +200,7 @@ func TestDispatcherResolvesSourceOffHotPath(t *testing.T) {
 	}()
 	w.start()
 
-	d.Dispatch(record.AlarmEvent{ID: "ev1", CameraID: "cam_9", AlgorithmID: "algo_x"})
+	d.Dispatch(eventtypes.AlarmEvent{ID: "ev1", CameraID: "cam_9", AlgorithmID: "algo_x"})
 	waitFor(t, time.Second, func() bool {
 		got, _ := sender.snapshot()
 		return len(got) == 1
@@ -226,7 +226,7 @@ func TestDispatcherStopConvergesWithBlockingResolver(t *testing.T) {
 	w.start()
 
 	for range 3 {
-		d.Dispatch(record.AlarmEvent{ID: "ev", CameraID: "cam"})
+		d.Dispatch(eventtypes.AlarmEvent{ID: "ev", CameraID: "cam"})
 	}
 	waitFor(t, time.Second, func() bool { return resolver.calls.Load() >= 1 })
 

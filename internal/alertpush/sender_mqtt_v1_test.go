@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/record"
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 )
 
 func TestMQTTInlineBudget(t *testing.T) {
@@ -23,7 +23,7 @@ func TestMQTTInlineBudget(t *testing.T) {
 	}
 	scene4K := bytes.Repeat([]byte{0x11}, 2*1024*1024)
 	crop := bytes.Repeat([]byte{0x22}, 60*1024)
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID: "01FOURK", CameraID: "cam_01",
 		ImagePath: scenePath, ImageReady: true, CropPath: cropPath, CropReady: true,
 	}

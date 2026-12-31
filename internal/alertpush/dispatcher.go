@@ -17,7 +17,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/record"
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 )
 
 // AlertDestinationStatus reports the operational health of a destination.
@@ -70,7 +70,7 @@ const (
 
 // queuedEvent pairs an event with the sequence number assigned at enqueue time.
 type queuedEvent struct {
-	ev  record.AlarmEvent
+	ev  eventtypes.AlarmEvent
 	seq uint64
 }
 
@@ -228,13 +228,13 @@ func (d *Dispatcher) RemoveDestinationState(id string) {
 	d.seqMu.Unlock()
 }
 
-// OnAlarm implements record.AlarmListener.
-func (d *Dispatcher) OnAlarm(ctx context.Context, ev record.AlarmEvent) {
+// OnAlarm implements eventtypes.AlarmListener.
+func (d *Dispatcher) OnAlarm(ctx context.Context, ev eventtypes.AlarmEvent) {
 	d.Dispatch(ev)
 }
 
 // Dispatch matches destinations with events enabled and enqueues events without blocking.
-func (d *Dispatcher) Dispatch(ev record.AlarmEvent) {
+func (d *Dispatcher) Dispatch(ev eventtypes.AlarmEvent) {
 	if !d.running.Load() {
 		return
 	}
@@ -1004,7 +1004,7 @@ func (w *destinationWorker) discardRemainingQueueOnTimeout() {
 // enqueue assigns the next sequence number and queues the event without blocking. When
 // the queue is full the oldest event is dropped; its sequence number becomes a gap the
 // receiver can observe.
-func (w *destinationWorker) enqueue(ev record.AlarmEvent) {
+func (w *destinationWorker) enqueue(ev eventtypes.AlarmEvent) {
 	w.enqueueMu.Lock()
 	defer w.enqueueMu.Unlock()
 

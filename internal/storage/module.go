@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/gin-gonic/gin"
-	"github.com/nikonikowuw/Zhulong/internal/audit"
 	"github.com/nikonikowuw/Zhulong/internal/database"
 	"go.uber.org/zap"
 )
@@ -63,7 +62,7 @@ type StorageComponents struct {
 // NewStorageComponents instantiates and wires media storage components.
 func NewStorageComponents(
 	dbProvider database.DBProvider,
-	auditor *audit.Service,
+	auditor SystemEventRecorder,
 	logger *zap.Logger,
 ) StorageComponents {
 	return NewStorageComponentsWithCipher(
@@ -79,7 +78,7 @@ func NewStorageComponents(
 func NewStorageComponentsWithCipher(
 	dbProvider database.DBProvider,
 	cipher SecretCipher,
-	auditor *audit.Service,
+	auditor SystemEventRecorder,
 	logger *zap.Logger,
 ) StorageComponents {
 	if logger == nil {

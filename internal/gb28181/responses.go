@@ -2,8 +2,6 @@ package gb28181
 
 import (
 	"time"
-
-	"github.com/nikonikowuw/Zhulong/internal/camera"
 )
 
 // ConfigInfo is the API projection of the singleton configuration.
@@ -117,7 +115,7 @@ type DeleteDeviceResponse struct {
 // It is an alias rather than a copy: the camera domain owns that shape, and naming the
 // alias here is what lets the swagger annotation resolve from this package without a
 // swagger-only import.
-type AddChannelAsCameraResponse = camera.CameraResponse
+type AddChannelAsCameraResponse = CameraResponse
 
 // toConfigInfo projects the persisted model onto the API shape.
 func toConfigInfo(cfg Config) ConfigInfo {

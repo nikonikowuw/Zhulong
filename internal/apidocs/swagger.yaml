@@ -962,7 +962,7 @@ definitions:
         type: boolean
       streams:
         items:
-          $ref: '#/definitions/camera.StreamResponse'
+          $ref: '#/definitions/gb28181.StreamResponse'
         type: array
       updatedAt:
         type: string
@@ -1163,6 +1163,58 @@ definitions:
     properties:
       active:
         type: integer
+    type: object
+  gb28181.StreamResponse:
+    properties:
+      codec:
+        type: string
+      createdAt:
+        type: string
+      fps:
+        type: number
+      fpsString:
+        type: string
+      height:
+        type: integer
+      host:
+        type: string
+      id:
+        type: integer
+      protocol:
+        type: string
+      role:
+        type: string
+      rtspUrl:
+        type: string
+      runtimeState:
+        $ref: '#/definitions/gb28181.StreamStateInfo'
+      transport:
+        type: string
+      updatedAt:
+        type: string
+      width:
+        type: integer
+    type: object
+  gb28181.StreamStateInfo:
+    properties:
+      consecutiveFailures:
+        type: integer
+      errorMessage:
+        type: string
+      evidenceType:
+        type: string
+      health:
+        type: string
+      lastCheckedAt:
+        type: string
+      lastSuccessAt:
+        type: string
+      reason:
+        type: string
+      role:
+        type: string
+      session:
+        type: string
     type: object
   gb28181.SyncCatalogResponse:
     properties:

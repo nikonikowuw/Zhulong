@@ -575,7 +575,7 @@ func TestService_UpdateConfig_S3AndAuditSanitization(t *testing.T) {
 		},
 		Logger: zap.NewNop(),
 	})
-	svc.SetAuditor(auditSvc)
+	svc.SetAuditor(wrapTestAuditor(auditSvc))
 
 	var listenerCalls int
 	var lastNotifiedBackend string

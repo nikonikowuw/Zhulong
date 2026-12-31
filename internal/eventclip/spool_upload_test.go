@@ -1,4 +1,4 @@
-package recording_test
+package eventclip_test
 
 import (
 	"bytes"
@@ -13,22 +13,22 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/database"
+	"github.com/nikonikowuw/Zhulong/internal/eventclip"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/recording"
 	"go.uber.org/zap"
 )
 
 type spoolTargetProvider struct {
-	target recording.StorageTarget
+	target eventclip.StorageTarget
 }
 
-func (p spoolTargetProvider) RecordingTarget(context.Context) (recording.StorageTarget, error) {
+func (p spoolTargetProvider) RecordingTarget(context.Context) (eventclip.StorageTarget, error) {
 	return p.target, nil
 }
 
 type noopClipAttacher struct{}
 
-func (noopClipAttacher) AttachClip(context.Context, recording.EventKind, string, string, int64) error {
+func (noopClipAttacher) AttachClip(context.Context, eventclip.EventKind, string, string, int64) error {
 	return nil
 }
 
@@ -60,7 +60,7 @@ func (s *failingRemoteStore) Put(
 	)
 }
 
-func openSpoolTestStore(t *testing.T) *recording.Store {
+func openSpoolTestStore(t *testing.T) *eventclip.Store {
 	t.Helper()
 	dbStore := database.New(t.TempDir(), zap.NewNop())
 	if err := dbStore.OpenAndMigrate(context.Background()); err != nil {
@@ -79,7 +79,7 @@ func openSpoolTestStore(t *testing.T) *recording.Store {
 		VALUES ('alm-spool', 'cam-spool', 'intrusion', 0.9, 1000, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).Error; err != nil {
 		t.Fatalf("seed alarm: %v", err)
 	}
-	return recording.NewStore(dbStore)
+	return eventclip.NewStore(dbStore)
 }
 
 func TestRecording_SpoolTriggerAsyncUploadAndDrainOnStop(t *testing.T) {
@@ -107,13 +107,13 @@ func TestRecording_SpoolTriggerAsyncUploadAndDrainOnStop(t *testing.T) {
 		t.Fatalf("swap remote driver: %v", err)
 	}
 
-	svc := recording.NewService(
+	svc := eventclip.NewService(
 		store,
 		hub,
 		nil,
 		nil,
 		zap.NewNop(),
-		recording.Options{
+		eventclip.Options{
 			PollInterval:        10 * time.Millisecond,
 			CleanupInterval:     time.Hour,
 			CleanupInitialDelay: time.Hour,
@@ -125,7 +125,7 @@ func TestRecording_SpoolTriggerAsyncUploadAndDrainOnStop(t *testing.T) {
 		t.Fatalf("attach file store: %v", err)
 	}
 	if err := svc.AttachTargetProvider(spoolTargetProvider{
-		target: recording.StorageTarget{
+		target: eventclip.StorageTarget{
 			Backend:  filestore.BackendS3,
 			MediaDir: mediaDir,
 			SpoolDir: spoolDir,
@@ -141,9 +141,9 @@ func TestRecording_SpoolTriggerAsyncUploadAndDrainOnStop(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	clipID, _, err := svc.Trigger(ctx, recording.TriggerRequest{
+	clipID, _, err := svc.Trigger(ctx, eventclip.TriggerRequest{
 		CameraID:  "cam-spool",
-		EventKind: recording.EventKindAlarm,
+		EventKind: eventclip.EventKindAlarm,
 		EventID:   "alm-spool",
 		CapturedAt: time.Date(
 			2026,
@@ -155,7 +155,7 @@ func TestRecording_SpoolTriggerAsyncUploadAndDrainOnStop(t *testing.T) {
 			0,
 			time.UTC,
 		),
-		Policy: recording.ClipPolicy{PostSeconds: 5},
+		Policy: eventclip.ClipPolicy{PostSeconds: 5},
 	})
 	if err != nil {
 		t.Fatalf("Trigger: %v", err)
@@ -180,7 +180,7 @@ func TestRecording_SpoolTriggerAsyncUploadAndDrainOnStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetClip before upload: %v", err)
 	}
-	if rowBefore.StorageBackend != filestore.BackendS3 || rowBefore.UploadStatus != recording.UploadStatusPending {
+	if rowBefore.StorageBackend != filestore.BackendS3 || rowBefore.UploadStatus != eventclip.UploadStatusPending {
 		t.Fatalf("expected pending s3 row before upload, got %+v", rowBefore)
 	}
 
@@ -195,9 +195,9 @@ func TestRecording_SpoolTriggerAsyncUploadAndDrainOnStop(t *testing.T) {
 
 	// Emit completion event, then Stop to drain upload queue deterministically.
 	hub.mu.Lock()
-	hub.events = append(hub.events, recording.ClipEvent{
+	hub.events = append(hub.events, eventclip.ClipEvent{
 		Seq:        1,
-		Status:     recording.ClipStatusCompleted,
+		Status:     eventclip.ClipStatusCompleted,
 		Codec:      "h264",
 		DurationMs: 4500,
 		SizeBytes:  int64(len(clipBytes)),
@@ -212,7 +212,7 @@ func TestRecording_SpoolTriggerAsyncUploadAndDrainOnStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetClip after Stop: %v", err)
 	}
-	if rowAfter.Status != recording.ClipStatusCompleted || rowAfter.UploadStatus != recording.UploadStatusUploaded {
+	if rowAfter.Status != eventclip.ClipStatusCompleted || rowAfter.UploadStatus != eventclip.UploadStatusUploaded {
 		t.Fatalf("expected completed+uploaded row after drain, got %+v", rowAfter)
 	}
 	if _, statErr := os.Stat(absPath); !os.IsNotExist(statErr) {
@@ -250,14 +250,14 @@ func TestRecording_RestartRecoveryAndFailedRetry(t *testing.T) {
 	if err := os.WriteFile(partAbs, partBytes, 0o640); err != nil {
 		t.Fatalf("write part file: %v", err)
 	}
-	if err := store.CreateClip(ctx, &recording.EventClip{
+	if err := store.CreateClip(ctx, &eventclip.EventClip{
 		ID:             "orphan-1",
 		CameraID:       "cam-spool",
 		Path:           partRel,
 		Codec:          "h264",
-		Status:         recording.ClipStatusRecording,
+		Status:         eventclip.ClipStatusRecording,
 		StorageBackend: filestore.BackendS3,
-		UploadStatus:   recording.UploadStatusPending,
+		UploadStatus:   eventclip.UploadStatusPending,
 		StartedAt:      time.Now().UTC().Add(-time.Minute),
 	}); err != nil {
 		t.Fatalf("seed orphan clip: %v", err)
@@ -270,14 +270,14 @@ func TestRecording_RestartRecoveryAndFailedRetry(t *testing.T) {
 	if err := os.WriteFile(failedAbs, failedBytes, 0o640); err != nil {
 		t.Fatalf("write failed spool file: %v", err)
 	}
-	if err := store.CreateClip(ctx, &recording.EventClip{
+	if err := store.CreateClip(ctx, &eventclip.EventClip{
 		ID:             "failed-1",
 		CameraID:       "cam-spool",
 		Path:           failedRel,
 		Codec:          "h264",
-		Status:         recording.ClipStatusCompleted,
+		Status:         eventclip.ClipStatusCompleted,
 		StorageBackend: filestore.BackendS3,
-		UploadStatus:   recording.UploadStatusFailed,
+		UploadStatus:   eventclip.UploadStatusFailed,
 		SizeBytes:      int64(len(failedBytes)),
 		StartedAt:      time.Now().UTC().Add(-2 * time.Minute),
 	}); err != nil {
@@ -291,13 +291,13 @@ func TestRecording_RestartRecoveryAndFailedRetry(t *testing.T) {
 	remoteStore.putErr = errors.New("s3 temporarily unreachable")
 	remoteStore.mu.Unlock()
 
-	svc := recording.NewService(
+	svc := eventclip.NewService(
 		store,
 		nil,
 		nil,
 		nil,
 		zap.NewNop(),
-		recording.Options{
+		eventclip.Options{
 			CleanupInterval:     time.Hour,
 			CleanupInitialDelay: time.Hour,
 			UploadWorkers:       1,
@@ -308,7 +308,7 @@ func TestRecording_RestartRecoveryAndFailedRetry(t *testing.T) {
 		t.Fatalf("attach file store: %v", err)
 	}
 	if err := svc.AttachTargetProvider(spoolTargetProvider{
-		target: recording.StorageTarget{
+		target: eventclip.StorageTarget{
 			Backend:  filestore.BackendS3,
 			MediaDir: mediaDir,
 			SpoolDir: spoolDir,
@@ -328,7 +328,7 @@ func TestRecording_RestartRecoveryAndFailedRetry(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		r1, err := store.GetClip(ctx, "orphan-1")
-		if err == nil && r1.Status == recording.ClipStatusCompleted && r1.UploadStatus == recording.UploadStatusFailed {
+		if err == nil && r1.Status == eventclip.ClipStatusCompleted && r1.UploadStatus == eventclip.UploadStatusFailed {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -357,7 +357,7 @@ func TestRecording_RestartRecoveryAndFailedRetry(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetClip %s: %v", id, err)
 		}
-		if row.UploadStatus != recording.UploadStatusUploaded {
+		if row.UploadStatus != eventclip.UploadStatusUploaded {
 			t.Fatalf("expected %s uploaded after recovery, got %+v", id, row)
 		}
 		if exists, exErr := remoteStore.Exists(ctx, filepath.ToSlash(row.Path)); exErr != nil || !exists {
@@ -380,15 +380,15 @@ func TestCleanupOnce_SkipsRemoteClipsWhenActiveStoreIsLocal(t *testing.T) {
 	localStore := filestore.NewLocalDriver(filestore.LocalConfig{RootDir: mediaDir})
 	t.Cleanup(func() { _ = localStore.Close() })
 
-	for _, tc := range []recording.EventClip{
+	for _, tc := range []eventclip.EventClip{
 		{
 			ID:             "s3-uploaded-1",
 			CameraID:       "cam-1",
 			Path:           "recordings/cam-1/2026-12-31/evt-up.mp4",
 			Codec:          "h264",
-			Status:         recording.ClipStatusCompleted,
+			Status:         eventclip.ClipStatusCompleted,
 			StorageBackend: filestore.BackendS3,
-			UploadStatus:   recording.UploadStatusUploaded,
+			UploadStatus:   eventclip.UploadStatusUploaded,
 			SizeBytes:      128,
 			StartedAt:      time.Now().UTC().Add(-time.Hour),
 		},
@@ -397,9 +397,9 @@ func TestCleanupOnce_SkipsRemoteClipsWhenActiveStoreIsLocal(t *testing.T) {
 			CameraID:       "cam-1",
 			Path:           "recordings/cam-1/2026-12-31/evt-pend.mp4",
 			Codec:          "h264",
-			Status:         recording.ClipStatusCompleted,
+			Status:         eventclip.ClipStatusCompleted,
 			StorageBackend: filestore.BackendS3,
-			UploadStatus:   recording.UploadStatusPending,
+			UploadStatus:   eventclip.UploadStatusPending,
 			SizeBytes:      128,
 			StartedAt:      time.Now().UTC().Add(-time.Hour),
 		},
@@ -410,7 +410,7 @@ func TestCleanupOnce_SkipsRemoteClipsWhenActiveStoreIsLocal(t *testing.T) {
 		}
 	}
 
-	svc := recording.NewService(store, nil, nil, nil, zap.NewNop(), recording.Options{
+	svc := eventclip.NewService(store, nil, nil, nil, zap.NewNop(), eventclip.Options{
 		CleanupInterval:     time.Hour,
 		CleanupInitialDelay: time.Hour,
 	})
@@ -418,7 +418,7 @@ func TestCleanupOnce_SkipsRemoteClipsWhenActiveStoreIsLocal(t *testing.T) {
 		t.Fatalf("attach local store: %v", err)
 	}
 	if err := svc.AttachTargetProvider(spoolTargetProvider{
-		target: recording.StorageTarget{
+		target: eventclip.StorageTarget{
 			Backend:  filestore.BackendLocal,
 			MediaDir: mediaDir,
 			SpoolDir: spoolDir,

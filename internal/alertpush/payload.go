@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 	"github.com/nikonikowuw/Zhulong/internal/idutil"
-	"github.com/nikonikowuw/Zhulong/internal/record"
 )
 
 // SchemaVersion is the outbound payload contract version. Additive fields keep it;
@@ -187,7 +187,7 @@ type PlateInfo struct {
 // Delivery is one queued perception event bound for a single destination. Seq is assigned
 // at enqueue time so events dropped on queue overflow leave visible gaps.
 type Delivery struct {
-	Event  record.AlarmEvent
+	Event  eventtypes.AlarmEvent
 	Seq    uint64
 	Source SourceInfo
 }
@@ -206,11 +206,11 @@ func formatPayloadTime(t time.Time) string {
 
 // externalEventType maps the internal record event type onto the v1 short name.
 // Unknown or empty values fall back to alarm, matching how record treats legacy events.
-func externalEventType(t record.EventType) string {
+func externalEventType(t eventtypes.EventType) string {
 	switch t {
-	case record.EventTypeFaceRecognition:
+	case eventtypes.EventTypeFaceRecognition:
 		return EventTypeFace
-	case record.EventTypePlateRecognition:
+	case eventtypes.EventTypePlateRecognition:
 		return EventTypeVehicle
 	default:
 		return EventTypeAlarm
@@ -271,7 +271,7 @@ func normalizeSource(
 	return cam, algo
 }
 
-func buildAlarmInfo(ev record.AlarmEvent) *AlarmInfo {
+func buildAlarmInfo(ev eventtypes.AlarmEvent) *AlarmInfo {
 	if ev.Alarm != nil {
 		return &AlarmInfo{
 			Type:       strings.TrimSpace(ev.Alarm.AlarmType),
@@ -289,7 +289,7 @@ func buildAlarmInfo(ev record.AlarmEvent) *AlarmInfo {
 	}
 }
 
-func buildFaceInfo(face *record.FaceEventData) *FaceInfo {
+func buildFaceInfo(face *eventtypes.FaceEventData) *FaceInfo {
 	if face == nil {
 		return &FaceInfo{}
 	}
@@ -314,7 +314,7 @@ func buildFaceInfo(face *record.FaceEventData) *FaceInfo {
 	return info
 }
 
-func buildVehicleInfo(vehicle *record.VehicleEventData) *VehicleInfo {
+func buildVehicleInfo(vehicle *eventtypes.VehicleEventData) *VehicleInfo {
 	if vehicle == nil {
 		return &VehicleInfo{}
 	}

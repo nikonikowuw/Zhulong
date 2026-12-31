@@ -20,8 +20,8 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"go.uber.org/zap"
 
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 	"github.com/nikonikowuw/Zhulong/internal/logsafe"
-	"github.com/nikonikowuw/Zhulong/internal/record"
 )
 
 const (
@@ -600,7 +600,7 @@ func (s *MQTTSender) SendHeartbeat(ctx context.Context, snap HeartbeatSnapshot, 
 	return s.publishBytes(ctx, s.statusTopic(), data)
 }
 
-func (s *MQTTSender) prepareImages(ctx context.Context, ev record.AlarmEvent) *EventImages {
+func (s *MQTTSender) prepareImages(ctx context.Context, ev eventtypes.AlarmEvent) *EventImages {
 	switch s.opts.ImageMode {
 	case ImageModeBase64:
 		return s.inlineImages(ctx, ev)
@@ -794,7 +794,7 @@ func (s *MQTTSender) inlineBudget() int64 {
 // inlineImages implements the base64 image mode. Images claim the raw-byte budget in
 // inlinePriority order (object -> reference -> scene); an image that fits is inlined as
 // base64, while an image that does not fit falls back to a URL when available or is omitted.
-func (s *MQTTSender) inlineImages(ctx context.Context, ev record.AlarmEvent) *EventImages {
+func (s *MQTTSender) inlineImages(ctx context.Context, ev eventtypes.AlarmEvent) *EventImages {
 	candidates := imageCandidates(ev)
 	images := &EventImages{}
 	remaining := s.inlineBudget()

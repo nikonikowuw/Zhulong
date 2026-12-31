@@ -17,7 +17,6 @@ import (
 
 	"github.com/nikonikowuw/Zhulong/internal/audit"
 	audithttp "github.com/nikonikowuw/Zhulong/internal/audit/http"
-	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/database"
 )
 
@@ -590,8 +589,8 @@ type mockCameraCreator struct {
 
 func (m *mockCameraCreator) CreateGB28181Camera(
 	ctx context.Context,
-	params camera.CreateGB28181CameraParams,
-) (*camera.CameraResponse, error) {
+	params CreateGB28181CameraParams,
+) (*CameraResponse, error) {
 	m.calls++
 	m.createdID = "cam_01JTEST0000000000000000"
 	if m.db != nil {
@@ -601,12 +600,12 @@ func (m *mockCameraCreator) CreateGB28181Camera(
 			return nil, fmt.Errorf("insert camera fixture: %w", err)
 		}
 	}
-	return &camera.CameraResponse{
+	return &CameraResponse{
 		ID:   m.createdID,
 		Name: params.Name,
-		Streams: []camera.StreamResponse{
+		Streams: []StreamResponse{
 			{
-				Protocol: camera.ProtocolGB28181,
+				Protocol: "gb28181",
 				RTSPURL:  fmt.Sprintf("gb28181://%s/%s", params.DeviceID, params.ChannelID),
 			},
 		},

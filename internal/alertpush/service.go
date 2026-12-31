@@ -13,8 +13,8 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 	"github.com/nikonikowuw/Zhulong/internal/idutil"
-	"github.com/nikonikowuw/Zhulong/internal/record"
 )
 
 var (
@@ -454,12 +454,12 @@ func (s *Service) sendTestProbe(ctx context.Context, sender Sender, dest *AlertD
 		return sender.SendHeartbeat(ctx, snap, 0)
 	}
 	// The probe is a v1 alarm with seq 0: a real destination counter is never consumed.
-	testEvent := record.AlarmEvent{
+	testEvent := eventtypes.AlarmEvent{
 		ID:         idutil.New(),
-		EventType:  record.EventTypeAlarm,
+		EventType:  eventtypes.EventTypeAlarm,
 		CameraID:   "test_cam",
 		CapturedAt: time.Now().UTC(),
-		Alarm: &record.AlarmEventData{
+		Alarm: &eventtypes.AlarmEventData{
 			AlarmType: "test_ping",
 			Score:     1.0,
 		},

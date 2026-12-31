@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/aitypes"
-	"github.com/nikonikowuw/Zhulong/internal/engine"
 	"github.com/nikonikowuw/Zhulong/internal/record"
 	"go.uber.org/zap"
 )
@@ -27,9 +26,9 @@ type fakeSnapshotProvider struct {
 	mu       sync.Mutex
 	calls    int
 	cameraID string
-	options  engine.SnapshotOptions
+	options  aitypes.SnapshotOptions
 	// images 为空时按请求的 boxes 自动生成：boxIndex -1 一张 + 每个框一张。
-	images []engine.SnapshotImage
+	images []aitypes.SnapshotImage
 	err    error
 	// delay 用于验证「Stop 会等在飞任务完成」。
 	delay time.Duration
@@ -38,8 +37,8 @@ type fakeSnapshotProvider struct {
 func (p *fakeSnapshotProvider) Snapshot(
 	_ context.Context,
 	cameraID string,
-	options engine.SnapshotOptions,
-) ([]engine.SnapshotImage, error) {
+	options aitypes.SnapshotOptions,
+) ([]aitypes.SnapshotImage, error) {
 	if p.delay > 0 {
 		time.Sleep(p.delay)
 	}
@@ -57,9 +56,9 @@ func (p *fakeSnapshotProvider) Snapshot(
 	if imgs != nil {
 		return imgs, nil
 	}
-	out := []engine.SnapshotImage{{BoxIndex: -1, Width: 64, Height: 48, JPEG: jpegStub(0xA0)}}
+	out := []aitypes.SnapshotImage{{BoxIndex: -1, Width: 64, Height: 48, JPEG: jpegStub(0xA0)}}
 	for i := range options.Boxes {
-		out = append(out, engine.SnapshotImage{
+		out = append(out, aitypes.SnapshotImage{
 			BoxIndex: i, Width: 16, Height: 16, JPEG: jpegStub(byte(0xB0 + i)),
 		})
 	}
@@ -76,14 +75,14 @@ func (p *fakeSnapshotProvider) snapshotCalls() int {
 // the worker writes it with. Reading p.options directly from the test goroutine
 // is a data race: Snapshot lands on the SnapshotStore worker goroutine, so the
 // test must not touch the field without holding the lock.
-func (p *fakeSnapshotProvider) lastOptions() engine.SnapshotOptions {
+func (p *fakeSnapshotProvider) lastOptions() aitypes.SnapshotOptions {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	opts := p.options
 	// Copy the slice header's backing array too: the worker may later reuse or
 	// mutate it, and the caller compares element count and contents.
 	if opts.Boxes != nil {
-		opts.Boxes = append([]engine.SnapshotBox(nil), opts.Boxes...)
+		opts.Boxes = append([]aitypes.SnapshotBox(nil), opts.Boxes...)
 	}
 	return opts
 }
@@ -138,7 +137,7 @@ func TestSnapshotStoreWritesFullAndCrop(t *testing.T) {
 	if ok := store.Enqueue(record.NewSnapshotJobWithPTSForTest(
 		"cam-01",
 		testTargetPTS,
-		[]engine.SnapshotBox{{0.1, 0.2, 0.4, 0.5}},
+		[]aitypes.SnapshotBox{{0.1, 0.2, 0.4, 0.5}},
 		[]record.SnapshotOutputForTest{
 			{BoxIndex: -1, RelPath: fullRel},
 			{BoxIndex: 0, RelPath: cropRel},
@@ -482,14 +481,14 @@ func TestSnapshotStoreVerifiesFrameIdentity(t *testing.T) {
 		name         string
 		jobPTS       int64
 		jobTime      int64
-		source       engine.SnapshotSource
+		source       aitypes.SnapshotSource
 		wantMismatch int64
 	}{
 		{
 			name:    "exact match by capture time",
 			jobPTS:  expectedPTS,
 			jobTime: expectedTime,
-			source: engine.SnapshotSource{
+			source: aitypes.SnapshotSource{
 				PTS: expectedPTS, CaptureTimeMs: expectedTime, Exact: true,
 			},
 			wantMismatch: 0,
@@ -498,7 +497,7 @@ func TestSnapshotStoreVerifiesFrameIdentity(t *testing.T) {
 			name:    "capture time mismatch",
 			jobPTS:  expectedPTS,
 			jobTime: expectedTime,
-			source: engine.SnapshotSource{
+			source: aitypes.SnapshotSource{
 				PTS: expectedPTS, CaptureTimeMs: 5002, Exact: false,
 			},
 			wantMismatch: 1,
@@ -507,7 +506,7 @@ func TestSnapshotStoreVerifiesFrameIdentity(t *testing.T) {
 			name:    "identity matches but native refused to confirm it",
 			jobPTS:  expectedPTS,
 			jobTime: expectedTime,
-			source: engine.SnapshotSource{
+			source: aitypes.SnapshotSource{
 				PTS: expectedPTS, CaptureTimeMs: expectedTime, Exact: false,
 			},
 			wantMismatch: 1,
@@ -516,7 +515,7 @@ func TestSnapshotStoreVerifiesFrameIdentity(t *testing.T) {
 			name:    "pts only fallback",
 			jobPTS:  expectedPTS,
 			jobTime: 0,
-			source: engine.SnapshotSource{
+			source: aitypes.SnapshotSource{
 				PTS: expectedPTS, Exact: true,
 			},
 			wantMismatch: 0,
@@ -525,7 +524,7 @@ func TestSnapshotStoreVerifiesFrameIdentity(t *testing.T) {
 			name:    "pts only mismatch",
 			jobPTS:  expectedPTS,
 			jobTime: 0,
-			source: engine.SnapshotSource{
+			source: aitypes.SnapshotSource{
 				PTS: 1300, Exact: true,
 			},
 			wantMismatch: 1,
@@ -534,7 +533,7 @@ func TestSnapshotStoreVerifiesFrameIdentity(t *testing.T) {
 			name:    "result carries no frame identity",
 			jobPTS:  0,
 			jobTime: 0,
-			source: engine.SnapshotSource{
+			source: aitypes.SnapshotSource{
 				PTS: 1400, CaptureTimeMs: 5013, Exact: false,
 			},
 			wantMismatch: 0,
@@ -544,7 +543,7 @@ func TestSnapshotStoreVerifiesFrameIdentity(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rel := "snapshots/cam-01/2026-10-20/identity.jpg"
-			provider := &fakeSnapshotProvider{images: []engine.SnapshotImage{{
+			provider := &fakeSnapshotProvider{images: []aitypes.SnapshotImage{{
 				BoxIndex: -1, Width: 64, Height: 48, JPEG: jpegStub(0xA0), Source: tc.source,
 			}}}
 			root := t.TempDir()

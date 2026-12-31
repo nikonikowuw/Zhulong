@@ -12,7 +12,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nikonikowuw/Zhulong/internal/apperr"
-	"github.com/nikonikowuw/Zhulong/internal/camera"
 )
 
 // bindFailStore keeps the memory store's behaviour except for the binding write, which
@@ -39,14 +38,14 @@ type serializedCreator struct {
 
 func (c *serializedCreator) CreateGB28181Camera(
 	ctx context.Context,
-	params camera.CreateGB28181CameraParams,
-) (*camera.CameraResponse, error) {
+	params CreateGB28181CameraParams,
+) (*CameraResponse, error) {
 	c.mu.Lock()
 	c.calls++
 	id := fmt.Sprintf("cam_%02d", c.calls)
 	c.mu.Unlock()
 	time.Sleep(40 * time.Millisecond)
-	return &camera.CameraResponse{ID: id, Name: params.Name}, nil
+	return &CameraResponse{ID: id, Name: params.Name}, nil
 }
 
 func (c *serializedCreator) Delete(ctx context.Context, id string) error { return nil }

@@ -15,7 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/record"
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 )
 
 func TestGalleryReferenceImageDeliveryAcrossModes(t *testing.T) {
@@ -49,16 +49,16 @@ func TestGalleryReferenceImageDeliveryAcrossModes(t *testing.T) {
 		},
 	}
 
-	faceEvent := record.AlarmEvent{
+	faceEvent := eventtypes.AlarmEvent{
 		ID:         "01FACEREF01",
-		EventType:  record.EventTypeFaceRecognition,
+		EventType:  eventtypes.EventTypeFaceRecognition,
 		CameraID:   "cam_01",
 		CapturedAt: time.Now().UTC(),
 		ImagePath:  scenePath,
 		ImageReady: true,
 		CropPath:   cropPath,
 		CropReady:  true,
-		Face: &record.FaceEventData{
+		Face: &eventtypes.FaceEventData{
 			Matched:          true,
 			PersonID:         "EMP_001",
 			PersonName:       "Alice",
@@ -210,7 +210,7 @@ func TestGalleryReferenceImageDeliveryAcrossModes(t *testing.T) {
 			badEvent := faceEvent
 			badEvent.ImageReady = false
 			badEvent.CropReady = false
-			badEvent.Face = &record.FaceEventData{Matched: true, GalleryImagePath: bad}
+			badEvent.Face = &eventtypes.FaceEventData{Matched: true, GalleryImagePath: bad}
 			if got := imageCandidates(badEvent); len(got) != 0 {
 				t.Fatalf("bad gallery path %q produced candidates %+v, want empty", bad, got)
 			}

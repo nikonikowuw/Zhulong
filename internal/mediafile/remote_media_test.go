@@ -16,9 +16,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/storage"
 	"go.uber.org/zap"
 )
 
@@ -368,34 +366,6 @@ func TestHandler_LocalManagerWithRedirectDeliveryFallsBackToProxy(t *testing.T) 
 			handled,
 			err,
 		)
-	}
-}
-
-func TestDeliveryModeProvider_LocalForcesProxy(t *testing.T) {
-	ctx := context.Background()
-	tempDir := t.TempDir()
-	dbStore := database.New(tempDir, zap.NewNop())
-	if err := dbStore.OpenAndMigrate(ctx); err != nil {
-		t.Fatalf("OpenAndMigrate: %v", err)
-	}
-	defer func() {
-		if err := dbStore.Close(); err != nil {
-			t.Logf("close db: %v", err)
-		}
-	}()
-
-	comp := storage.NewStorageComponents(dbStore, nil, zap.NewNop())
-	cfg := storage.DefaultStorageConfig()
-	cfg.Backend = storage.BackendLocal
-	cfg.DeliveryMode = storage.DeliveryModeRedirect
-	cfg.MediaDirectory = tempDir
-	if _, err := comp.Repository.UpdateConfig(ctx, cfg); err != nil {
-		t.Fatalf("UpdateConfig: %v", err)
-	}
-
-	provider := NewDeliveryModeProvider(comp.Service)
-	if got := provider.DeliveryMode(ctx); got != storage.DeliveryModeProxy {
-		t.Fatalf("expected proxy delivery mode when backend=local, got %q", got)
 	}
 }
 

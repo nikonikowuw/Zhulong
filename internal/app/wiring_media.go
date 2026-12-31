@@ -11,12 +11,12 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
+	"github.com/nikonikowuw/Zhulong/internal/eventclip"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/gb28181"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
 	"github.com/nikonikowuw/Zhulong/internal/person"
 	"github.com/nikonikowuw/Zhulong/internal/record"
-	"github.com/nikonikowuw/Zhulong/internal/recording"
 	"github.com/nikonikowuw/Zhulong/internal/spatial"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
 )
@@ -70,6 +70,7 @@ func provideCamera(p cameraParams) cameraOut {
 		return ok
 	}
 	camHandler := camera.NewHandler(camSvc, hub, streamHub, p.Logger, validateSession)
+	camHandler.SetSessionTokenExtractor(auth.GetSessionToken)
 
 	camMgr := camera.NewLifecycleManager(camStore, keyMgr, lazyC, scheduler, hub, streamHub)
 
@@ -110,7 +111,7 @@ func provideGB28181(p gb28181Params) gb28181Out {
 	comp := gb28181.NewComponents(gb28181.ComponentsOptions{
 		DBProvider:    p.DBProvider,
 		Cipher:        p.CameraCipher,
-		CameraCreator: p.CameraService,
+		CameraCreator: gb28181CameraCreatorAdapter{svc: p.CameraService},
 		CameraDeleter: p.CameraService,
 		Logger:        p.Logger,
 	})
@@ -166,9 +167,10 @@ func provideStorage(p storageParams) (storageOut, error) {
 	comp := storage.NewStorageComponentsWithCipher(
 		p.DBProvider,
 		secretCipher,
-		p.AuditService,
+		storageAuditorAdapter{svc: p.AuditService},
 		p.Logger,
 	)
+	comp.Handler.SetActorExtractor(auditActorExtractor)
 	if p.CamManager != nil {
 		p.CamManager.AddEncryptedDataProbe(comp.Service)
 	}
@@ -209,7 +211,7 @@ func provideStorage(p storageParams) (storageOut, error) {
 type storageRemoteWiring struct {
 	storageOut     storageOut
 	recordStore    *record.Store
-	recordingStore *recording.Store
+	recordingStore *eventclip.Store
 	personStore    *person.Store
 	spatialStore   *spatial.Store
 	logger         *zap.Logger
@@ -262,7 +264,7 @@ type mediaFileOut struct {
 func provideMediaFile(p mediaFileParams) mediaFileOut {
 	comp := mediafile.NewMediaFileComponentsWithStore(mediafile.StoreOptions{
 		Store:        p.FileStore,
-		DeliveryMode: mediafile.NewDeliveryModeProvider(p.StorageSvc),
+		DeliveryMode: newStorageDeliveryModeProvider(p.StorageSvc),
 		Logger:       p.Logger,
 	})
 	return mediaFileOut{

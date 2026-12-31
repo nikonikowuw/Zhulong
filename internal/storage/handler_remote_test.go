@@ -83,7 +83,7 @@ func setupRemoteHandlerEnv(t *testing.T) (*remoteHandlerEnv, func()) {
 		Cipher:    cipher,
 		Logger:    logger,
 	})
-	svc.SetAuditor(auditSvc)
+	svc.SetAuditor(wrapTestAuditor(auditSvc))
 	svc.s3Probe = func(_ context.Context, _ filestore.S3Config) error { return nil }
 	svc.s3Health = func(_ context.Context, _ filestore.S3Config) (filestore.HealthStatus, error) {
 		return filestore.HealthStatus{Backend: filestore.BackendS3, Available: true}, nil
@@ -97,6 +97,10 @@ func setupRemoteHandlerEnv(t *testing.T) (*remoteHandlerEnv, func()) {
 	})
 
 	handler := NewHandler(svc, logger)
+	handler.SetActorExtractor(func(ctx context.Context) (string, bool) {
+		actor, ok := audit.FromContext(ctx)
+		return actor.Username, ok
+	})
 	router := gin.New()
 	v1 := router.Group("/api/v1")
 	handler.RegisterRoutes(v1)

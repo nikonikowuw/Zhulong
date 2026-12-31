@@ -1,4 +1,4 @@
-package mediafile
+package app
 
 import (
 	"context"
@@ -6,12 +6,13 @@ import (
 	"testing"
 
 	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/mediafile"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
+	"go.uber.org/zap"
 )
 
-// stubStorageRepo is a minimal storage.Repository used to drive the provider
-// without a database.
 type stubStorageRepo struct {
 	cfg *storage.StorageConfig
 	err error
@@ -25,13 +26,40 @@ func (r *stubStorageRepo) UpdateConfig(context.Context, storage.StorageConfig) (
 	return nil, errors.New("not implemented")
 }
 
-func newStubStorageService(t *testing.T, repo storage.Repository) *storage.Service {
-	t.Helper()
+func newStubStorageService(repo storage.Repository) *storage.Service {
 	return storage.NewService(storage.ServiceDeps{Repo: repo})
 }
 
+func TestDeliveryModeProvider_LocalForcesProxy(t *testing.T) {
+	ctx := context.Background()
+	tempDir := t.TempDir()
+	dbStore := database.New(tempDir, zap.NewNop())
+	if err := dbStore.OpenAndMigrate(ctx); err != nil {
+		t.Fatalf("OpenAndMigrate: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := dbStore.Close(); err != nil {
+			t.Logf("close db: %v", err)
+		}
+	})
+
+	comp := storage.NewStorageComponents(dbStore, nil, zap.NewNop())
+	cfg := storage.DefaultStorageConfig()
+	cfg.Backend = storage.BackendLocal
+	cfg.DeliveryMode = storage.DeliveryModeRedirect
+	cfg.MediaDirectory = tempDir
+	if _, err := comp.Repository.UpdateConfig(ctx, cfg); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+
+	provider := newStorageDeliveryModeProvider(comp.Service)
+	if got := provider.DeliveryMode(ctx); got != storage.DeliveryModeProxy {
+		t.Fatalf("expected proxy delivery mode when backend=local, got %q", got)
+	}
+}
+
 func TestProviderMediaRootNilProvider(t *testing.T) {
-	var provider MediaRootProvider = (*storageMediaRootProvider)(nil)
+	var provider mediafile.MediaRootProvider = (*storageMediaRootProvider)(nil)
 
 	root, err := provider.MediaRoot(context.Background())
 	if root != "" {
@@ -41,7 +69,7 @@ func TestProviderMediaRootNilProvider(t *testing.T) {
 }
 
 func TestProviderMediaRootNilStorageService(t *testing.T) {
-	provider := NewMediaRootProvider(nil)
+	provider := newStorageMediaRootProvider(nil)
 
 	root, err := provider.MediaRoot(context.Background())
 	if root != "" {
@@ -51,10 +79,7 @@ func TestProviderMediaRootNilStorageService(t *testing.T) {
 }
 
 func TestProviderMediaRootGetConfigFailure(t *testing.T) {
-	// A service built without a repository has no database provider, so
-	// GetConfig fails; the provider must propagate the failure rather than
-	// pretending a root exists.
-	provider := NewMediaRootProvider(storage.NewService(storage.ServiceDeps{}))
+	provider := newStorageMediaRootProvider(storage.NewService(storage.ServiceDeps{}))
 
 	root, err := provider.MediaRoot(context.Background())
 	if root != "" {
@@ -70,7 +95,7 @@ func TestProviderMediaRootGetConfigFailure(t *testing.T) {
 }
 
 func TestProviderMediaRootNilConfig(t *testing.T) {
-	provider := NewMediaRootProvider(newStubStorageService(t, &stubStorageRepo{}))
+	provider := newStorageMediaRootProvider(newStubStorageService(&stubStorageRepo{}))
 
 	root, err := provider.MediaRoot(context.Background())
 	if root != "" {
@@ -81,7 +106,7 @@ func TestProviderMediaRootNilConfig(t *testing.T) {
 
 func TestProviderMediaRootReadsConfigEveryCall(t *testing.T) {
 	repo := &stubStorageRepo{cfg: &storage.StorageConfig{MediaDirectory: "/mnt/media"}}
-	provider := NewMediaRootProvider(newStubStorageService(t, repo))
+	provider := newStorageMediaRootProvider(newStubStorageService(repo))
 
 	root, err := provider.MediaRoot(context.Background())
 	if err != nil {
@@ -106,36 +131,36 @@ func TestProviderMediaRootReadsConfigEveryCall(t *testing.T) {
 func TestProviderDeliveryModeFallsBackToProxy(t *testing.T) {
 	cases := []struct {
 		name     string
-		provider func(t *testing.T) DeliveryModeProvider
+		provider func() mediafile.DeliveryModeProvider
 	}{
 		{
 			name: "nil receiver",
-			provider: func(*testing.T) DeliveryModeProvider {
+			provider: func() mediafile.DeliveryModeProvider {
 				return (*storageDeliveryModeProvider)(nil)
 			},
 		},
 		{
 			name: "nil storage service",
-			provider: func(*testing.T) DeliveryModeProvider {
-				return NewDeliveryModeProvider(nil)
+			provider: func() mediafile.DeliveryModeProvider {
+				return newStorageDeliveryModeProvider(nil)
 			},
 		},
 		{
 			name: "config lookup failure",
-			provider: func(*testing.T) DeliveryModeProvider {
-				return NewDeliveryModeProvider(storage.NewService(storage.ServiceDeps{}))
+			provider: func() mediafile.DeliveryModeProvider {
+				return newStorageDeliveryModeProvider(storage.NewService(storage.ServiceDeps{}))
 			},
 		},
 		{
 			name: "nil config",
-			provider: func(t *testing.T) DeliveryModeProvider {
-				return NewDeliveryModeProvider(newStubStorageService(t, &stubStorageRepo{}))
+			provider: func() mediafile.DeliveryModeProvider {
+				return newStorageDeliveryModeProvider(newStubStorageService(&stubStorageRepo{}))
 			},
 		},
 		{
 			name: "local backend ignores redirect",
-			provider: func(t *testing.T) DeliveryModeProvider {
-				return NewDeliveryModeProvider(newStubStorageService(t, &stubStorageRepo{cfg: &storage.StorageConfig{
+			provider: func() mediafile.DeliveryModeProvider {
+				return newStorageDeliveryModeProvider(newStubStorageService(&stubStorageRepo{cfg: &storage.StorageConfig{
 					Backend:      storage.BackendLocal,
 					DeliveryMode: storage.DeliveryModeRedirect,
 				}}))
@@ -143,8 +168,8 @@ func TestProviderDeliveryModeFallsBackToProxy(t *testing.T) {
 		},
 		{
 			name: "s3 backend with empty mode",
-			provider: func(t *testing.T) DeliveryModeProvider {
-				return NewDeliveryModeProvider(newStubStorageService(t, &stubStorageRepo{cfg: &storage.StorageConfig{
+			provider: func() mediafile.DeliveryModeProvider {
+				return newStorageDeliveryModeProvider(newStubStorageService(&stubStorageRepo{cfg: &storage.StorageConfig{
 					Backend: storage.BackendS3,
 				}}))
 			},
@@ -153,7 +178,7 @@ func TestProviderDeliveryModeFallsBackToProxy(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.provider(t).DeliveryMode(context.Background()); got != storage.DeliveryModeProxy {
+			if got := tc.provider().DeliveryMode(context.Background()); got != storage.DeliveryModeProxy {
 				t.Fatalf("expected proxy, got %q", got)
 			}
 		})
@@ -161,7 +186,7 @@ func TestProviderDeliveryModeFallsBackToProxy(t *testing.T) {
 }
 
 func TestProviderDeliveryModeS3Redirect(t *testing.T) {
-	provider := NewDeliveryModeProvider(newStubStorageService(t, &stubStorageRepo{cfg: &storage.StorageConfig{
+	provider := newStorageDeliveryModeProvider(newStubStorageService(&stubStorageRepo{cfg: &storage.StorageConfig{
 		Backend:      storage.BackendS3,
 		DeliveryMode: storage.DeliveryModeRedirect,
 	}}))

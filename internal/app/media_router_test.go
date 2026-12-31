@@ -89,7 +89,7 @@ func TestMediaRoutesProduceNoAuditRecords(t *testing.T) {
 
 	// The storage handler is the positive control: it declares audited actions,
 	// so it proves the middleware chain is live in this router.
-	storageComp := storage.NewStorageComponents(dbStore, auditSvc, zap.NewNop())
+	storageComp := storage.NewStorageComponents(dbStore, storageAuditorAdapter{svc: auditSvc}, zap.NewNop())
 
 	assets := http.FS(fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("shell")},

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/aitypes"
-	"github.com/nikonikowuw/Zhulong/internal/engine"
 	"github.com/nikonikowuw/Zhulong/internal/idutil"
 )
 
@@ -92,8 +91,8 @@ func buildRecognitionRecordAndJob(
 		captureTimeMs: f.res.CaptureTimeMs,
 		targetTable:   tableRecognitions,
 		targetID:      recID,
-		boxes: []engine.SnapshotBox{
-			engine.SnapshotBox(face.Box),
+		boxes: []aitypes.SnapshotBox{
+			aitypes.SnapshotBox(face.Box),
 		},
 		outputs: []snapshotOutput{
 			{boxIndex: -1, relPath: fullPath},
@@ -148,8 +147,8 @@ func buildCaptureRecordAndJob(f ingestFrame, spec captureSpec) (*Capture, snapsh
 		captureTimeMs: f.res.CaptureTimeMs,
 		targetTable:   tableCaptures,
 		targetID:      captureID,
-		boxes: []engine.SnapshotBox{
-			engine.SnapshotBox(spec.box),
+		boxes: []aitypes.SnapshotBox{
+			aitypes.SnapshotBox(spec.box),
 		},
 		outputs: []snapshotOutput{
 			{boxIndex: -1, relPath: fullPath},
@@ -201,9 +200,9 @@ func buildAlarmRecordAndJob(f ingestFrame, spec alarmSpec) (*Alarm, snapshotJob)
 
 	// 告警图是高价值证据：写图前先落 .lock，防止并发清理器在写完到加锁之间把它收走。
 	outputs := []snapshotOutput{{boxIndex: -1, relPath: fullPath, protected: true}}
-	var boxes []engine.SnapshotBox
+	var boxes []aitypes.SnapshotBox
 	if spec.cropBox != nil {
-		boxes = append(boxes, engine.SnapshotBox(*spec.cropBox))
+		boxes = append(boxes, aitypes.SnapshotBox(*spec.cropBox))
 		outputs = append(outputs, snapshotOutput{boxIndex: 0, relPath: cropPath, protected: true})
 	}
 

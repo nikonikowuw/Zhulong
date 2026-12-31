@@ -9054,7 +9054,7 @@ const docTemplate = `{
                 "streams": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/camera.StreamResponse"
+                        "$ref": "#/definitions/gb28181.StreamResponse"
                     }
                 },
                 "updatedAt": {
@@ -9361,6 +9361,85 @@ const docTemplate = `{
             "properties": {
                 "active": {
                     "type": "integer"
+                }
+            }
+        },
+        "gb28181.StreamResponse": {
+            "type": "object",
+            "properties": {
+                "codec": {
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "fps": {
+                    "type": "number"
+                },
+                "fpsString": {
+                    "type": "string"
+                },
+                "height": {
+                    "type": "integer"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "protocol": {
+                    "type": "string"
+                },
+                "role": {
+                    "type": "string"
+                },
+                "rtspUrl": {
+                    "type": "string"
+                },
+                "runtimeState": {
+                    "$ref": "#/definitions/gb28181.StreamStateInfo"
+                },
+                "transport": {
+                    "type": "string"
+                },
+                "updatedAt": {
+                    "type": "string"
+                },
+                "width": {
+                    "type": "integer"
+                }
+            }
+        },
+        "gb28181.StreamStateInfo": {
+            "type": "object",
+            "properties": {
+                "consecutiveFailures": {
+                    "type": "integer"
+                },
+                "errorMessage": {
+                    "type": "string"
+                },
+                "evidenceType": {
+                    "type": "string"
+                },
+                "health": {
+                    "type": "string"
+                },
+                "lastCheckedAt": {
+                    "type": "string"
+                },
+                "lastSuccessAt": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "role": {
+                    "type": "string"
+                },
+                "session": {
+                    "type": "string"
                 }
             }
         },

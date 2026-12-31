@@ -9,7 +9,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 	"github.com/nikonikowuw/Zhulong/internal/apperr"
-	"github.com/nikonikowuw/Zhulong/internal/audit"
 	"github.com/nikonikowuw/Zhulong/internal/httputil"
 	"go.uber.org/zap"
 )
@@ -17,7 +16,14 @@ import (
 // Handler handles HTTP requests for media storage configuration and lifecycle management.
 type Handler struct {
 	service *Service
+	actorFn ActorExtractor
 	logger  *zap.Logger
+}
+
+// SetActorExtractor installs the context actor lookup (e.g. from internal/audit)
+// so storage does not import internal/audit directly.
+func (h *Handler) SetActorExtractor(fn ActorExtractor) {
+	h.actorFn = fn
 }
 
 // NewHandler creates a new system storage Handler.
@@ -59,11 +65,14 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 // connection source IP remains the primary attribution field.
 func (h *Handler) currentActor(c *gin.Context) (string, string) {
 	ip := c.ClientIP()
-	actor, ok := audit.FromContext(c.Request.Context())
-	if !ok || actor.Username == "" {
-		return audit.UsernameAnonymous, ip
+	if h.actorFn == nil {
+		return UsernameAnonymous, ip
 	}
-	return actor.Username, ip
+	username, ok := h.actorFn(c.Request.Context())
+	if !ok || username == "" {
+		return UsernameAnonymous, ip
+	}
+	return username, ip
 }
 
 // logClientError records the concrete reason behind a 4xx rejection. WriteError

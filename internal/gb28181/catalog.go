@@ -12,7 +12,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nikonikowuw/Zhulong/internal/apperr"
-	"github.com/nikonikowuw/Zhulong/internal/camera"
 )
 
 // DefaultCatalogTimeout bounds one catalog exchange end to end.
@@ -261,7 +260,7 @@ func (cm *CatalogManager) HandleResponse(
 		// The catalog is device-reported, so every code is untrusted input: a channel
 		// that is not a 20-digit code can never become a camera, and letting it into the
 		// table would only surface as CAMERA_INVALID_PARAM when an operator tries to add it.
-		if !camera.IsGB28181ID(ch.ChannelID) {
+		if !IsGB28181ID(ch.ChannelID) {
 			sess.rejected++
 			continue
 		}

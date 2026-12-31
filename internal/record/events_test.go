@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/aitypes"
-	"github.com/nikonikowuw/Zhulong/internal/engine"
 	"github.com/nikonikowuw/Zhulong/internal/record"
 	"go.uber.org/zap"
 )
@@ -50,7 +49,7 @@ func TestAlarmListenerSnapshotJobObserver(t *testing.T) {
 
 	root := t.TempDir()
 	provider := &fakeSnapshotProvider{
-		images: []engine.SnapshotImage{
+		images: []aitypes.SnapshotImage{
 			{BoxIndex: -1, JPEG: []byte("full-jpeg")},
 			{BoxIndex: 0, JPEG: []byte("crop-jpeg")},
 		},
@@ -125,7 +124,7 @@ func TestAlarmListenerPartialSnapshotFailure(t *testing.T) {
 	root := t.TempDir()
 	// 只提供全幅图，缺少裁剪图 (boxIndex: 0)
 	provider := &fakeSnapshotProvider{
-		images: []engine.SnapshotImage{
+		images: []aitypes.SnapshotImage{
 			{BoxIndex: -1, JPEG: []byte("full-jpeg")},
 		},
 	}

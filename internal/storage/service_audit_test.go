@@ -28,7 +28,7 @@ func TestService_AutoCleanupAudit(t *testing.T) {
 	}()
 
 	svc := NewService(ServiceDeps{Repo: repo, Logger: zap.NewNop()})
-	svc.SetAuditor(auditSvc)
+	svc.SetAuditor(wrapTestAuditor(auditSvc))
 	svc.writeAutoCleanupAudit(&CleanupSummary{
 		TriggerReason:  PruneTriggerEmergency,
 		DeletedFiles:   2,
@@ -88,7 +88,7 @@ func TestService_AutoCleanupAuditBypassesBackoffForEmergencyAlarms(t *testing.T)
 	}()
 
 	svc := NewService(ServiceDeps{Repo: repo, Logger: zap.NewNop()})
-	svc.SetAuditor(auditSvc)
+	svc.SetAuditor(wrapTestAuditor(auditSvc))
 	// Seed lastAutoCleanupAudit as just written so a normal entry would be throttled.
 	svc.backoffMu.Lock()
 	svc.lastAutoCleanupAudit = time.Now()

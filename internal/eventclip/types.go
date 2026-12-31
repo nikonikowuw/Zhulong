@@ -1,4 +1,4 @@
-package recording
+package eventclip
 
 import (
 	"context"

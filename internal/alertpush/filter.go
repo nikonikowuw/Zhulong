@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nikonikowuw/Zhulong/internal/record"
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 )
 
 // Matches evaluates whether a dispatched event matches the destination's filter rules.
@@ -34,10 +34,10 @@ func (f *destinationFilter) normalize() (mappedLegacy bool, unknownEventTypes []
 		for _, raw := range f.EventTypes {
 			v := strings.TrimSpace(raw)
 			switch v {
-			case string(record.EventTypeFaceRecognition):
+			case string(eventtypes.EventTypeFaceRecognition):
 				v = EventTypeFace
 				mappedLegacy = true
-			case string(record.EventTypePlateRecognition):
+			case string(eventtypes.EventTypePlateRecognition):
 				v = EventTypeVehicle
 				mappedLegacy = true
 			}

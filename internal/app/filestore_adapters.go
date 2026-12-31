@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nikonikowuw/Zhulong/internal/eventclip"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/person"
 	"github.com/nikonikowuw/Zhulong/internal/record"
-	"github.com/nikonikowuw/Zhulong/internal/recording"
 	"github.com/nikonikowuw/Zhulong/internal/spatial"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
 	"go.uber.org/zap"
@@ -100,18 +100,18 @@ type recordingTargetAdapter struct {
 	storage *storage.Service
 }
 
-func (a recordingTargetAdapter) RecordingTarget(ctx context.Context) (recording.StorageTarget, error) {
+func (a recordingTargetAdapter) RecordingTarget(ctx context.Context) (eventclip.StorageTarget, error) {
 	if a.storage == nil {
-		return recording.StorageTarget{Backend: storage.BackendLocal}, nil
+		return eventclip.StorageTarget{Backend: storage.BackendLocal}, nil
 	}
 	cfg, err := a.storage.GetConfig(ctx)
 	if err != nil {
-		return recording.StorageTarget{}, err
+		return eventclip.StorageTarget{}, err
 	}
 	if cfg == nil {
-		return recording.StorageTarget{Backend: storage.BackendLocal}, nil
+		return eventclip.StorageTarget{Backend: storage.BackendLocal}, nil
 	}
-	return recording.StorageTarget{
+	return eventclip.StorageTarget{
 		Backend:  cfg.Backend,
 		MediaDir: cfg.MediaDirectory,
 		SpoolDir: cfg.SpoolDirectory,
@@ -120,7 +120,7 @@ func (a recordingTargetAdapter) RecordingTarget(ctx context.Context) (recording.
 
 type appRemotePruneProvider struct {
 	recordStore    *record.Store
-	recordingStore *recording.Store
+	recordingStore *eventclip.Store
 }
 
 // BuildRemotePrunePlan delegates to owning stores on storage_backend='s3'
@@ -318,21 +318,21 @@ func normalizeObjectKeys(defaultNamespace string, rawPaths ...string) []string {
 const clipReconcileBatchSize = 200
 
 func reconcileRemoteDeletedClips(
-	recordingStore *recording.Store,
+	recordingStore *eventclip.Store,
 	logger *zap.Logger,
 ) storage.RemoteClipReconciler {
 	return reconcileDeletedClips(recordingStore, logger, "reconciled pruned remote event clips")
 }
 
 func reconcileEmergencyDeletedClips(
-	recordingStore *recording.Store,
+	recordingStore *eventclip.Store,
 	logger *zap.Logger,
 ) storage.RemoteClipReconciler {
 	return reconcileDeletedClips(recordingStore, logger, "reconciled emergency-evicted event clips")
 }
 
 func reconcileDeletedClips(
-	recordingStore *recording.Store,
+	recordingStore *eventclip.Store,
 	logger *zap.Logger,
 	logMessage string,
 ) storage.RemoteClipReconciler {
@@ -358,7 +358,7 @@ func reconcileDeletedClips(
 		var total int64
 		for start := 0; start < len(unique); start += clipReconcileBatchSize {
 			end := min(start+clipReconcileBatchSize, len(unique))
-			// recording.Store.DeleteClips enforces status <> 'recording'.
+			// eventclip.Store.DeleteClips enforces status <> 'recording'.
 			n, err := recordingStore.DeleteClips(ctx, unique[start:end])
 			if err != nil {
 				return err
@@ -374,7 +374,7 @@ func reconcileDeletedClips(
 
 type storageMigrationSourceStores struct {
 	recordStore    *record.Store
-	recordingStore *recording.Store
+	recordingStore *eventclip.Store
 	personStore    *person.Store
 	spatialStore   *spatial.Store
 }

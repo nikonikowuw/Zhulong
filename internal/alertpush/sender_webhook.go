@@ -22,8 +22,8 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 	"github.com/nikonikowuw/Zhulong/internal/logsafe"
-	"github.com/nikonikowuw/Zhulong/internal/record"
 )
 
 const (
@@ -372,7 +372,7 @@ func (s *WebhookSender) executeRequest(
 
 func (s *WebhookSender) prepareImages(
 	ctx context.Context,
-	ev record.AlarmEvent,
+	ev eventtypes.AlarmEvent,
 ) preparedWebhookImages {
 	if s.opts.ImageMode == ImageModeMultipart {
 		images, parts := s.loadMultipartImages(ctx, ev)
@@ -428,7 +428,7 @@ func (s *WebhookSender) buildJSONRequest(payload EventPayload, now time.Time) (*
 // images that exceed a cap or fail to read fall back to a URL when available.
 func (s *WebhookSender) loadMultipartImages(
 	ctx context.Context,
-	ev record.AlarmEvent,
+	ev eventtypes.AlarmEvent,
 ) (*EventImages, []preparedMultipartImage) {
 	images := &EventImages{}
 	parts := []preparedMultipartImage{}

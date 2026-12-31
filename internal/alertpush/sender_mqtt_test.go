@@ -23,7 +23,7 @@ import (
 	"github.com/mochi-mqtt/server/v2/hooks/auth"
 	"github.com/mochi-mqtt/server/v2/listeners"
 	"github.com/mochi-mqtt/server/v2/packets"
-	"github.com/nikonikowuw/Zhulong/internal/record"
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 )
 
 // closeMochiServerSafely works around a recursive RLock deadlock in mochi-mqtt v2.6.6's
@@ -128,7 +128,7 @@ func TestMQTTSenderBase64AndURL(t *testing.T) {
 	}
 	defer sender.Close()
 
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID:         "01J8ZMQTT01",
 		CameraID:   "cam_01",
 		AlarmType:  "intrusion",
@@ -222,7 +222,7 @@ func TestMQTTSenderBase64OversizedFallback(t *testing.T) {
 	}
 	defer sender.Close()
 
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID:         "01J8ZMQTT02",
 		CameraID:   "cam_02",
 		ImagePath:  "snapshots/cam_02/2026-11-03/big.jpg",
@@ -292,7 +292,7 @@ func TestMQTTSenderRespectsContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // 预先取消 context
 
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID:         "01J8ZCANCEL01",
 		CameraID:   "cam_cancel",
 		CapturedAt: time.Now().UTC(),
@@ -555,7 +555,7 @@ func TestMQTTSenderEnsureConnectedRespectsContext(t *testing.T) {
 
 	start := time.Now()
 	sendErr := sender.Send(ctx, Delivery{
-		Event: record.AlarmEvent{ID: "01CTX", CapturedAt: time.Now().UTC()},
+		Event: eventtypes.AlarmEvent{ID: "01CTX", CapturedAt: time.Now().UTC()},
 	})
 	elapsed := time.Since(start)
 	if !errors.Is(sendErr, context.DeadlineExceeded) {
@@ -648,7 +648,7 @@ func TestMQTTSenderRetriesTransientPublishFailure(t *testing.T) {
 	fakeClient := &flakyMQTTClient{failCount: 2}
 	sender.client = fakeClient
 
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID:         "01MQTTRETRY",
 		CameraID:   "cam_01",
 		CapturedAt: time.Now().UTC(),
@@ -724,7 +724,7 @@ func TestMQTTSenderDoesNotFalseSucceedWhileReconnectingQoS0(t *testing.T) {
 		t.Fatal("expected IsConnected()=false while Paho is reconnecting without an open socket")
 	}
 
-	ev := record.AlarmEvent{ID: "01QOS0RECONN", CameraID: "cam_1", CapturedAt: time.Now().UTC()}
+	ev := eventtypes.AlarmEvent{ID: "01QOS0RECONN", CameraID: "cam_1", CapturedAt: time.Now().UTC()}
 	sendErr := sender.Send(context.Background(), Delivery{Event: ev, Seq: 1})
 	if !errors.Is(sendErr, ErrMQTTNotConnected) {
 		t.Fatalf("Send while reconnecting (QoS 0) = %v, want ErrMQTTNotConnected", sendErr)
@@ -777,7 +777,7 @@ func TestMQTTSenderDisableReconnectSurfacesImmediateError(t *testing.T) {
 
 	start := time.Now()
 	sendErr := sender.Send(context.Background(), Delivery{
-		Event: record.AlarmEvent{ID: "01PROBE", CapturedAt: time.Now().UTC()},
+		Event: eventtypes.AlarmEvent{ID: "01PROBE", CapturedAt: time.Now().UTC()},
 	})
 	elapsed := time.Since(start)
 	if sendErr == nil {
@@ -1004,7 +1004,7 @@ func TestMQTTSenderAuthRejectionTLSAndEmptyImageOmitted(t *testing.T) {
 
 	start := time.Now()
 	authErr := badAuth.Send(context.Background(), Delivery{
-		Event: record.AlarmEvent{ID: "01AUTH", CapturedAt: time.Now().UTC()},
+		Event: eventtypes.AlarmEvent{ID: "01AUTH", CapturedAt: time.Now().UTC()},
 	})
 	if authErr == nil {
 		t.Fatal("expected auth failure with wrong MQTT password")
@@ -1066,7 +1066,7 @@ func TestMQTTSenderAuthRejectionTLSAndEmptyImageOmitted(t *testing.T) {
 		}
 	}()
 	if sendErr := skipTLS.Send(context.Background(), Delivery{
-		Event: record.AlarmEvent{ID: "01TLSOK", CapturedAt: time.Now().UTC()},
+		Event: eventtypes.AlarmEvent{ID: "01TLSOK", CapturedAt: time.Now().UTC()},
 	}); sendErr != nil {
 		t.Fatalf("expected TLS + auth publish to succeed with TLSSkipVerify=true, got %v", sendErr)
 	}
@@ -1084,7 +1084,7 @@ func TestMQTTSenderAuthRejectionTLSAndEmptyImageOmitted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMQTTSender empty img: %v", err)
 	}
-	imgs := emptySender.inlineImages(context.Background(), record.AlarmEvent{
+	imgs := emptySender.inlineImages(context.Background(), eventtypes.AlarmEvent{
 		ID: "01EMPTY", CameraID: "cam", ImagePath: "snapshots/cam/empty.jpg", ImageReady: true,
 	})
 	if imgs != nil {
@@ -1190,7 +1190,7 @@ func TestMQTTSenderAutoReconnectRecovery(t *testing.T) {
 	}
 
 	if err := sender.Send(context.Background(), Delivery{
-		Event: record.AlarmEvent{ID: "01RECOVERED", CameraID: "cam_1", CapturedAt: time.Now().UTC()},
+		Event: eventtypes.AlarmEvent{ID: "01RECOVERED", CameraID: "cam_1", CapturedAt: time.Now().UTC()},
 		Seq:   2,
 	}); err != nil {
 		t.Fatalf("Send after reconnect recovery failed: %v", err)

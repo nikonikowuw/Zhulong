@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/record"
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 )
 
 func TestIsAllowedMQTTScheme(t *testing.T) {
@@ -170,7 +170,7 @@ func TestWebhookSenderSSRFBlocksLoopbackMetadataAndHTTPSDowngrade(t *testing.T) 
 	}()
 
 	sendErr := sender.Send(context.Background(), Delivery{
-		Event: record.AlarmEvent{ID: "01DOWNGRADE", CapturedAt: time.Now().UTC()},
+		Event: eventtypes.AlarmEvent{ID: "01DOWNGRADE", CapturedAt: time.Now().UTC()},
 	})
 	if !errors.Is(sendErr, ErrWebhookHTTPSDowngrade) {
 		t.Fatalf("expected ErrWebhookHTTPSDowngrade, got %v", sendErr)
@@ -206,7 +206,7 @@ func TestWebhookSenderSSRFBlocksLoopbackMetadataAndHTTPSDowngrade(t *testing.T) 
 	}()
 
 	metaErr := metaSender.Send(context.Background(), Delivery{
-		Event: record.AlarmEvent{ID: "01META", CapturedAt: time.Now().UTC()},
+		Event: eventtypes.AlarmEvent{ID: "01META", CapturedAt: time.Now().UTC()},
 	})
 	if !errors.Is(metaErr, ErrSSRFBlocked) {
 		t.Fatalf("expected ErrSSRFBlocked on metadata redirect, got %v", metaErr)

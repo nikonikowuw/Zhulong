@@ -10,15 +10,14 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/nikonikowuw/Zhulong/internal/apperr"
-	"github.com/nikonikowuw/Zhulong/internal/camera"
 )
 
 // CameraCreator encapsulates the creation of a camera entity from a GB28181 channel.
 type CameraCreator interface {
 	CreateGB28181Camera(
 		ctx context.Context,
-		params camera.CreateGB28181CameraParams,
-	) (*camera.CameraResponse, error)
+		params CreateGB28181CameraParams,
+	) (*CameraResponse, error)
 }
 
 // CameraDeleter allows rollback if channel binding fails after camera creation.
@@ -261,15 +260,15 @@ func (s *Service) AddChannelAsCamera(
 	ctx context.Context,
 	deviceID string,
 	channelID string,
-) (*camera.CameraResponse, error) {
+) (*CameraResponse, error) {
 	deviceID = strings.TrimSpace(deviceID)
 	channelID = strings.TrimSpace(channelID)
 	// Validate before touching the store: both codes are also the camera URI contract, so
 	// a malformed one must fail here with a GB28181 code rather than inside camera.
-	if !camera.IsGB28181ID(deviceID) {
+	if !IsGB28181ID(deviceID) {
 		return nil, apperr.Invalid(CodeDeviceIDInvalid, "deviceId must be 20 digits", nil)
 	}
-	if !camera.IsGB28181ID(channelID) {
+	if !IsGB28181ID(channelID) {
 		return nil, apperr.Invalid(CodeChannelIDInvalid, "channelId must be 20 digits", nil)
 	}
 	if s.channels == nil {
@@ -287,7 +286,7 @@ func (s *Service) AddChannelAsCamera(
 	}
 	// Checked for the same reason as the catalog path: a wrong type here is a wiring
 	// bug, and it must answer with a 500 instead of a panic.
-	camResp, ok := res.(*camera.CameraResponse)
+	camResp, ok := res.(*CameraResponse)
 	if !ok {
 		return nil, apperr.Internal(
 			CodeRuntimeNotReady,
@@ -304,7 +303,7 @@ func (s *Service) addChannelAsCamera(
 	ctx context.Context,
 	deviceID string,
 	channelID string,
-) (*camera.CameraResponse, error) {
+) (*CameraResponse, error) {
 	ch, err := s.channels.GetChannel(ctx, deviceID, channelID)
 	if err != nil {
 		return nil, storeFailure(err, "Failed to get GB28181 channel")
@@ -325,7 +324,7 @@ func (s *Service) addChannelAsCamera(
 		height = *ch.ResolutionHeight
 	}
 
-	camResp, err := s.cameraCreator.CreateGB28181Camera(ctx, camera.CreateGB28181CameraParams{
+	camResp, err := s.cameraCreator.CreateGB28181Camera(ctx, CreateGB28181CameraParams{
 		DeviceID:         deviceID,
 		ChannelID:        channelID,
 		Name:             name,

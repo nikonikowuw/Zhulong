@@ -11,10 +11,10 @@ import (
 
 	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/database"
+	"github.com/nikonikowuw/Zhulong/internal/eventclip"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/person"
 	"github.com/nikonikowuw/Zhulong/internal/record"
-	"github.com/nikonikowuw/Zhulong/internal/recording"
 	"github.com/nikonikowuw/Zhulong/internal/spatial"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
 	"go.uber.org/zap"
@@ -283,7 +283,7 @@ func TestAppRemotePruneProviderAndReconciler(t *testing.T) {
 
 	provider := &appRemotePruneProvider{
 		recordStore:    record.NewStore(dbStore),
-		recordingStore: recording.NewStore(dbStore),
+		recordingStore: eventclip.NewStore(dbStore),
 	}
 	plan, err := provider.BuildRemotePrunePlan(ctx, &cfg, now)
 	if err != nil {
@@ -301,7 +301,7 @@ func TestAppRemotePruneProviderAndReconciler(t *testing.T) {
 		}
 	}
 
-	reconcile := reconcileRemoteDeletedClips(recording.NewStore(dbStore), zap.NewNop())
+	reconcile := reconcileRemoteDeletedClips(eventclip.NewStore(dbStore), zap.NewNop())
 	if err := reconcile(ctx, []string{"clip-old"}); err != nil {
 		t.Fatalf("reconcileRemoteDeletedClips failed: %v", err)
 	}
@@ -367,7 +367,7 @@ func TestSQLiteStorageMigrationSource(t *testing.T) {
 
 	src := newSQLiteStorageMigrationSource(storageMigrationSourceStores{
 		recordStore:    record.NewStore(dbStore),
-		recordingStore: recording.NewStore(dbStore),
+		recordingStore: eventclip.NewStore(dbStore),
 		personStore:    person.NewStore(dbStore),
 		spatialStore:   spatial.NewStore(dbStore),
 	}, map[string]string{

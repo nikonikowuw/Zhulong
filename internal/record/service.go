@@ -259,7 +259,7 @@ func (s *Service) expirePending(now time.Time) []AlarmEvent {
 			continue
 		}
 		delete(s.pendingAlarms, id)
-		expired = append(expired, entry.alarm.withoutEvidence())
+		expired = append(expired, withoutEvidence(entry.alarm))
 	}
 	return expired
 }
@@ -1067,7 +1067,7 @@ func (s *Service) dispatchOrEnqueueEvent(
 		if ev.hasJob {
 			s.clearJobPath(ctx, ev.job)
 		}
-		listener.OnAlarm(ctx, ev.event.withoutEvidence())
+		listener.OnAlarm(ctx, withoutEvidence(ev.event))
 		return
 	}
 
@@ -1077,7 +1077,7 @@ func (s *Service) dispatchOrEnqueueEvent(
 		if !sink.Enqueue(ev.job) {
 			s.clearJobPath(ctx, ev.job)
 		}
-		listener.OnAlarm(ctx, ev.event.withoutEvidence())
+		listener.OnAlarm(ctx, withoutEvidence(ev.event))
 		return
 	}
 	s.pendingAlarms[ev.event.ID] = &pendingAlarmEntry{alarm: ev.event, createdAt: time.Now()}
@@ -1092,12 +1092,12 @@ func (s *Service) dispatchOrEnqueueEvent(
 	s.pendingMu.Unlock()
 
 	s.clearJobPath(ctx, ev.job)
-	listener.OnAlarm(ctx, ev.event.withoutEvidence())
+	listener.OnAlarm(ctx, withoutEvidence(ev.event))
 }
 
 // withoutEvidence 返回「图片未就绪」的事件副本。
 // 三条降级路径（无抓拍组件 / 队列拒绝 / 队列满）必须产出完全一致的事件。
-func (ev AlarmEvent) withoutEvidence() AlarmEvent {
+func withoutEvidence(ev AlarmEvent) AlarmEvent {
 	ev.ImagePath = ""
 	ev.CropPath = ""
 	ev.ImageReady = false

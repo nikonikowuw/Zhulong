@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/record"
 )
 
 // fakeIdentity is a mutable DeviceIDProvider: tests flip the value to prove the
@@ -102,7 +102,7 @@ func TestWebhookSenderURLMode(t *testing.T) {
 	}
 	defer sender.Close()
 
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID:         "01J8ZALARM01",
 		CameraID:   "cam_01",
 		AlarmType:  "smoke",
@@ -181,7 +181,7 @@ func TestWebhookSenderRetryOn500(t *testing.T) {
 	}
 	defer sender.Close()
 
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID:         "01J8ZALARM03",
 		CapturedAt: time.Now().UTC(),
 	}
@@ -215,7 +215,7 @@ func TestWebhookSenderNoRetryOn400(t *testing.T) {
 	}
 	defer sender.Close()
 
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID:         "01J8ZALARM04",
 		CapturedAt: time.Now().UTC(),
 	}
@@ -539,7 +539,7 @@ func TestWebhookSenderCrossOriginRedirectDoesNotRetry(t *testing.T) {
 	}()
 
 	err = sender.Send(context.Background(), Delivery{
-		Event: record.AlarmEvent{ID: "01XORIGIN", CapturedAt: time.Now().UTC()},
+		Event: eventtypes.AlarmEvent{ID: "01XORIGIN", CapturedAt: time.Now().UTC()},
 	})
 	if !errors.Is(err, ErrCrossOriginRedirect) {
 		t.Fatalf("expected ErrCrossOriginRedirect, got %v", err)
@@ -609,7 +609,7 @@ func TestWebhookSenderBlocks302AndPreservesMultipartOn307(t *testing.T) {
 	}()
 
 	err = downgradeSender.Send(context.Background(), Delivery{
-		Event: record.AlarmEvent{ID: "01DOWNGRADE", CapturedAt: time.Now().UTC()},
+		Event: eventtypes.AlarmEvent{ID: "01DOWNGRADE", CapturedAt: time.Now().UTC()},
 	})
 	if !errors.Is(err, ErrWebhookRedirectMethodChanged) {
 		t.Fatalf("expected ErrWebhookRedirectMethodChanged, got %v", err)
@@ -637,7 +637,7 @@ func TestWebhookSenderBlocks302AndPreservesMultipartOn307(t *testing.T) {
 	}()
 
 	err = redirSender.Send(context.Background(), Delivery{
-		Event: record.AlarmEvent{
+		Event: eventtypes.AlarmEvent{
 			ID: "01TEMP307", CameraID: "cam_01", CapturedAt: time.Now().UTC(),
 			ImagePath: sceneKey, ImageReady: true,
 		},
@@ -701,7 +701,7 @@ func TestWebhookSenderMultipartSizeCapFallsBackToURL(t *testing.T) {
 	}()
 
 	err = sender.Send(context.Background(), Delivery{
-		Event: record.AlarmEvent{
+		Event: eventtypes.AlarmEvent{
 			ID: "01CAPTEST", CameraID: "cam_01", CapturedAt: time.Now().UTC(),
 			ImagePath: sceneKey, ImageReady: true, CropPath: cropKey, CropReady: true,
 		},
@@ -731,7 +731,7 @@ func TestWebhookSenderTLSSkipVerify(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ev := record.AlarmEvent{ID: "01TLSTEST", CameraID: "cam_1", CapturedAt: time.Now().UTC()}
+	ev := eventtypes.AlarmEvent{ID: "01TLSTEST", CameraID: "cam_1", CapturedAt: time.Now().UTC()}
 
 	strictSender, err := NewWebhookSender(WebhookSenderOptions{
 		ID:            "dest_tls_strict",
@@ -837,7 +837,7 @@ func TestWebhookSenderOutboundHMACSignatureJSONHeartbeatAndMultipart(t *testing.
 		}
 	}()
 
-	ev := record.AlarmEvent{ID: "01HMACJSON", CameraID: "cam_1", CapturedAt: time.Now().UTC()}
+	ev := eventtypes.AlarmEvent{ID: "01HMACJSON", CameraID: "cam_1", CapturedAt: time.Now().UTC()}
 	if err := jsonSender.Send(context.Background(), Delivery{Event: ev, Seq: 1}); err != nil {
 		t.Fatalf("Send json: %v", err)
 	}
@@ -867,7 +867,7 @@ func TestWebhookSenderOutboundHMACSignatureJSONHeartbeatAndMultipart(t *testing.
 		}
 	}()
 
-	evMP := record.AlarmEvent{
+	evMP := eventtypes.AlarmEvent{
 		ID: "01HMACMP", CameraID: "cam_1", CapturedAt: time.Now().UTC(),
 		ImagePath: sceneKey, ImageReady: true,
 	}
@@ -944,16 +944,16 @@ func TestWebhookSenderMultipartTotalBudgetFallbackPreservesSizeAndTransportDefau
 			tr.Proxy != nil, tr.TLSHandshakeTimeout, tr.ForceAttemptHTTP2)
 	}
 
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID:         "01TOTCAP",
-		EventType:  record.EventTypeFaceRecognition,
+		EventType:  eventtypes.EventTypeFaceRecognition,
 		CameraID:   "cam_1",
 		CapturedAt: time.Now().UTC(),
 		ImagePath:  sceneKey,
 		ImageReady: true,
 		CropPath:   cropKey,
 		CropReady:  true,
-		Face:       &record.FaceEventData{Matched: true, GalleryImagePath: refKey},
+		Face:       &eventtypes.FaceEventData{Matched: true, GalleryImagePath: refKey},
 	}
 	if err := sender.Send(context.Background(), Delivery{Event: ev, Seq: 1}); err != nil {
 		t.Fatalf("Send: %v", err)

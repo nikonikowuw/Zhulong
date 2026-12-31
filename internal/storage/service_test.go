@@ -84,7 +84,7 @@ func setupTestService(t *testing.T) (*Service, string, func()) {
 		Cleaner:   cleaner,
 		Logger:    zap.NewNop(),
 	})
-	svc.SetAuditor(auditSvc)
+	svc.SetAuditor(wrapTestAuditor(auditSvc))
 
 	return svc, mediaDir, closeDB
 }

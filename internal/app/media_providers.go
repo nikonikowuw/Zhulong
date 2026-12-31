@@ -1,26 +1,21 @@
-package mediafile
+package app
 
 import (
 	"context"
 
 	"github.com/nikonikowuw/Zhulong/internal/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/mediafile"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
 )
 
-// storageMediaRootProvider reads the active media root from the storage
-// configuration, which is the single source of truth for the path.
-//
-// It deliberately reads the persisted configuration on every call rather than
-// caching: storage.Service.UpdateConfig hot-switches the directory, and a cache
-// here would make consumers pin themselves to the previous disk after an
-// operator changed the path.
+// storageMediaRootProvider reads the active media root from storage config on
+// every call so directory hot-switches take effect immediately.
 type storageMediaRootProvider struct {
 	service *storage.Service
 }
 
-// NewMediaRootProvider adapts the storage service to the MediaRootProvider contract.
-func NewMediaRootProvider(service *storage.Service) MediaRootProvider {
+func newStorageMediaRootProvider(service *storage.Service) mediafile.MediaRootProvider {
 	return &storageMediaRootProvider{service: service}
 }
 
@@ -46,14 +41,14 @@ func (p *storageMediaRootProvider) MediaRoot(ctx context.Context) (string, error
 	return cfg.MediaDirectory, nil
 }
 
-// NewDeliveryModeProvider reads the configured HTTP delivery mode ("proxy" or "redirect")
-// from storage.Service without caching stale config across hot updates.
-func NewDeliveryModeProvider(service *storage.Service) DeliveryModeProvider {
-	return &storageDeliveryModeProvider{service: service}
-}
-
+// storageDeliveryModeProvider reads the configured HTTP delivery mode ("proxy"
+// or "redirect") from storage without caching stale config across hot updates.
 type storageDeliveryModeProvider struct {
 	service *storage.Service
+}
+
+func newStorageDeliveryModeProvider(service *storage.Service) mediafile.DeliveryModeProvider {
+	return &storageDeliveryModeProvider{service: service}
 }
 
 func (p *storageDeliveryModeProvider) DeliveryMode(ctx context.Context) string {

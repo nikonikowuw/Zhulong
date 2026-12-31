@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/audit"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"go.uber.org/zap"
 )
@@ -116,7 +115,7 @@ func (s *Service) updateLocalConfig(
 	}
 
 	if auditor := s.auditLog(); auditor != nil {
-		auditor.Record(audit.Entry{
+		auditor.Record(AuditEntry{
 			Username: username,
 			IP:       ip,
 			Action:   ActionStorageUpdateConfig,
@@ -130,7 +129,7 @@ func (s *Service) updateLocalConfig(
 				saved.HighWatermarkPercent,
 				saved.LowWatermarkPercent,
 			),
-			Status: audit.StatusSuccess,
+			Status: AuditStatusSuccess,
 		})
 	}
 
@@ -209,7 +208,7 @@ func (s *Service) updateS3Config(
 		if saved.S3 != nil {
 			bucket = saved.S3.Bucket
 		}
-		auditor.Record(audit.Entry{
+		auditor.Record(AuditEntry{
 			Username: username,
 			IP:       ip,
 			Action:   ActionStorageUpdateConfig,
@@ -221,7 +220,7 @@ func (s *Service) updateS3Config(
 				saved.SpoolDirectory,
 				saved.SpoolMaxMB,
 			),
-			Status: audit.StatusSuccess,
+			Status: AuditStatusSuccess,
 		})
 	}
 
@@ -270,7 +269,7 @@ func (s *Service) TestPath(ctx context.Context, path, username, ip string) (*Pat
 	res.IsMount = stats.MountPoint == mountTarget
 
 	if auditor := s.auditLog(); auditor != nil {
-		auditor.Record(audit.Entry{
+		auditor.Record(AuditEntry{
 			Username: username,
 			IP:       ip,
 			Action:   ActionStoragePathTest,
@@ -281,7 +280,7 @@ func (s *Service) TestPath(ctx context.Context, path, username, ip string) (*Pat
 				res.IsExternal,
 				res.MountPoint,
 			),
-			Status: audit.StatusSuccess,
+			Status: AuditStatusSuccess,
 		})
 	}
 
@@ -359,7 +358,7 @@ func (s *Service) TestConnection(
 		}
 
 		if auditor := s.auditLog(); auditor != nil {
-			auditor.Record(audit.Entry{
+			auditor.Record(AuditEntry{
 				Username: username,
 				IP:       ip,
 				Action:   ActionStorageTestConnection,
@@ -370,7 +369,7 @@ func (s *Service) TestConnection(
 					res.Reachable,
 					res.Writable,
 				),
-				Status: audit.StatusSuccess,
+				Status: AuditStatusSuccess,
 			})
 		}
 		return res, nil
@@ -421,7 +420,7 @@ func (s *Service) TriggerManualCleanup(ctx context.Context, username, ip string)
 	}
 
 	if auditor := s.auditLog(); auditor != nil {
-		auditor.Record(audit.Entry{
+		auditor.Record(AuditEntry{
 			Username: username,
 			IP:       ip,
 			Action:   ActionStorageManualCleanup,
@@ -435,7 +434,7 @@ func (s *Service) TriggerManualCleanup(ctx context.Context, username, ip string)
 				summary.StopReason,
 				summary.DurationMs,
 			),
-			Status: audit.StatusSuccess,
+			Status: AuditStatusSuccess,
 		})
 	}
 

@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/audit"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"go.uber.org/zap"
 )
@@ -77,7 +76,7 @@ type Service struct {
 	inspector PathInspector
 	gate      *EmergencyGate
 	cleaner   *CleanerEngine
-	auditor   *audit.Service
+	auditor   SystemEventRecorder
 	cipher    SecretCipher
 	s3Probe   func(context.Context, filestore.S3Config) error
 	s3Health  func(context.Context, filestore.S3Config) (filestore.HealthStatus, error)
@@ -205,7 +204,7 @@ func (s *Service) RegisterWriteObserver(observer func(blocked bool)) {
 // changed to record as system events. The setter stays because the auditor is
 // only available once the audit service itself is wired, which happens after
 // the storage service is constructed.
-func (s *Service) SetAuditor(auditor *audit.Service) {
+func (s *Service) SetAuditor(auditor SystemEventRecorder) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.auditor = auditor
@@ -304,7 +303,7 @@ func defaultS3Health(ctx context.Context, cfg filestore.S3Config) (filestore.Hea
 // auditLog returns the configured auditor, if any. Auditors are installed at
 // wiring time, so this is only for honest locking of the field rather than for
 // racing writers.
-func (s *Service) auditLog() *audit.Service {
+func (s *Service) auditLog() SystemEventRecorder {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 

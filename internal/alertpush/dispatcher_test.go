@@ -13,12 +13,12 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/record"
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 )
 
 type mockSender struct {
 	mu           sync.Mutex
-	received     []record.AlarmEvent
+	received     []eventtypes.AlarmEvent
 	deliveries   []Delivery
 	heartbeatSeq []uint64
 	delay        time.Duration
@@ -117,7 +117,7 @@ func TestDispatcherFaultIsolation(t *testing.T) {
 	fastWorker.start()
 	slowWorker.start()
 
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID:         "01J8ZTEST01",
 		CameraID:   "cam_01",
 		CapturedAt: time.Now().UTC(),
@@ -165,7 +165,7 @@ func TestDispatcherQueueDropOldest(t *testing.T) {
 
 	// 队列容量 16，连续投递 20 条
 	for range 20 {
-		d.Dispatch(record.AlarmEvent{ID: "ev"})
+		d.Dispatch(eventtypes.AlarmEvent{ID: "ev"})
 	}
 
 	if len(w.queue) != 16 {
@@ -181,7 +181,7 @@ func TestDispatcherStopSafe(t *testing.T) {
 	ctx := context.Background()
 
 	// 未 Start 调用 Dispatch 不 panic
-	d.Dispatch(record.AlarmEvent{ID: "safe"})
+	d.Dispatch(eventtypes.AlarmEvent{ID: "safe"})
 
 	if err := d.Start(ctx); err != nil {
 		t.Fatalf("Start failed: %v", err)
@@ -191,7 +191,7 @@ func TestDispatcherStopSafe(t *testing.T) {
 	}
 
 	// 停止后调用 Dispatch 不 panic
-	d.Dispatch(record.AlarmEvent{ID: "safe_after_stop"})
+	d.Dispatch(eventtypes.AlarmEvent{ID: "safe_after_stop"})
 }
 
 func TestDispatcherReconcilePreservesUnchangedWorker(t *testing.T) {
@@ -289,7 +289,7 @@ func TestDispatcherDualTrackHeartbeatAndEventsDisabled(t *testing.T) {
 
 	// Dispatching alarms must NEVER enqueue or deliver to a heartbeat-only destination.
 	for range 25 {
-		d.Dispatch(record.AlarmEvent{ID: "ev", CameraID: "cam_01"})
+		d.Dispatch(eventtypes.AlarmEvent{ID: "ev", CameraID: "cam_01"})
 	}
 	if len(hbOnlyWorker.queue) != 0 || hbOnlyWorker.dropped.Load() != 0 {
 		t.Fatalf("expected 0 queued and 0 dropped on heartbeat-only worker, got queued=%d dropped=%d",
@@ -553,7 +553,7 @@ func TestDispatcherUsesSenderTimeoutBudgets(t *testing.T) {
 	d.mu.Unlock()
 	w.start()
 
-	d.Dispatch(record.AlarmEvent{ID: "ev-budget", CameraID: "cam-1"})
+	d.Dispatch(eventtypes.AlarmEvent{ID: "ev-budget", CameraID: "cam-1"})
 
 	select {
 	case <-sender.eventDoneCh:
@@ -600,8 +600,8 @@ func TestDispatcherStatusTracksAttemptFailureAndRecovery(t *testing.T) {
 	w.start()
 	defer w.stop()
 
-	w.enqueue(record.AlarmEvent{ID: "ev-fail-1"})
-	w.enqueue(record.AlarmEvent{ID: "ev-fail-2"})
+	w.enqueue(eventtypes.AlarmEvent{ID: "ev-fail-1"})
+	w.enqueue(eventtypes.AlarmEvent{ID: "ev-fail-2"})
 
 	deadline := time.Now().Add(time.Second)
 	for w.getStatus().ConsecutiveFailures < 2 && time.Now().Before(deadline) {
@@ -619,7 +619,7 @@ func TestDispatcherStatusTracksAttemptFailureAndRecovery(t *testing.T) {
 	sender.mu.Lock()
 	sender.err = nil
 	sender.mu.Unlock()
-	w.enqueue(record.AlarmEvent{ID: "ev-ok"})
+	w.enqueue(eventtypes.AlarmEvent{ID: "ev-ok"})
 
 	deadline = time.Now().Add(time.Second)
 	for w.getStatus().State != StateConnected && time.Now().Before(deadline) {
@@ -705,7 +705,7 @@ func TestDispatcherConcurrentStopAndRemoveState(t *testing.T) {
 			seqCounter:  d.counterFor(id),
 			logger:      zap.NewNop(),
 		})
-		w.enqueue(record.AlarmEvent{ID: "drain-" + id})
+		w.enqueue(eventtypes.AlarmEvent{ID: "drain-" + id})
 		d.mu.Lock()
 		d.workers[id] = w
 		d.mu.Unlock()
@@ -761,7 +761,7 @@ func TestDispatcherStopBoundsSlowInFlightSend(t *testing.T) {
 	d.mu.Unlock()
 	w.start()
 
-	d.Dispatch(record.AlarmEvent{ID: "ev-slow"})
+	d.Dispatch(eventtypes.AlarmEvent{ID: "ev-slow"})
 	select {
 	case <-startedCh:
 	case <-time.After(time.Second):
@@ -1084,7 +1084,7 @@ func TestDispatcherCrossEventFailureBackoffAndImmediateRecovery(t *testing.T) {
 
 	// Enqueue 4 events while target is failing: first 2 run immediately, then 3rd waits >=120ms.
 	for i := range 4 {
-		w.enqueue(record.AlarmEvent{ID: fmt.Sprintf("ev-%d", i)})
+		w.enqueue(eventtypes.AlarmEvent{ID: fmt.Sprintf("ev-%d", i)})
 	}
 	time.Sleep(60 * time.Millisecond)
 	if got := sendCalls.Load(); got != 2 {
@@ -1176,9 +1176,9 @@ func TestDispatcherDrainTimeoutCountsDroppedAndStopRespectsContext(t *testing.T)
 		sender: &mockSender{},
 		logger: zap.NewNop(),
 	})
-	w.enqueue(record.AlarmEvent{ID: "q1"})
-	w.enqueue(record.AlarmEvent{ID: "q2"})
-	w.enqueue(record.AlarmEvent{ID: "q3"})
+	w.enqueue(eventtypes.AlarmEvent{ID: "q1"})
+	w.enqueue(eventtypes.AlarmEvent{ID: "q2"})
+	w.enqueue(eventtypes.AlarmEvent{ID: "q3"})
 	w.drainQueuedEvents(canceledCtx)
 	if got := w.dropped.Load(); got != 3 {
 		t.Fatalf("expected 3 dropped events on drain timeout, got %d", got)
@@ -1200,7 +1200,7 @@ func TestDispatcherDrainTimeoutCountsDroppedAndStopRespectsContext(t *testing.T)
 	d.workers[slowW.id] = slowW
 	d.mu.Unlock()
 	slowW.start()
-	d.Dispatch(record.AlarmEvent{ID: "block-me"})
+	d.Dispatch(eventtypes.AlarmEvent{ID: "block-me"})
 	<-startedCh
 
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
@@ -1290,9 +1290,9 @@ func TestDispatcherHotReloadInheritsPostDrainDeliveries(t *testing.T) {
 	d.mu.Unlock()
 	oldW.start()
 
-	oldW.enqueue(record.AlarmEvent{ID: "d1"})
-	oldW.enqueue(record.AlarmEvent{ID: "d2"})
-	oldW.enqueue(record.AlarmEvent{ID: "d3"})
+	oldW.enqueue(eventtypes.AlarmEvent{ID: "d1"})
+	oldW.enqueue(eventtypes.AlarmEvent{ID: "d2"})
+	oldW.enqueue(eventtypes.AlarmEvent{ID: "d3"})
 
 	// Release gate right after reconcile starts retiring oldW so all 3 deliver during retirement drain.
 	go func() {

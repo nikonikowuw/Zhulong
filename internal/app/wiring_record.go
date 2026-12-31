@@ -8,10 +8,10 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
+	"github.com/nikonikowuw/Zhulong/internal/eventclip"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
 	"github.com/nikonikowuw/Zhulong/internal/record"
-	"github.com/nikonikowuw/Zhulong/internal/recording"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
 	"github.com/nikonikowuw/Zhulong/internal/task"
 )
@@ -19,8 +19,8 @@ import (
 // --- Recording ---
 
 type recordingOut struct {
-	Store     *recording.Store
-	Service   *recording.Service
+	Store     *eventclip.Store
+	Service   *eventclip.Service
 	Lifecycle recordingLifecycle
 }
 
@@ -35,15 +35,15 @@ type recordingParams struct {
 }
 
 func provideRecording(p recordingParams) (recordingOut, error) {
-	store := recording.NewStore(p.DBProvider)
+	store := eventclip.NewStore(p.DBProvider)
 	hub := &recordingClipHubAdapter{hub: p.StreamHub, engine: p.Engine}
-	svc := recording.NewService(
+	svc := eventclip.NewService(
 		store,
 		hub,
-		mediafile.NewMediaRootProvider(p.Storage),
+		newStorageMediaRootProvider(p.Storage),
 		p.Storage,
 		p.Logger,
-		recording.Options{},
+		eventclip.Options{},
 	)
 	if err := svc.AttachRetentionDaysProvider(recordingRetentionDaysProvider{storage: p.Storage}); err != nil {
 		return recordingOut{}, fmt.Errorf("attach recording retention days provider: %w", err)
@@ -84,8 +84,8 @@ type recordParams struct {
 	Storage        *storage.Service
 	FileStore      *filestore.Manager
 	MediaFiles     *mediafile.Service
-	Recording      *recording.Service
-	RecordingStore *recording.Store
+	Recording      *eventclip.Service
+	RecordingStore *eventclip.Store
 	ClipPolicy     *task.ClipPolicyCache
 	Logger         *zap.Logger
 }
@@ -144,7 +144,7 @@ func provideRecord(p recordParams) (recordOut, error) {
 	// record 域。两者都是窄接口，record 不认识 camera / storage 的内部类型。
 	snapshots := record.NewSnapshotStore(
 		p.StreamHub,
-		mediafile.NewMediaRootProvider(p.Storage),
+		newStorageMediaRootProvider(p.Storage),
 		p.Storage,
 		0, // 0 = 使用 engine.DefaultSnapshotQuality
 		p.Logger,

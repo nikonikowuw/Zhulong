@@ -67,14 +67,11 @@ func TestArchCGOBoundary(t *testing.T) {
 	}
 
 	// Transitive dependency on internal/engine (CGO + static FFmpeg) is locked
-	// to a shrinking allow-list; Wave 3 removes record, alertpush, and gb28181.
+	// strictly to engine, camera, and the composition root (app).
 	engineAllow := map[string]bool{
-		"internal/engine":    true,
-		"internal/camera":    true,
-		"internal/app":       true,
-		"internal/record":    true, // Wave 3: extract Snapshot* types out of engine
-		"internal/alertpush": true, // Wave 3: extract eventtypes out of record
-		"internal/gb28181":   true, // Wave 3: sever camera DTO/helper dependency
+		"internal/engine": true,
+		"internal/camera": true,
+		"internal/app":    true,
 	}
 	enginePath := modulePrefix + "internal/engine"
 	memo := make(map[string]bool)
@@ -111,26 +108,18 @@ func TestArchCGOBoundary(t *testing.T) {
 func TestArchImportBoundaries(t *testing.T) {
 	pkgs := loadInternalPackages(t)
 
-	// Existing cross-layer edges slated for removal in Wave 3. No new edges may
-	// be added here; entries should only be deleted as Wave 3 removes them.
-	edgeAllow := map[string]string{
-		"internal/algorithm -> internal/task":    "Wave 3: invert to task -> algorithm",
-		"internal/mediafile -> internal/storage": "Wave 3: move provider.go adapters to internal/app",
-		"internal/camera -> internal/auth":       "Wave 3: inject session token lookup func",
-		"internal/storage -> internal/audit":     "Wave 3: replace with narrow SystemEventRecorder",
-	}
-
 	// Zero-business foundation leaves must not depend on HTTP/ORM/domain packages.
 	foundationPkgs := map[string]bool{
-		"internal/apperr":   true,
-		"internal/idutil":   true,
-		"internal/logctx":   true,
-		"internal/logsafe":  true,
-		"internal/aitypes":  true,
-		"internal/algoipc":  true,
-		"internal/schedule": true,
-		"internal/region":   true,
-		"internal/webui":    true,
+		"internal/apperr":     true,
+		"internal/idutil":     true,
+		"internal/logctx":     true,
+		"internal/logsafe":    true,
+		"internal/aitypes":    true,
+		"internal/eventtypes": true,
+		"internal/algoipc":    true,
+		"internal/schedule":   true,
+		"internal/region":     true,
+		"internal/webui":      true,
 	}
 
 	for path, p := range pkgs {
@@ -153,9 +142,6 @@ func TestArchImportBoundaries(t *testing.T) {
 				if to == "internal/httpmiddleware" {
 					t.Errorf("audit core must not import httpmiddleware: %s", edge)
 				}
-			}
-			if _, ok := edgeAllow[edge]; ok {
-				continue
 			}
 			if (from == "internal/algorithm" && to == "internal/task") ||
 				(from == "internal/mediafile" && to == "internal/storage") ||
@@ -194,7 +180,7 @@ func TestArchTableOwnershipAndAppPurity(t *testing.T) {
 		"alarms":                   "record",
 		"captures":                 "record",
 		"pending_snapshot_deletes": "record",
-		"event_clips":              "recording",
+		"event_clips":              "eventclip",
 	}
 
 	// Read-only cross-table references scheduled for cleanup in Wave 3.

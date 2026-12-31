@@ -147,7 +147,7 @@ func provideTaskComponents(p taskParams) (taskOut, error) {
 	if err := p.StreamHub.AttachTaskCropProvider(p.Store); err != nil {
 		return taskOut{}, fmt.Errorf("attach task crop provider: %w", err)
 	}
-	service := task.NewService(p.Store, p.AlgoService, listeners, p.Logger)
+	service := task.NewService(p.Store, algorithmSpecAdapter{svc: p.AlgoService}, listeners, p.Logger)
 	if err := service.AttachTaskSavedListener(taskCropListener{hub: p.StreamHub, logger: p.Logger}); err != nil {
 		return taskOut{}, fmt.Errorf("attach task saved listener: %w", err)
 	}

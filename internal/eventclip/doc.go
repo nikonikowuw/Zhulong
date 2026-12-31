@@ -5,4 +5,4 @@
 // The package only exposes pure constructors; it never imports internal/engine,
 // internal/camera or internal/task. The app layer adapts camera.StreamHub /
 // engine.Engine to ClipHub and storage to MediaRootProvider / WriteGate.
-package recording
+package eventclip

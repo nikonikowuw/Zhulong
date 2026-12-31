@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/nikonikowuw/Zhulong/internal/audit"
 	audithttp "github.com/nikonikowuw/Zhulong/internal/audit/http"
+	"github.com/nikonikowuw/Zhulong/internal/auth"
 	"github.com/nikonikowuw/Zhulong/internal/camera/discovery"
 	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
@@ -61,6 +62,7 @@ func setupTestCameraApp(
 	mockEngine := newMockMediaEngine()
 	streamHub := NewStreamHub(mockEngine, store, lazyCipher, registry, hub, zap.NewNop())
 	handler := NewHandler(service, hub, streamHub, zap.NewNop())
+	handler.SetSessionTokenExtractor(auth.GetSessionToken)
 
 	router := gin.New()
 	// 中间件必须在注册路由**之前**挂上：gin 只把 Use 之后的中间件编进路由链，
@@ -465,6 +467,7 @@ func TestCameraHandler_AuditLogging(t *testing.T) {
 	defer streamHub.Close()
 
 	handler := NewHandler(service, hub, streamHub, zap.NewNop())
+	handler.SetSessionTokenExtractor(auth.GetSessionToken)
 
 	// Wire the real audit middleware: the handler no longer records directly.
 	auditSvc := audit.NewService(audit.NewStore(dbStore), zap.NewNop(), audit.Config{

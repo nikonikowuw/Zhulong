@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
-	"github.com/nikonikowuw/Zhulong/internal/record"
 )
 
 const (
@@ -51,7 +51,7 @@ type signedImageURL struct {
 
 // imageCandidates lists the event's ready images in the fixed output order
 // scene → object → reference.
-func imageCandidates(ev record.AlarmEvent) []imageCandidate {
+func imageCandidates(ev eventtypes.AlarmEvent) []imageCandidate {
 	out := []imageCandidate{}
 	if ev.ImageReady && ev.ImagePath != "" {
 		out = append(out, imageCandidate{role: ImageRoleScene, relPath: ev.ImagePath})
@@ -59,7 +59,7 @@ func imageCandidates(ev record.AlarmEvent) []imageCandidate {
 	if ev.CropReady && ev.CropPath != "" {
 		out = append(out, imageCandidate{role: ImageRoleObject, relPath: ev.CropPath})
 	}
-	isFace := ev.EventType == record.EventTypeFaceRecognition
+	isFace := ev.EventType == eventtypes.EventTypeFaceRecognition
 	if isFace && ev.Face != nil && ev.Face.Matched && ev.Face.GalleryImagePath != "" {
 		if normRef, ok := normalizeGalleryRelPath(ev.Face.GalleryImagePath); ok {
 			out = append(out, imageCandidate{role: ImageRoleReference, relPath: normRef})
@@ -106,7 +106,7 @@ func mediaReaderForPath(media, galleryMedia MediaReader, relPath string) MediaRe
 
 // resolveImageURLs implements the url image mode: every candidate that can be signed or
 // presigned populates its role on EventImages; returns nil when none are deliverable.
-func resolveImageURLs(ctx context.Context, p imageURLParams, ev record.AlarmEvent) *EventImages {
+func resolveImageURLs(ctx context.Context, p imageURLParams, ev eventtypes.AlarmEvent) *EventImages {
 	images := &EventImages{}
 	for _, c := range imageCandidates(ev) {
 		signed, ok := mintImageURL(

@@ -11,63 +11,23 @@ import "C"
 import (
 	"context"
 	"unsafe"
+
+	"github.com/nikonikowuw/Zhulong/internal/aitypes"
 )
 
-// MaxSnapshotBoxes 是单次抓拍允许携带的最大裁剪框数量，与 C 侧
-// ZHULONG_SNAPSHOT_MAX_BOXES 严格一致。超出会被原生层拒绝。
-const MaxSnapshotBoxes = 8
+// Pure-Go snapshot contracts live in internal/aitypes so consumers like
+// internal/record do not inherit CGO/FFmpeg solely for value types.
+const (
+	MaxSnapshotBoxes       = aitypes.MaxSnapshotBoxes
+	DefaultSnapshotQuality = aitypes.DefaultSnapshotQuality
+)
 
-// DefaultSnapshotQuality 是 JPEG 质量的默认值（0 表示「使用默认」）。
-const DefaultSnapshotQuality = 85
-
-// SnapshotBox 是一个归一化裁剪框：坐标语义与 ViewRect 一致
-// （[x1, y1, x2, y2] ∈ [0.0, 1.0]，x1<=x2，y1<=y2），只是用途不同：
-// ViewRect 是分析窗口，SnapshotBox 是抓拍裁剪框。两者刻意不合并成同一个类型 ——
-// 它们可以赋值给同一变量的时候就没人能拦住把分析窗口当裁剪框传进去。
-type SnapshotBox [4]float64
-
-// SnapshotSource 标识一次抓拍**实际取到**的是哪一帧。
-//
-// 宿主用它断言「证据图与检测结果同帧」：PTS / CaptureTimeMs 应当等于推理结果里的
-// 同名身份；Exact 为 false 说明请求的帧已滑出 Native 的历史窗口，返回的是按时间
-// 最近的替代帧 —— 此时图与结果不能绑定，调用方必须自行标注或告警。
-type SnapshotSource struct {
-	// PTS 是命中帧的原始 PTS；0 表示帧本身不带 PTS（身份未知）。
-	PTS int64
-	// CaptureTimeMs 是命中帧的采集时钟（毫秒，发布侧单调时间）；0 表示身份未知。
-	CaptureTimeMs int64
-	// Exact 报告本次是否精确命中请求的帧；调用方未指定目标帧时为 true。
-	Exact bool
-}
-
-// SnapshotImage 是一张抓拍图。
-//
-// BoxIndex 为 -1 表示全幅图；>=0 表示对应 SnapshotBoxes[i] 的裁剪图。
-// 某个框因越界或退化被原生层跳过时，该索引不会出现在结果里 — 调用方必须按
-// BoxIndex 索引，不得假设「第 i 张裁剪图对应 boxes[i]」。
-type SnapshotImage struct {
-	BoxIndex int
-	Width    int
-	Height   int
-	JPEG     []byte
-	// Source 是本次抓拍的帧身份。同一次抓拍的所有图片共享同一个值。
-	Source SnapshotSource
-}
-
-// SnapshotOptions 控制一次抓拍的编码参数。
-type SnapshotOptions struct {
-	// Quality 为 JPEG 质量 1..100。0 表示使用 DefaultSnapshotQuality。
-	Quality int
-	// PTS 为目标帧的时间戳（源流原生时基 ticks）；<= 0 表示不按 PTS 匹配。
-	PTS int64
-	// CaptureTimeMs 为目标帧的采集时钟（毫秒，与 InferenceResult.CaptureTimeMs 同源）。
-	// > 0 时它是**首选帧身份键**，优先级高于 PTS：由发布侧单调生成，不受插件不回传
-	// PTS 或 RTSP 时基重置影响。PTS 与 CaptureTimeMs 都 <= 0 时抓当前最新帧。
-	CaptureTimeMs int64
-	// Boxes 为需要额外输出的裁剪框；为空表示只出全幅图。
-	// 上限为 MaxSnapshotBoxes。
-	Boxes []SnapshotBox
-}
+type (
+	SnapshotBox     = aitypes.SnapshotBox
+	SnapshotSource  = aitypes.SnapshotSource
+	SnapshotImage   = aitypes.SnapshotImage
+	SnapshotOptions = aitypes.SnapshotOptions
+)
 
 // Snapshot 对指定流执行抓拍（全幅 + 可选裁剪），返回完整 JPEG 字节流。
 //

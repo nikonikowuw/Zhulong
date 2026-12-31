@@ -50,12 +50,16 @@ func setupTestHandler(t *testing.T) (*gin.Engine, *Service, string, func()) {
 		Cleaner:   cleaner,
 		Logger:    zap.NewNop(),
 	})
-	svc.SetAuditor(auditSvc)
+	svc.SetAuditor(wrapTestAuditor(auditSvc))
 	if err := svc.Start(context.Background()); err != nil {
 		t.Fatalf("start storage service: %v", err)
 	}
 
 	handler := NewHandler(svc, zap.NewNop())
+	handler.SetActorExtractor(func(ctx context.Context) (string, bool) {
+		actor, ok := audit.FromContext(ctx)
+		return actor.Username, ok
+	})
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -260,13 +264,17 @@ func TestHandler_UserAuditUsesAuthenticatedActor(t *testing.T) {
 		Cleaner:   NewCleanerEngine(NewDefaultPathInspector(), zap.NewNop()),
 		Logger:    zap.NewNop(),
 	})
-	svc.SetAuditor(auditSvc)
+	svc.SetAuditor(wrapTestAuditor(auditSvc))
 	if err := svc.Start(context.Background()); err != nil {
 		t.Fatalf("start storage service: %v", err)
 	}
 	defer func() { _ = svc.Stop(context.Background()) }()
 
 	handler := NewHandler(svc, zap.NewNop())
+	handler.SetActorExtractor(func(ctx context.Context) (string, bool) {
+		actor, ok := audit.FromContext(ctx)
+		return actor.Username, ok
+	})
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -362,13 +370,17 @@ func TestHandler_UserAuditWithoutActorIsAnonymous(t *testing.T) {
 		Cleaner:   NewCleanerEngine(NewDefaultPathInspector(), zap.NewNop()),
 		Logger:    zap.NewNop(),
 	})
-	svc.SetAuditor(auditSvc)
+	svc.SetAuditor(wrapTestAuditor(auditSvc))
 	if err := svc.Start(context.Background()); err != nil {
 		t.Fatalf("start storage service: %v", err)
 	}
 	defer func() { _ = svc.Stop(context.Background()) }()
 
 	handler := NewHandler(svc, zap.NewNop())
+	handler.SetActorExtractor(func(ctx context.Context) (string, bool) {
+		actor, ok := audit.FromContext(ctx)
+		return actor.Username, ok
+	})
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -424,6 +436,10 @@ func TestHandler_UpdateConfigDatabaseOutageIsInternal(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	handler := NewHandler(svc, zap.NewNop())
+	handler.SetActorExtractor(func(ctx context.Context) (string, bool) {
+		actor, ok := audit.FromContext(ctx)
+		return actor.Username, ok
+	})
 	handler.RegisterRoutes(router.Group("/api/v1"))
 
 	payload := UpdateConfigRequest{

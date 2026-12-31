@@ -8,19 +8,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/record"
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 )
 
 var payloadTimePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
 
 func TestExternalEventType(t *testing.T) {
 	tests := []struct {
-		in   record.EventType
+		in   eventtypes.EventType
 		want string
 	}{
-		{in: record.EventTypeAlarm, want: EventTypeAlarm},
-		{in: record.EventTypeFaceRecognition, want: EventTypeFace},
-		{in: record.EventTypePlateRecognition, want: EventTypeVehicle},
+		{in: eventtypes.EventTypeAlarm, want: EventTypeAlarm},
+		{in: eventtypes.EventTypeFaceRecognition, want: EventTypeFace},
+		{in: eventtypes.EventTypePlateRecognition, want: EventTypeVehicle},
 		{in: "", want: EventTypeAlarm},
 		{in: "unknown_kind", want: EventTypeAlarm},
 	}
@@ -99,10 +99,10 @@ func TestBuildEventPayload(t *testing.T) {
 			delivery: Delivery{
 				Seq:    7,
 				Source: resolved,
-				Event: record.AlarmEvent{
-					ID: "01ALARM", EventType: record.EventTypeAlarm, CameraID: "cam_1",
+				Event: eventtypes.AlarmEvent{
+					ID: "01ALARM", EventType: eventtypes.EventTypeAlarm, CameraID: "cam_1",
 					AlgorithmID: "ppe_helmet", CapturedAt: captured,
-					Alarm: &record.AlarmEventData{
+					Alarm: &eventtypes.AlarmEventData{
 						AlarmType: "no_helmet", Score: 0.94,
 						Box: [4]float64{0.1, 0.2, 0.3, 0.4}, Extra: map[string]any{"zone": "a"},
 					},
@@ -142,7 +142,7 @@ func TestBuildEventPayload(t *testing.T) {
 		},
 		{
 			name: "legacy flat alarm omits blank device, zero box, empty attributes, and missing algorithm",
-			delivery: Delivery{Event: record.AlarmEvent{
+			delivery: Delivery{Event: eventtypes.AlarmEvent{
 				ID: "01LEGACY", CameraID: "cam_2", CapturedAt: captured,
 				AlarmType: "intrusion", Score: 0.5,
 			}},
@@ -166,10 +166,10 @@ func TestBuildEventPayload(t *testing.T) {
 		},
 		{
 			name: "face matched",
-			delivery: Delivery{Event: record.AlarmEvent{
-				ID: "01FACE", EventType: record.EventTypeFaceRecognition, CameraID: "cam_1",
+			delivery: Delivery{Event: eventtypes.AlarmEvent{
+				ID: "01FACE", EventType: eventtypes.EventTypeFaceRecognition, CameraID: "cam_1",
 				AlgorithmID: "face_recognition", CapturedAt: captured,
-				Face: &record.FaceEventData{
+				Face: &eventtypes.FaceEventData{
 					Matched: true, PersonName: "张三", PersonID: "EMP_10086", Similarity: 0.94,
 					Box: [4]float64{0.3, 0.2, 0.4, 0.35},
 				},
@@ -191,10 +191,10 @@ func TestBuildEventPayload(t *testing.T) {
 		},
 		{
 			name: "face unmatched omits person, similarity, box and empty attributes",
-			delivery: Delivery{Event: record.AlarmEvent{
-				ID: "01STRANGER", EventType: record.EventTypeFaceRecognition, CameraID: "cam_1",
+			delivery: Delivery{Event: eventtypes.AlarmEvent{
+				ID: "01STRANGER", EventType: eventtypes.EventTypeFaceRecognition, CameraID: "cam_1",
 				CapturedAt: captured,
-				Face:       &record.FaceEventData{Matched: false, Similarity: 0.41, PersonID: ""},
+				Face:       &eventtypes.FaceEventData{Matched: false, Similarity: 0.41, PersonID: ""},
 			}},
 			wantKeys: []string{
 				"schema_version", "id", "seq", "event_type",
@@ -213,10 +213,10 @@ func TestBuildEventPayload(t *testing.T) {
 		},
 		{
 			name: "vehicle with plate strips promoted attribute keys",
-			delivery: Delivery{Event: record.AlarmEvent{
-				ID: "01CAR", EventType: record.EventTypePlateRecognition, CameraID: "cam_3",
+			delivery: Delivery{Event: eventtypes.AlarmEvent{
+				ID: "01CAR", EventType: eventtypes.EventTypePlateRecognition, CameraID: "cam_3",
 				CapturedAt: captured,
-				Vehicle: &record.VehicleEventData{
+				Vehicle: &eventtypes.VehicleEventData{
 					PlateNumber: "粤BD12345", PlateColor: "green", VehicleType: "suv", VehicleColor: "",
 					Score: 0.985, Box: [4]float64{0.2, 0.4, 0.7, 0.85},
 					Attributes: map[string]any{
@@ -243,9 +243,9 @@ func TestBuildEventPayload(t *testing.T) {
 		},
 		{
 			name: "vehicle without plate omits plate and empty attributes",
-			delivery: Delivery{Event: record.AlarmEvent{
-				ID: "01CAR2", EventType: record.EventTypePlateRecognition, CameraID: "cam_3",
-				CapturedAt: captured, Vehicle: &record.VehicleEventData{VehicleType: "truck"},
+			delivery: Delivery{Event: eventtypes.AlarmEvent{
+				ID: "01CAR2", EventType: eventtypes.EventTypePlateRecognition, CameraID: "cam_3",
+				CapturedAt: captured, Vehicle: &eventtypes.VehicleEventData{VehicleType: "truck"},
 			}},
 			wantKeys: []string{
 				"schema_version", "id", "seq", "event_type",
@@ -282,9 +282,9 @@ func TestBuildEventPayload(t *testing.T) {
 
 func TestBuildEventPayload_DoesNotMutateSharedAttributes(t *testing.T) {
 	attrs := map[string]any{"plate_number": "A1", "plate_color": "blue", "plate_type": 1}
-	ev := record.AlarmEvent{
-		ID: "01SHARED", EventType: record.EventTypePlateRecognition, CameraID: "cam_1",
-		Vehicle: &record.VehicleEventData{PlateNumber: "A1", Attributes: attrs},
+	ev := eventtypes.AlarmEvent{
+		ID: "01SHARED", EventType: eventtypes.EventTypePlateRecognition, CameraID: "cam_1",
+		Vehicle: &eventtypes.VehicleEventData{PlateNumber: "A1", Attributes: attrs},
 	}
 
 	var wg sync.WaitGroup

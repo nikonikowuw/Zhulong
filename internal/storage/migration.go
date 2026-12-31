@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/asyncjob"
-	"github.com/nikonikowuw/Zhulong/internal/audit"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/httputil"
 	"go.uber.org/zap"
@@ -133,13 +132,13 @@ func (s *Service) StartMigration(
 	}
 
 	if auditor := s.auditLog(); auditor != nil {
-		auditor.Record(audit.Entry{
+		auditor.Record(AuditEntry{
 			Username: username,
 			IP:       ip,
 			Action:   ActionStorageMigrate,
 			Target:   "media_storage",
 			Detail:   fmt.Sprintf("jobId=%s, deleteLocal=%v", job.ID, req.DeleteLocal),
-			Status:   audit.StatusSuccess,
+			Status:   AuditStatusSuccess,
 		})
 	}
 	return job, nil

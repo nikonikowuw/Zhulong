@@ -9,8 +9,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 	"github.com/nikonikowuw/Zhulong/internal/httputil"
-	"github.com/nikonikowuw/Zhulong/internal/record"
 )
 
 // postDestination creates a destination through the real router and returns the
@@ -234,10 +234,10 @@ func TestAlertDestinationFilterEventTypes(t *testing.T) {
 
 func TestFilterMatchesExternalEventType(t *testing.T) {
 	filter := &destinationFilter{EventTypes: []string{EventTypeFace}}
-	if !filter.Matches(externalEventType(record.EventTypeFaceRecognition), "", "") {
+	if !filter.Matches(externalEventType(eventtypes.EventTypeFaceRecognition), "", "") {
 		t.Fatal("face filter must match face_recognition events")
 	}
-	if filter.Matches(externalEventType(record.EventTypePlateRecognition), "", "") {
+	if filter.Matches(externalEventType(eventtypes.EventTypePlateRecognition), "", "") {
 		t.Fatal("face filter must not match plate events")
 	}
 }

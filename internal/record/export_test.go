@@ -1,9 +1,8 @@
 package record
 
 import (
+	"github.com/nikonikowuw/Zhulong/internal/aitypes"
 	"time"
-
-	"github.com/nikonikowuw/Zhulong/internal/engine"
 )
 
 // Test helpers exposing internal record types for package record_test.
@@ -69,7 +68,7 @@ type SnapshotOutputForTest struct {
 }
 
 // NewSnapshotJobForTest 构造一个等价于内部 snapshotJob 的任务。
-func NewSnapshotJobForTest(cameraID string, boxes []engine.SnapshotBox, outputs []SnapshotOutputForTest) snapshotJob {
+func NewSnapshotJobForTest(cameraID string, boxes []aitypes.SnapshotBox, outputs []SnapshotOutputForTest) snapshotJob {
 	return NewSnapshotJobWithPTSForTest(
 		cameraID,
 		0,
@@ -80,7 +79,7 @@ func NewSnapshotJobForTest(cameraID string, boxes []engine.SnapshotBox, outputs 
 
 // NewSnapshotJobWithIdentityForTest 构造携带完整帧身份（pts + capture_time_ms）的测试抓拍任务。
 func NewSnapshotJobWithIdentityForTest(cameraID string, pts, captureTimeMs int64,
-	boxes []engine.SnapshotBox, outputs []SnapshotOutputForTest) snapshotJob {
+	boxes []aitypes.SnapshotBox, outputs []SnapshotOutputForTest) snapshotJob {
 	job := NewSnapshotJobForTest(cameraID, boxes, outputs)
 	job.pts = pts
 	job.captureTimeMs = captureTimeMs
@@ -91,7 +90,7 @@ func NewSnapshotJobWithIdentityForTest(cameraID string, pts, captureTimeMs int64
 func NewSnapshotJobWithPTSForTest(
 	cameraID string,
 	pts int64,
-	boxes []engine.SnapshotBox,
+	boxes []aitypes.SnapshotBox,
 	outputs []SnapshotOutputForTest,
 ) snapshotJob {
 	converted := make([]snapshotOutput, 0, len(outputs))

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
-	"github.com/nikonikowuw/Zhulong/internal/record"
 	"go.uber.org/zap"
 )
 
@@ -85,7 +85,7 @@ func TestWebhookSender_UsesPresignerWithHMACFallback(t *testing.T) {
 		}
 	}()
 
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID:         "alm-1",
 		CameraID:   "cam-01",
 		AlarmType:  "intrusion",
@@ -122,16 +122,16 @@ func TestResolveImageURLs(t *testing.T) {
 		cropPath  = "snapshots/cam-01/2026-11-22/evt_crop.jpg"
 		refPath   = "snapshots/gallery/p1.jpg"
 	)
-	faceEvent := record.AlarmEvent{
-		ID: "face-1", EventType: record.EventTypeFaceRecognition, CameraID: "cam-01",
+	faceEvent := eventtypes.AlarmEvent{
+		ID: "face-1", EventType: eventtypes.EventTypeFaceRecognition, CameraID: "cam-01",
 		ImagePath: scenePath, ImageReady: true, CropPath: cropPath, CropReady: true,
-		Face: &record.FaceEventData{Matched: true, GalleryImagePath: refPath},
+		Face: &eventtypes.FaceEventData{Matched: true, GalleryImagePath: refPath},
 	}
 
 	tests := []struct {
 		name      string
 		params    imageURLParams
-		event     record.AlarmEvent
+		event     eventtypes.AlarmEvent
 		wantRoles []string
 		check     func(t *testing.T, images *EventImages)
 	}{
@@ -182,7 +182,7 @@ func TestResolveImageURLs(t *testing.T) {
 					presigned:        map[string]string{scenePath: "https://minio.local/evt.jpg?sig=1"},
 				},
 			},
-			event: record.AlarmEvent{
+			event: eventtypes.AlarmEvent{
 				ID: "alm-1", CameraID: "cam-01", ImagePath: scenePath, ImageReady: true,
 				CropPath: cropPath, CropReady: false,
 			},
@@ -241,15 +241,15 @@ func TestResolveImageURLs_MediaStatterMissingFileUnmatchedFaceAndTTLSync(t *test
 		sizes:               map[string]int64{scenePath: 4096},
 	}
 
-	ev := record.AlarmEvent{
+	ev := eventtypes.AlarmEvent{
 		ID:         "face-unmatched-missing-crop",
-		EventType:  record.EventTypeFaceRecognition,
+		EventType:  eventtypes.EventTypeFaceRecognition,
 		CameraID:   "cam-01",
 		ImagePath:  scenePath,
 		ImageReady: true,
 		CropPath:   missingPath,
 		CropReady:  true,
-		Face: &record.FaceEventData{
+		Face: &eventtypes.FaceEventData{
 			Matched:          false, // Unmatched face must NOT attach GalleryImagePath.
 			GalleryImagePath: "alice.jpg",
 		},

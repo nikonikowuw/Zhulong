@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/engine"
+	"github.com/nikonikowuw/Zhulong/internal/aitypes"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"go.uber.org/zap"
 )
@@ -22,7 +22,7 @@ var ErrSnapshotUnsupported = errors.New("snapshot capture is not supported")
 // 实现方是 camera.StreamHub。抽成接口而不是直接依赖 *camera.StreamHub，是为了让
 // record 域的单元测试可以在无引擎、无解码会话的条件下验证写盘逻辑本身。
 type SnapshotProvider interface {
-	Snapshot(ctx context.Context, cameraID string, options engine.SnapshotOptions) ([]engine.SnapshotImage, error)
+	Snapshot(ctx context.Context, cameraID string, options aitypes.SnapshotOptions) ([]aitypes.SnapshotImage, error)
 }
 
 // MediaRootProvider 返回当前生效的媒体根目录。
@@ -71,7 +71,7 @@ type snapshotJob struct {
 	targetTable   string
 	targetID      string
 	// boxes 是归一化裁剪框，索引 i 对应 boxIndex == i 的输出。
-	boxes   []engine.SnapshotBox
+	boxes   []aitypes.SnapshotBox
 	outputs []snapshotOutput
 }
 
@@ -138,7 +138,7 @@ func NewSnapshotStore(
 		logger = zap.NewNop()
 	}
 	if quality <= 0 || quality > 100 {
-		quality = engine.DefaultSnapshotQuality
+		quality = aitypes.DefaultSnapshotQuality
 	}
 	return &SnapshotStore{
 		provider: provider,
@@ -378,7 +378,7 @@ func (s *SnapshotStore) run(job snapshotJob) {
 }
 
 // capture 依次做写入门闸、存储解析与原生抓拍。返回 false 表示本次什么都没写。
-func (s *SnapshotStore) capture(job snapshotJob) (filestore.Store, map[int]engine.SnapshotImage, bool) {
+func (s *SnapshotStore) capture(job snapshotJob) (filestore.Store, map[int]aitypes.SnapshotImage, bool) {
 	// 存储熔断时不写：写满的盘会让整机录像停摆，抓拍没有资格抢占。
 	if s.gate != nil && !s.gate.CanWrite() {
 		s.logger.Warn("storage gate is closed, skipping snapshot",
@@ -394,7 +394,7 @@ func (s *SnapshotStore) capture(job snapshotJob) (filestore.Store, map[int]engin
 		return nil, nil, false
 	}
 
-	images, err := s.provider.Snapshot(ctx, job.cameraID, engine.SnapshotOptions{
+	images, err := s.provider.Snapshot(ctx, job.cameraID, aitypes.SnapshotOptions{
 		Quality:       s.quality,
 		PTS:           job.pts,
 		CaptureTimeMs: job.captureTimeMs,
@@ -408,7 +408,7 @@ func (s *SnapshotStore) capture(job snapshotJob) (filestore.Store, map[int]engin
 	s.verifySource(job, images)
 
 	// 按 boxIndex 建索引：原生层可能跳过退化框，不能按位置对应。
-	byIndex := make(map[int]engine.SnapshotImage, len(images))
+	byIndex := make(map[int]aitypes.SnapshotImage, len(images))
 	for _, img := range images {
 		byIndex[img.BoxIndex] = img
 	}
@@ -424,7 +424,7 @@ func (s *SnapshotStore) capture(job snapshotJob) (filestore.Store, map[int]engin
 //
 // ⚠️ 这里只告警、不改写记录：告警图仍然要落盘（有图总比没图强），但调用方与运维
 // 能通过 mismatched 计数和这条 Warn 立刻看出「这批图不能当证据用」。
-func (s *SnapshotStore) verifySource(job snapshotJob, images []engine.SnapshotImage) {
+func (s *SnapshotStore) verifySource(job snapshotJob, images []aitypes.SnapshotImage) {
 	if len(images) == 0 {
 		return
 	}
@@ -462,7 +462,7 @@ func (s *SnapshotStore) verifySource(job snapshotJob, images []engine.SnapshotIm
 func (s *SnapshotStore) writeOutputs(
 	job snapshotJob,
 	store filestore.Store,
-	byIndex map[int]engine.SnapshotImage,
+	byIndex map[int]aitypes.SnapshotImage,
 ) map[string]struct{} {
 	written := make(map[string]struct{}, len(job.outputs))
 
@@ -495,7 +495,7 @@ func (s *SnapshotStore) writeOutput(
 	job snapshotJob,
 	store filestore.Store,
 	out snapshotOutput,
-	img engine.SnapshotImage,
+	img aitypes.SnapshotImage,
 ) bool {
 	relKey := filepath.ToSlash(out.relPath)
 	err := store.Put(

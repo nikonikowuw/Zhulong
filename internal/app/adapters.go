@@ -26,15 +26,17 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/algorithm"
 	"github.com/nikonikowuw/Zhulong/internal/algorunner"
 	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/audit"
 	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
+	"github.com/nikonikowuw/Zhulong/internal/eventclip"
 	"github.com/nikonikowuw/Zhulong/internal/faceextract"
 	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/gb28181"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
 	"github.com/nikonikowuw/Zhulong/internal/openapi"
 	"github.com/nikonikowuw/Zhulong/internal/person"
 	"github.com/nikonikowuw/Zhulong/internal/record"
-	"github.com/nikonikowuw/Zhulong/internal/recording"
 	"github.com/nikonikowuw/Zhulong/internal/schedule"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
 	"github.com/nikonikowuw/Zhulong/internal/systeminfo"
@@ -867,16 +869,16 @@ func clipCodecString(codec engine.Codec) string {
 	}
 }
 
-func clipStatusFromEngine(status engine.ClipStatus) recording.ClipStatus {
+func clipStatusFromEngine(status engine.ClipStatus) eventclip.ClipStatus {
 	switch status {
 	case engine.ClipStatusCompleted:
-		return recording.ClipStatusCompleted
+		return eventclip.ClipStatusCompleted
 	case engine.ClipStatusTruncated:
-		return recording.ClipStatusTruncated
+		return eventclip.ClipStatusTruncated
 	case engine.ClipStatusFailed:
-		return recording.ClipStatusFailed
+		return eventclip.ClipStatusFailed
 	default:
-		return recording.ClipStatusFailed
+		return eventclip.ClipStatusFailed
 	}
 }
 
@@ -888,8 +890,8 @@ type recordingClipHubAdapter struct {
 func (a *recordingClipHubAdapter) TriggerClip(
 	ctx context.Context,
 	cameraID string,
-	req recording.ClipTriggerRequest,
-) (recording.ClipTriggerResult, error) {
+	req eventclip.ClipTriggerRequest,
+) (eventclip.ClipTriggerResult, error) {
 	res, err := a.hub.TriggerClip(ctx, cameraID, engine.ClipTriggerRequest{
 		EventPTSUS: req.EventPTSUS,
 		PostMs:     req.PostMs,
@@ -897,9 +899,9 @@ func (a *recordingClipHubAdapter) TriggerClip(
 		Path:       req.Path,
 	})
 	if err != nil {
-		return recording.ClipTriggerResult{}, err
+		return eventclip.ClipTriggerResult{}, err
 	}
-	return recording.ClipTriggerResult{
+	return eventclip.ClipTriggerResult{
 		Seq:        res.Seq,
 		Created:    res.Created,
 		Codec:      clipCodecString(res.Codec),
@@ -908,14 +910,14 @@ func (a *recordingClipHubAdapter) TriggerClip(
 	}, nil
 }
 
-func (a *recordingClipHubAdapter) PollClipEvents(ctx context.Context, max int) ([]recording.ClipEvent, error) {
+func (a *recordingClipHubAdapter) PollClipEvents(ctx context.Context, max int) ([]eventclip.ClipEvent, error) {
 	events, err := a.engine.PollClipEvents(ctx, max)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]recording.ClipEvent, len(events))
+	out := make([]eventclip.ClipEvent, len(events))
 	for i, ev := range events {
-		out[i] = recording.ClipEvent{
+		out[i] = eventclip.ClipEvent{
 			Seq:        ev.Seq,
 			Status:     clipStatusFromEngine(ev.Status),
 			Codec:      clipCodecString(ev.Codec),
@@ -947,30 +949,30 @@ func (p recordingRetentionDaysProvider) RecordingRetentionDays(ctx context.Conte
 }
 
 type recordClipTriggerAdapter struct {
-	svc *recording.Service
+	svc *eventclip.Service
 }
 
 func (a *recordClipTriggerAdapter) TriggerClip(
 	ctx context.Context,
 	req record.ClipTriggerRequest,
 ) (string, int64, error) {
-	var kind recording.EventKind
+	var kind eventclip.EventKind
 	switch req.Kind {
 	case record.ClipEventAlarm:
-		kind = recording.EventKindAlarm
+		kind = eventclip.EventKindAlarm
 	case record.ClipEventRecognition:
-		kind = recording.EventKindRecognition
+		kind = eventclip.EventKindRecognition
 	default:
-		return "", 0, recording.ErrInvalidTrigger
+		return "", 0, eventclip.ErrInvalidTrigger
 	}
-	return a.svc.Trigger(ctx, recording.TriggerRequest{
+	return a.svc.Trigger(ctx, eventclip.TriggerRequest{
 		CameraID:    req.CameraID,
 		AlgorithmID: req.AlgorithmID,
 		EventKind:   kind,
 		EventID:     req.EventID,
 		PTSUS:       req.PTSUS,
 		CapturedAt:  req.CapturedAt,
-		Policy: recording.ClipPolicy{
+		Policy: eventclip.ClipPolicy{
 			PostSeconds: req.PostSeconds,
 		},
 	})
@@ -1297,7 +1299,7 @@ func (a *alertGalleryMediaAdapter) PresignMediaURL(
 }
 
 type recordClipMetaAdapter struct {
-	store *recording.Store
+	store *eventclip.Store
 }
 
 func (a recordClipMetaAdapter) ClipsByIDs(ctx context.Context, ids []string) (map[string]record.ClipMeta, error) {
@@ -1328,16 +1330,139 @@ type recordingEventAttacherAdapter struct {
 
 func (a recordingEventAttacherAdapter) AttachClip(
 	ctx context.Context,
-	kind recording.EventKind,
+	kind eventclip.EventKind,
 	eventID, clipID string,
 	offsetMs int64,
 ) error {
 	if a.store == nil {
-		return recording.ErrClipUnavailable
+		return eventclip.ErrClipUnavailable
 	}
 	err := a.store.AttachClip(ctx, string(kind), eventID, clipID, offsetMs)
 	if errors.Is(err, record.ErrClipEventNotFound) {
-		return fmt.Errorf("%w: %v", recording.ErrEventNotFound, err)
+		return fmt.Errorf("%w: %v", eventclip.ErrEventNotFound, err)
 	}
 	return err
+}
+
+// algorithmSpecAdapter bridges algorithm.Spec to task.AlgorithmSpec so
+// algorithm does not import task.
+type algorithmSpecAdapter struct {
+	svc *algorithm.Service
+}
+
+func (a algorithmSpecAdapter) GetAlgorithmSpec(ctx context.Context, idOrName string) (*task.AlgorithmSpec, error) {
+	spec, err := a.svc.GetAlgorithmSpec(ctx, idOrName)
+	if err != nil {
+		return nil, err
+	}
+	return &task.AlgorithmSpec{
+		ID:               spec.ID,
+		Name:             spec.Name,
+		ConfigSchemaJSON: spec.ConfigSchemaJSON,
+		ComputeCost:      spec.ComputeCost,
+		Status:           spec.Status,
+	}, nil
+}
+
+// storageAuditorAdapter bridges audit.Service to storage.SystemEventRecorder
+// so storage does not import internal/audit directly.
+type storageAuditorAdapter struct {
+	svc *audit.Service
+}
+
+func (a storageAuditorAdapter) Record(entry storage.AuditEntry) {
+	if a.svc == nil {
+		return
+	}
+	a.svc.Record(audit.Entry{
+		Username: entry.Username,
+		IP:       entry.IP,
+		Action:   entry.Action,
+		Target:   entry.Target,
+		Detail:   entry.Detail,
+		Status:   entry.Status,
+	})
+}
+
+func (a storageAuditorAdapter) RecordSystem(action, target, detail string, err error) {
+	if a.svc == nil {
+		return
+	}
+	a.svc.RecordSystem(action, target, detail, err)
+}
+
+func auditActorExtractor(ctx context.Context) (string, bool) {
+	actor, ok := audit.FromContext(ctx)
+	return actor.Username, ok
+}
+
+// gb28181CameraCreatorAdapter bridges camera.CameraService to gb28181.CameraCreator
+// so gb28181 does not import internal/camera (CGO/FFmpeg).
+type gb28181CameraCreatorAdapter struct {
+	svc *camera.CameraService
+}
+
+func (a gb28181CameraCreatorAdapter) CreateGB28181Camera(
+	ctx context.Context,
+	params gb28181.CreateGB28181CameraParams,
+) (*gb28181.CameraResponse, error) {
+	resp, err := a.svc.CreateGB28181Camera(ctx, camera.CreateGB28181CameraParams{
+		DeviceID:         params.DeviceID,
+		ChannelID:        params.ChannelID,
+		Name:             params.Name,
+		ResolutionWidth:  params.ResolutionWidth,
+		ResolutionHeight: params.ResolutionHeight,
+	})
+	if err != nil {
+		return nil, err
+	}
+	streams := make([]gb28181.StreamResponse, len(resp.Streams))
+	for i, s := range resp.Streams {
+		var rs *gb28181.StreamStateInfo
+		if s.RuntimeState != nil {
+			rs = &gb28181.StreamStateInfo{
+				LastCheckedAt:       s.RuntimeState.LastCheckedAt,
+				LastSuccessAt:       s.RuntimeState.LastSuccessAt,
+				Role:                s.RuntimeState.Role,
+				Health:              s.RuntimeState.Health,
+				Session:             s.RuntimeState.Session,
+				EvidenceType:        s.RuntimeState.EvidenceType,
+				Reason:              s.RuntimeState.Reason,
+				ErrorMessage:        s.RuntimeState.ErrorMessage,
+				ConsecutiveFailures: s.RuntimeState.ConsecutiveFailures,
+			}
+		}
+		streams[i] = gb28181.StreamResponse{
+			UpdatedAt:    s.UpdatedAt,
+			CreatedAt:    s.CreatedAt,
+			FPS:          s.FPS,
+			RuntimeState: rs,
+			RTSPURL:      s.RTSPURL,
+			Transport:    s.Transport,
+			Codec:        s.Codec,
+			Host:         s.Host,
+			FPSString:    s.FPSString,
+			Protocol:     s.Protocol,
+			Role:         s.Role,
+			Width:        s.Width,
+			Height:       s.Height,
+			ID:           s.ID,
+		}
+	}
+	return &gb28181.CameraResponse{
+		UpdatedAt:     resp.UpdatedAt,
+		CreatedAt:     resp.CreatedAt,
+		LastSuccessAt: resp.LastSuccessAt,
+		LastCheckedAt: resp.LastCheckedAt,
+		Name:          resp.Name,
+		ID:            resp.ID,
+		Health:        resp.Health,
+		Session:       resp.Session,
+		Reason:        resp.Reason,
+		Streams:       streams,
+		Revision:      resp.Revision,
+		Stale:         resp.Stale,
+		Degraded:      resp.Degraded,
+		Enabled:       resp.Enabled,
+	}, nil
 }

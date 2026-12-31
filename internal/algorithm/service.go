@@ -18,7 +18,6 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/algorunner"
 	"github.com/nikonikowuw/Zhulong/internal/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/httputil"
-	"github.com/nikonikowuw/Zhulong/internal/task"
 )
 
 var (
@@ -465,8 +464,17 @@ func (s *Service) OnTaskChanged(ctx context.Context, algorithmID string) {
 	s.scheduleAlgorithmRestart(algorithmID)
 }
 
-// GetAlgorithmSpec implements task.AlgorithmSpecProvider.
-func (s *Service) GetAlgorithmSpec(ctx context.Context, idOrName string) (*task.AlgorithmSpec, error) {
+// Spec contains read-only algorithm metadata exposed to downstream task validation.
+type Spec struct {
+	ID               string
+	Name             string
+	ConfigSchemaJSON string
+	ComputeCost      int
+	Status           string
+}
+
+// GetAlgorithmSpec resolves algorithm metadata by ID or name without importing task.
+func (s *Service) GetAlgorithmSpec(ctx context.Context, idOrName string) (*Spec, error) {
 	algo, err := s.store.GetAlgorithm(ctx, idOrName)
 	if err != nil {
 		if !errors.Is(err, ErrNotFound) {
@@ -478,7 +486,7 @@ func (s *Service) GetAlgorithmSpec(ctx context.Context, idOrName string) (*task.
 		}
 		algo = algoByName
 	}
-	return &task.AlgorithmSpec{
+	return &Spec{
 		ID:               algo.ID,
 		Name:             algo.Name,
 		ConfigSchemaJSON: algo.ConfigSchemaJSON,
