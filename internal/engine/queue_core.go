@@ -20,6 +20,7 @@ const streamPollInterval = 250 * time.Millisecond
 type queueCore[T any] struct {
 	mu       sync.Mutex
 	queue    []T
+	head     int
 	buffered int
 	cost     func(T) int // 单元素开销，用于字节预算统计；nil 视为 0
 	notify   chan struct{}
@@ -59,6 +60,37 @@ func zeroOf[T any]() T {
 	return zero
 }
 
+// lenLocked 要求调用方已持有 mu。
+func (q *queueCore[T]) lenLocked() int {
+	return len(q.queue) - q.head
+}
+
+// appendLocked 在保留底层数组的前提下追加元素；要求调用方已持有 mu。
+func (q *queueCore[T]) appendLocked(item T) {
+	if q.head > 0 && len(q.queue) == cap(q.queue) {
+		remaining := copy(q.queue, q.queue[q.head:])
+		clear(q.queue[remaining:])
+		q.queue = q.queue[:remaining]
+		q.head = 0
+	}
+	q.queue = append(q.queue, item)
+	q.buffered += q.cost(item)
+}
+
+// popLocked 弹出队首元素并在排空时归零 head，避免稳态下每包重新分配底层数组。
+// 要求调用方已持有 mu 且 q.lenLocked() > 0。
+func (q *queueCore[T]) popLocked() T {
+	item := q.queue[q.head]
+	q.queue[q.head] = zeroOf[T]()
+	q.head++
+	if q.head == len(q.queue) {
+		q.head = 0
+		q.queue = q.queue[:0]
+	}
+	q.buffered -= q.cost(item)
+	return item
+}
+
 // pushBounded 在双预算内入队；元素数或字节数超限时以 overflow 终止队列。
 //
 // 返回 overflow 时表示「本次未入队且订阅已终止」，调用方无需再唤醒读者。
@@ -71,14 +103,13 @@ func (q *queueCore[T]) pushBounded(item T, budget queueBudget, overflow error) e
 		q.mu.Unlock()
 		return nil
 	}
-	if len(q.queue) >= budget.maxItems || q.buffered+cost > budget.maxBytes {
+	if q.lenLocked() >= budget.maxItems || q.buffered+cost > budget.maxBytes {
 		q.closeErrLocked(overflow)
 		q.mu.Unlock()
 		q.signal()
 		return overflow
 	}
-	q.queue = append(q.queue, item)
-	q.buffered += cost
+	q.appendLocked(item)
 	q.mu.Unlock()
 	q.signal()
 	return nil
@@ -92,14 +123,11 @@ func (q *queueCore[T]) pushDropOldest(item T, capacity int) int {
 		return 0
 	}
 	var dropped int
-	if len(q.queue) >= capacity {
-		q.buffered -= q.cost(q.queue[0])
-		q.queue[0] = zeroOf[T]()
-		q.queue = q.queue[1:]
+	if q.lenLocked() >= capacity {
+		q.popLocked()
 		dropped = 1
 	}
-	q.queue = append(q.queue, item)
-	q.buffered += q.cost(item)
+	q.appendLocked(item)
 	q.mu.Unlock()
 	q.signal()
 	return dropped
@@ -109,11 +137,8 @@ func (q *queueCore[T]) pushDropOldest(item T, capacity int) int {
 func (q *queueCore[T]) next(ctx context.Context) (T, error) {
 	for {
 		q.mu.Lock()
-		if len(q.queue) > 0 {
-			item := q.queue[0]
-			q.queue[0] = zeroOf[T]()
-			q.queue = q.queue[1:]
-			q.buffered -= q.cost(item)
+		if q.lenLocked() > 0 {
+			item := q.popLocked()
 			q.mu.Unlock()
 			return item, nil
 		}
@@ -183,6 +208,7 @@ func (q *queueCore[T]) isClosed() bool {
 func (q *queueCore[T]) dropQueued() {
 	q.mu.Lock()
 	q.queue = nil
+	q.head = 0
 	q.buffered = 0
 	q.mu.Unlock()
 }

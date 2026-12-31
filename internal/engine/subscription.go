@@ -171,6 +171,10 @@ func (s *Subscription) reportCallbackPanic(recovered any) {
 func (s *Subscription) Close() error {
 	var closeErr error
 	s.closeOnce.Do(func() {
+		// 先关闭队列再取消控制循环：避免 cancelControl 先唤醒 watch() 写入 context.Canceled，
+		// 导致正常 Close() 被误报为取消错误。
+		s.core.closeWithErr(nil)
+		s.core.dropQueued()
 		if s.cancelControl != nil {
 			s.cancelControl()
 		}
@@ -189,9 +193,6 @@ func (s *Subscription) Close() error {
 		} else {
 			s.token.release()
 		}
-
-		s.core.closeWithErr(nil)
-		s.core.dropQueued()
 
 		if s.stream != nil {
 			s.stream.onSubClosed(s)

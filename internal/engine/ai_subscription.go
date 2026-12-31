@@ -113,12 +113,12 @@ func (s *AIResultSubscription) reportCallbackPanic(recovered any) {
 func (s *AIResultSubscription) Close() error {
 	var closeErr error
 	s.closeOnce.Do(func() {
+		// 先关闭队列再取消控制循环：避免 cancelControl 先唤醒 watch() 写入 context.Canceled。
+		s.core.closeWithErr(nil)
+		s.core.dropQueued()
 		if s.cancelControl != nil {
 			s.cancelControl()
 		}
-
-		s.core.closeWithErr(nil)
-		s.core.dropQueued()
 
 		// 本地构造的订阅（测试接缝）没有原生 id，只能就地释放 token。
 		hasNativeSubscription := s.stream != nil && s.stream.engine != nil && s.id > 0

@@ -162,9 +162,6 @@ const maxClipPollBatch = 256
 //
 // 引擎 Stop 之后、Close 之前仍可调用以排空残留事件。
 func (e *Engine) PollClipEvents(ctx context.Context, max int) ([]ClipEvent, error) {
-	if ctx == nil {
-		return nil, nativeErrorf("poll_clip_events", StatusInvalidArgument, "nil context")
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

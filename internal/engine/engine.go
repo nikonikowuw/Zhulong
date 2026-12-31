@@ -184,16 +184,25 @@ func applyDecodePolicy(handle C.Zhulong_engine_h, policy DecodePolicy) error {
 	return nil
 }
 
-// resetFailedStart 把启动失败后的句柄与运行态复位，避免下一次 Start 复用已销毁的指针。
+// destroyFailedStart detaches e.handle and drains deferred tokens while holding
+// handleMu exclusively so concurrent borrowHandle callers cannot use a freed handle.
 //
-// 调用方必须持有 lifecycleMu（保证与 Stop / Close 互斥），并且不得持有 mu 或 handleMu ——
-// 这里的写锁取用顺序仍是 handleMu → mu。
-func (e *Engine) resetFailedStart() {
+// 调用方必须持有 lifecycleMu，并且不得持有 mu 或 handleMu —— 这里的写锁取用顺序仍是 handleMu → mu。
+func (e *Engine) destroyFailedStart(handle C.Zhulong_engine_h, stopFirst bool) {
 	e.handleMu.Lock()
 	e.mu.Lock()
 	e.handle = nil
 	e.running = false
+	e.stopping = false
+	e.nativeStopped = false
 	e.mu.Unlock()
+	if handle != nil {
+		if stopFirst {
+			C.Zhulong_engine_stop(handle)
+		}
+		C.Zhulong_engine_destroy(handle)
+	}
+	e.drainPendingTokens()
 	e.handleMu.Unlock()
 }
 
@@ -226,16 +235,13 @@ func (e *Engine) Start() error {
 	}
 
 	if status := C.Zhulong_engine_start(handle); status != C.Zhulong_OK {
-		C.Zhulong_engine_destroy(handle)
-		e.resetFailedStart()
+		e.destroyFailedStart(handle, false)
 		return mapNativeStatus("start", int32(status))
 	}
 
 	if policy != nil {
 		if err := applyDecodePolicy(handle, *policy); err != nil {
-			C.Zhulong_engine_stop(handle)
-			C.Zhulong_engine_destroy(handle)
-			e.resetFailedStart()
+			e.destroyFailedStart(handle, true)
 			return err
 		}
 	}
@@ -278,7 +284,10 @@ func (e *Engine) stopLocked() error {
 	handle := e.handle
 	e.mu.Unlock()
 
-	// 1. 中止所有私有探测任务
+	// 1. 先关闭探测登记入口，再中止所有私有探测任务（避免停机窗口内新登记的探测逃逸）
+	e.probesMu.Lock()
+	e.probesClosed = true
+	e.probesMu.Unlock()
 	for _, pCtx := range e.activeProbeContexts() {
 		pCtx.stop()
 	}
@@ -350,20 +359,17 @@ func (e *Engine) ConfigureDecode(policy DecodePolicy) error {
 
 // GetDecodeStats 查询原生解码器运行态统计。
 func (e *Engine) GetDecodeStats() (DecodeStats, error) {
-	e.handleMu.RLock()
-	defer e.handleMu.RUnlock()
-
-	e.mu.Lock()
-	handle := e.handle
-	running := e.running
-	e.mu.Unlock()
-
-	if !running || handle == nil {
-		return DecodeStats{}, ErrNotRunning
+	lease, release, err := e.borrowHandle(handleRequirement{
+		requireRunning: true,
+		deniedError:    ErrNotRunning,
+	})
+	if err != nil {
+		return DecodeStats{}, err
 	}
+	defer release()
 
 	var cStats C.Zhulong_decode_stats_t
-	if status := C.Zhulong_engine_get_decode_stats(handle, &cStats); status != C.Zhulong_OK {
+	if status := C.Zhulong_engine_get_decode_stats(lease.handle, &cStats); status != C.Zhulong_OK {
 		return DecodeStats{}, mapNativeStatus("get_decode_stats", int32(status))
 	}
 
@@ -602,6 +608,9 @@ func callAudioInfo(
 		capacity = audioInfoBufferBytes
 	}
 	buffer := C.malloc(C.size_t(capacity))
+	if buffer == nil {
+		return audioInfoResult{}, C.Zhulong_ERR_OUT_OF_MEMORY
+	}
 	defer C.free(buffer)
 
 	var result audioInfoResult
