@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/modules/person/internal/sqlcgen"
 	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 	"github.com/nikonikowuw/Zhulong/internal/platform/idutil"
 )

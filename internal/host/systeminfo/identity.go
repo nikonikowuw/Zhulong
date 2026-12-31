@@ -15,7 +15,7 @@ import (
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/host/systeminfo/internal/sqlcgen"
 )
 
 const (

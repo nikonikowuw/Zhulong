@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/modules/spatial/internal/sqlcgen"
 )
 
 // ErrMapNotFound reports an absent canvas map as a domain condition, so the

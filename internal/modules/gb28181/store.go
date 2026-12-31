@@ -12,7 +12,7 @@ import (
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/modules/gb28181/internal/sqlcgen"
 )
 
 // maxPasswordLength bounds the Digest secret before encryption, counted in

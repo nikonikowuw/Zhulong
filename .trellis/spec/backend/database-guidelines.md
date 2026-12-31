@@ -3,7 +3,8 @@
 > 版本化迁移（`pressly/goose/v3`）、`sqlc` + `database/sql`、连接 PRAGMA、时序索引与外键语义。**代码权威源**：
 >
 > - `internal/platform/database/{store,store_test,migrations,migrations_test,sql}.go`
-> - `internal/platform/database/migrations/`、`internal/platform/database/queries/`、`internal/platform/database/sqlcgen/`
+> - `internal/platform/database/migrations/`（全局唯一 schema 时间线）
+> - 各模块 `<module>/internal/sqlcgen/`（`queries.sql` + 生成代码，由 Go `internal/` 隔离）
 > - `sqlc.yaml`、`internal/modules/record/pagination_test.go`、`internal/platform/idutil/`
 
 ---
@@ -13,7 +14,7 @@
 - 使用 `github.com/pressly/goose/v3`（版本表 `goose_db_version`），**已交付迁移只读**，只能追加新迁移；同分支未交付迁移可就地改并重置开发库。
 - 编号从 `000001` 严格递增不复用（保留历史 `000026` 空号），每个迁移为单个 `00000N_name.sql` 文件，含 `-- +goose Up` / `-- +goose Down` 段（`Down` 逆序还原）；迁移失败**阻断启动**。
 - `migrations.go` 复用 `Store` 持有的 `*sql.DB`，**不得**调用 `provider.Close()`（否则会关掉调用方连接池）。
-- 改表后同步更新 `internal/platform/database/queries/*.sql`，运行 `sqlc generate`，确保 `sqlc diff` 为空。
+- 改表后同步更新对应模块的 `<module>/internal/sqlcgen/queries.sql`，运行 `sqlc generate`，确保 `sqlc diff` 为空。
 
 ---
 
@@ -47,7 +48,7 @@
 ## 4. `sqlc`、事务与参数化 SQL 约定
 
 - **领域 store 依赖 `database.SQLProvider`**：通过 `SQLDB() *sql.DB` 获取连接池；禁止在业务包直接依赖 `*sql.DB` 构造或恢复 GORM。
-- **静态 CRUD / Upsert / 聚合走 `sqlcgen`**：查询 SQL 放在 `internal/platform/database/queries/<domain>.sql`；`SELECT` 列顺序尽量与建表一致以复用生成的表结构体。
+- **静态 CRUD / Upsert / 聚合走 `sqlcgen`**：每个模块在 `<module>/internal/sqlcgen/queries.sql` 维护自有查询并生成到同目录（Go `internal/` 物理禁止跨模块直接 import）；`SELECT` 列顺序尽量与建表一致以复用生成的表结构体。
 - **复杂动态查询保留参数化 `database/sql`**：带可选多条件过滤、动态 CTE（如 `record` 的 `recognitionDedupCTE`）或 SQLite `sqlc` parser 不支持的语法（如 `LIKE ? ESCAPE '\'`），直接写参数化 `database/sql`，避免 `sqlc.narg` 破坏索引命中。
 - **SQLite `sqlc` 细节**：
   - `INSERT` 前在 Go 代码显式填充列默认值（如 `'{}'`、`'[]'`、`'local'`、`'rtsp'`）。

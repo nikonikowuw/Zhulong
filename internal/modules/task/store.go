@@ -9,7 +9,7 @@ import (
 
 	"github.com/nikonikowuw/Zhulong/internal/modules/task/schedule"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/modules/task/internal/sqlcgen"
 	"github.com/nikonikowuw/Zhulong/internal/platform/idutil"
 )
 

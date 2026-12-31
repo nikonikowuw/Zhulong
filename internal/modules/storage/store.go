@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/modules/storage/internal/sqlcgen"
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 	"go.uber.org/zap"
 )

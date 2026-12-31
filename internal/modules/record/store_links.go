@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/modules/record/internal/sqlcgen"
 )
 
 // GalleryFaceRef is the local identity behind one enrolled face, resolved from the

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/modules/audit/internal/sqlcgen"
 )
 
 // defaultListLimit caps queries that omit Limit, preventing unbounded full-table

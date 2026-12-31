@@ -8,7 +8,7 @@ import (
 
 	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/algo/catalog/internal/sqlcgen"
 )
 
 var _ algorunner.LifecycleStore = (*Store)(nil)

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/modules/asyncjob/internal/sqlcgen"
 	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 

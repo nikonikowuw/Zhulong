@@ -74,7 +74,7 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 
 - **不用 `AutoMigrate`。** 迁移走 `pressly/goose/v3`：Schema 变更 = 在 `internal/platform/database/migrations/`
   新增单个编号 SQL（`00000N_name.sql`，含 `-- +goose Up` / `-- +goose Down`）；已应用的迁移绝不修改，只追加。
-- 静态查询/写入走 `sqlc`（`internal/platform/database/queries/*.sql` → `sqlcgen/`）；动态筛选/CTE/带 `LIKE ? ESCAPE '\'`
+- 静态查询/写入走 `sqlc`（各模块 `<module>/internal/sqlcgen/queries.sql` → 同目录生成）；动态筛选/CTE/带 `LIKE ? ESCAPE '\'`
   查询保留参数化 `database/sql`。改完 SQL 执行 `sqlc generate`，`make go-check` 会跑 `sqlc diff`。
 - 领域 store 依赖 `database.SQLProvider` 接口，不是 `*sql.DB`（也已彻底移除 GORM）。
 

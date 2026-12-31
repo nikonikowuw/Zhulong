@@ -5,7 +5,7 @@ import (
 	"database/sql"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/algo/catalog/internal/sqlcgen"
 )
 
 // EvidenceCounts 汇总某算法产生的历史证据条数。

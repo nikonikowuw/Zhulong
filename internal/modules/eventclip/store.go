@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/modules/eventclip/internal/sqlcgen"
 )
 
 // EventClip represents a persisted row in the event_clips table.

@@ -2,9 +2,129 @@ version: "2"
 sql:
   - engine: "sqlite"
     schema: "internal/platform/database/migrations"
-    queries: "internal/platform/database/queries"
+    queries: "internal/algo/catalog/internal/sqlcgen/queries.sql"
     gen:
       go:
         package: "sqlcgen"
-        out: "internal/platform/database/sqlcgen"
+        out: "internal/algo/catalog/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/host/systeminfo/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/host/systeminfo/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/host/systemtime/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/host/systemtime/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/alertpush/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/alertpush/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/apitoken/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/apitoken/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/asyncjob/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/asyncjob/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/audit/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/audit/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/auth/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/auth/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/camera/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/camera/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/eventclip/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/eventclip/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/gb28181/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/gb28181/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/person/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/person/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/record/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/record/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/spatial/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/spatial/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/storage/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/storage/internal/sqlcgen"
+        emit_empty_slices: true
+  - engine: "sqlite"
+    schema: "internal/platform/database/migrations"
+    queries: "internal/modules/task/internal/sqlcgen/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/modules/task/internal/sqlcgen"
         emit_empty_slices: true
