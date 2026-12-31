@@ -31,6 +31,10 @@ type RetentionPolicy interface {
 
 // AlarmEvidenceStore is the record store view used by emergency reconciliation.
 type AlarmEvidenceStore interface {
+	EnqueueAlarmDeletes(context.Context, []string) (int64, error)
+	EnqueueClipDeletes(context.Context, []string) (int64, error)
+	ProcessPendingAlarmDeletes(context.Context, int) (int64, error)
+	ProcessPendingClipDeletes(context.Context, int, func(context.Context, []string) error) (int64, error)
 	DeleteAlarmsByIDs(context.Context, []string) (int64, error)
 	ExistingAlarmIDs(context.Context, []string) (map[string]bool, error)
 }
@@ -90,6 +94,8 @@ func (b *StorageRetentionBridge) AfterPrune(ctx context.Context, prunedUnitIDs [
 			zap.Int64("deleted_rows", deleted),
 		)
 	}
+	// 2b. 顺带重试历史遗留的紧急告警/片段删除任务（告警失败时不放行片段）。
+	b.drainPendingEmergencyDeletes(ctx)
 	// 3. 原有超期 TTL 对账。
 	if result, err := b.pruner.PruneNow(ctx); err != nil {
 		b.logger.Warn("reconcile perception records after storage cleanup failed", zap.Error(err))
@@ -102,39 +108,107 @@ func (b *StorageRetentionBridge) AfterPrune(ctx context.Context, prunedUnitIDs [
 }
 
 // AfterEmergencyAlarmPrune reconciles rows after Phase 3 emergency eviction.
-// If deleting alarm rows failed, clip reconciliation is skipped: the clip rows
-// may still reference evidence the alarm rows failed to release.
+// Both alarm and clip IDs are enqueued into the durable pending_media_deletes
+// outbox before deleting rows. If alarm deletion fails, clip reconciliation is
+// deferred in the outbox so clip rows are not released prematurely.
 func (b *StorageRetentionBridge) AfterEmergencyAlarmPrune(
 	ctx context.Context,
 	alarmIDs []string,
 	clipIDs []string,
 ) {
-	alarmDeleteFailed := false
+	alarmEnqueueFailed := false
 	if len(alarmIDs) > 0 {
-		deleted, err := b.store.DeleteAlarmsByIDs(ctx, alarmIDs)
-		if err != nil {
+		if _, err := b.store.EnqueueAlarmDeletes(ctx, alarmIDs); err != nil {
+			alarmEnqueueFailed = true
+			b.logger.Warn("enqueue pending alarm deletes failed; falling back to direct delete",
+				zap.Error(err),
+				zap.Strings("deleted_alarm_ids", alarmIDs),
+			)
+		}
+	}
+
+	clipEnqueueFailed := false
+	if len(clipIDs) > 0 {
+		if _, err := b.store.EnqueueClipDeletes(ctx, clipIDs); err != nil {
+			clipEnqueueFailed = true
+			b.logger.Warn("enqueue pending clip deletes failed; will try direct reconcile after alarms",
+				zap.Error(err),
+				zap.Strings("deleted_clip_ids", clipIDs),
+			)
+		}
+	}
+
+	alarmDeleteFailed := false
+	if alarmEnqueueFailed {
+		if deleted, err := b.store.DeleteAlarmsByIDs(ctx, alarmIDs); err != nil {
 			alarmDeleteFailed = true
 			b.logger.Error("delete emergency-evicted alarms failed",
 				zap.Error(err),
 				zap.Strings("deleted_alarm_ids", alarmIDs),
 			)
 		} else if deleted > 0 {
-			b.logger.Warn("deleted emergency-evicted alarm records",
+			b.logger.Warn("deleted emergency-evicted alarm records without durable outbox",
 				zap.Int64("deleted_rows", deleted),
 				zap.Int("requested_ids", len(alarmIDs)),
 			)
 		}
 	}
+
+	if !b.drainPendingEmergencyAlarms(ctx) {
+		alarmDeleteFailed = true
+	}
 	if alarmDeleteFailed {
 		return
 	}
-	if len(clipIDs) > 0 && b.reconcileClips != nil {
+
+	if clipEnqueueFailed && len(clipIDs) > 0 && b.reconcileClips != nil {
 		if err := b.reconcileClips(ctx, clipIDs); err != nil {
-			b.logger.Error("reconcile emergency-evicted event clips failed",
+			b.logger.Error("reconcile emergency-evicted event clips without durable outbox failed",
 				zap.Error(err),
 				zap.Strings("deleted_clip_ids", clipIDs),
 			)
 		}
+	}
+	b.drainPendingEmergencyClips(ctx)
+}
+
+func (b *StorageRetentionBridge) drainPendingEmergencyDeletes(ctx context.Context) {
+	if !b.drainPendingEmergencyAlarms(ctx) {
+		return
+	}
+	b.drainPendingEmergencyClips(ctx)
+}
+
+func (b *StorageRetentionBridge) drainPendingEmergencyAlarms(ctx context.Context) bool {
+	if b.store == nil {
+		return true
+	}
+	deleted, err := b.store.ProcessPendingAlarmDeletes(ctx, 0)
+	if err != nil {
+		b.logger.Error("process pending emergency alarm deletes failed", zap.Error(err))
+		return false
+	}
+	if deleted > 0 {
+		b.logger.Warn("deleted pending emergency-evicted alarm records",
+			zap.Int64("deleted_rows", deleted),
+		)
+	}
+	return true
+}
+
+func (b *StorageRetentionBridge) drainPendingEmergencyClips(ctx context.Context) {
+	if b.store == nil || b.reconcileClips == nil {
+		return
+	}
+	reconciled, err := b.store.ProcessPendingClipDeletes(ctx, 0, b.reconcileClips)
+	if err != nil {
+		b.logger.Error("process pending emergency clip deletes failed", zap.Error(err))
+		return
+	}
+	if reconciled > 0 {
+		b.logger.Info("reconciled pending emergency-evicted event clips",
+			zap.Int64("clip_ids", reconciled),
+		)
 	}
 }
 

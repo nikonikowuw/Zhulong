@@ -49,16 +49,76 @@ func (f *fakeRetentionPolicy) ProcessPendingSnapshotDeletes(_ context.Context, l
 }
 
 type fakeAlarmEvidenceStore struct {
-	deleteErr error
-	deleteN   int64
-	existing  map[string]bool
-	existErr  error
+	calls []string
 
-	deleteIDs  []string
-	existingID []string
+	enqueueAlarmErr error
+	enqueueClipErr  error
+	processAlarmErr error
+	processClipErr  error
+	deleteErr       error
+	deleteN         int64
+	existing        map[string]bool
+	existErr        error
+
+	enqueuedAlarmIDs []string
+	enqueuedClipIDs  []string
+	deleteIDs        []string
+	existingID       []string
+}
+
+func (f *fakeAlarmEvidenceStore) EnqueueAlarmDeletes(_ context.Context, ids []string) (int64, error) {
+	f.calls = append(f.calls, "enqueue_alarm")
+	if f.enqueueAlarmErr != nil {
+		return 0, f.enqueueAlarmErr
+	}
+	f.enqueuedAlarmIDs = append([]string(nil), ids...)
+	return int64(len(ids)), nil
+}
+
+func (f *fakeAlarmEvidenceStore) EnqueueClipDeletes(_ context.Context, ids []string) (int64, error) {
+	f.calls = append(f.calls, "enqueue_clip")
+	if f.enqueueClipErr != nil {
+		return 0, f.enqueueClipErr
+	}
+	f.enqueuedClipIDs = append([]string(nil), ids...)
+	return int64(len(ids)), nil
+}
+
+func (f *fakeAlarmEvidenceStore) ProcessPendingAlarmDeletes(context.Context, int) (int64, error) {
+	f.calls = append(f.calls, "drain_alarm")
+	if f.processAlarmErr != nil {
+		return 0, f.processAlarmErr
+	}
+	if len(f.enqueuedAlarmIDs) > 0 {
+		f.deleteIDs = append(f.deleteIDs, f.enqueuedAlarmIDs...)
+		f.enqueuedAlarmIDs = nil
+		return f.deleteN, nil
+	}
+	return 0, nil
+}
+
+func (f *fakeAlarmEvidenceStore) ProcessPendingClipDeletes(
+	ctx context.Context,
+	_ int,
+	reconcile func(context.Context, []string) error,
+) (int64, error) {
+	f.calls = append(f.calls, "drain_clip")
+	if f.processClipErr != nil {
+		return 0, f.processClipErr
+	}
+	if len(f.enqueuedClipIDs) == 0 || reconcile == nil {
+		return 0, nil
+	}
+	ids := append([]string(nil), f.enqueuedClipIDs...)
+	if err := reconcile(ctx, ids); err != nil {
+		return 0, err
+	}
+	f.enqueuedClipIDs = nil
+	return int64(len(ids)), nil
 }
 
 func (f *fakeAlarmEvidenceStore) DeleteAlarmsByIDs(_ context.Context, ids []string) (int64, error) {
+	f.calls = append(f.calls, "direct_alarm")
 	f.deleteIDs = append([]string(nil), ids...)
 	return f.deleteN, f.deleteErr
 }
@@ -188,6 +248,15 @@ func TestStorageRetentionBridgeEmergencyPrune(t *testing.T) {
 
 	bridge.AfterEmergencyAlarmPrune(context.Background(), []string{"alarm-1"}, []string{"clip-1", "clip-2"})
 
+	wantCalls := []string{"enqueue_alarm", "enqueue_clip", "drain_alarm", "drain_clip"}
+	if len(store.calls) != len(wantCalls) {
+		t.Fatalf("calls = %v, want %v", store.calls, wantCalls)
+	}
+	for i, want := range wantCalls {
+		if store.calls[i] != want {
+			t.Fatalf("calls = %v, want %v", store.calls, wantCalls)
+		}
+	}
 	if len(store.deleteIDs) != 1 || store.deleteIDs[0] != "alarm-1" {
 		t.Fatalf("deleted alarm IDs = %v", store.deleteIDs)
 	}
@@ -197,7 +266,7 @@ func TestStorageRetentionBridgeEmergencyPrune(t *testing.T) {
 }
 
 func TestStorageRetentionBridgeEmergencyPruneSkipsClipsWhenAlarmDeleteFails(t *testing.T) {
-	store := &fakeAlarmEvidenceStore{deleteErr: errors.New("delete failed")}
+	store := &fakeAlarmEvidenceStore{processAlarmErr: errors.New("delete failed")}
 	reconciled := false
 	bridge := newTestBridge(&fakeRetentionPolicy{}, store, func(context.Context, []string) error {
 		reconciled = true
@@ -208,6 +277,55 @@ func TestStorageRetentionBridgeEmergencyPruneSkipsClipsWhenAlarmDeleteFails(t *t
 
 	if reconciled {
 		t.Fatal("clip reconciliation must be skipped when alarm deletion failed")
+	}
+	if len(store.enqueuedClipIDs) != 1 || store.enqueuedClipIDs[0] != "clip-1" {
+		t.Fatalf("clip ID must stay queued in outbox, got %v", store.enqueuedClipIDs)
+	}
+}
+
+func TestStorageRetentionBridgeEmergencyPruneEnqueueFallback(t *testing.T) {
+	store := &fakeAlarmEvidenceStore{enqueueAlarmErr: errors.New("db busy"), deleteN: 1}
+	var reconciled []string
+	bridge := newTestBridge(&fakeRetentionPolicy{}, store, func(_ context.Context, ids []string) error {
+		reconciled = append(reconciled, ids...)
+		return nil
+	})
+
+	bridge.AfterEmergencyAlarmPrune(context.Background(), []string{"alarm-1"}, []string{"clip-1"})
+
+	wantCalls := []string{"enqueue_alarm", "enqueue_clip", "direct_alarm", "drain_alarm", "drain_clip"}
+	if len(store.calls) != len(wantCalls) {
+		t.Fatalf("calls = %v, want %v", store.calls, wantCalls)
+	}
+	for i, want := range wantCalls {
+		if store.calls[i] != want {
+			t.Fatalf("calls = %v, want %v", store.calls, wantCalls)
+		}
+	}
+	if len(reconciled) != 1 || reconciled[0] != "clip-1" {
+		t.Fatalf("reconciled = %v, want [clip-1]", reconciled)
+	}
+}
+
+func TestStorageRetentionBridgeAfterPruneDrainsPendingEmergencyDeletes(t *testing.T) {
+	store := &fakeAlarmEvidenceStore{
+		enqueuedAlarmIDs: []string{"alarm-stale"},
+		enqueuedClipIDs:  []string{"clip-stale"},
+		deleteN:          1,
+	}
+	var reconciled []string
+	bridge := newTestBridge(&fakeRetentionPolicy{}, store, func(_ context.Context, ids []string) error {
+		reconciled = append(reconciled, ids...)
+		return nil
+	})
+
+	bridge.AfterPrune(context.Background(), nil)
+
+	if len(store.deleteIDs) != 1 || store.deleteIDs[0] != "alarm-stale" {
+		t.Fatalf("deleted alarm IDs = %v, want [alarm-stale]", store.deleteIDs)
+	}
+	if len(reconciled) != 1 || reconciled[0] != "clip-stale" {
+		t.Fatalf("reconciled clip IDs = %v, want [clip-stale]", reconciled)
 	}
 }
 

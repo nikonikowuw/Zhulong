@@ -2671,3 +2671,191 @@ func TestMigration000040_AlertFilterEventTypeSymmetry(t *testing.T) {
 		}
 	}
 }
+
+func openMigrationTestDB(t *testing.T, name string) (*sql.DB, *migrate.Migrate) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), name)
+	dsn := fmt.Sprintf("%s?_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL", dbPath)
+	db, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		t.Fatalf("open sqlite3: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := db.Close(); closeErr != nil && !errors.Is(closeErr, sql.ErrConnDone) {
+			t.Errorf("db.Close: %v", closeErr)
+		}
+	})
+	dbDriver, err := migratesqlite3.WithInstance(db, &migratesqlite3.Config{})
+	if err != nil {
+		t.Fatalf("sqlite3 instance: %v", err)
+	}
+	srcDriver, err := iofs.New(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatalf("iofs driver: %v", err)
+	}
+	migrator, err := migrate.NewWithInstance("iofs", srcDriver, "sqlite3", dbDriver)
+	if err != nil {
+		t.Fatalf("migrator: %v", err)
+	}
+	t.Cleanup(func() {
+		srcErr, dbErr := migrator.Close()
+		if srcErr != nil {
+			t.Errorf("migrator source close: %v", srcErr)
+		}
+		if dbErr != nil {
+			t.Errorf("migrator db close: %v", dbErr)
+		}
+	})
+	return db, migrator
+}
+
+func TestMigration000041_AnalysisTasksCameraFKSymmetry(t *testing.T) {
+	db, migrator := openMigrationTestDB(t, "migration_symmetry_41.db")
+	if err := migrator.Migrate(40); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		t.Fatalf("migrator Migrate(40): %v", err)
+	}
+
+	stmts := []string{
+		`INSERT INTO cameras (id, name, enabled, revision) VALUES ('cam_live', 'Live Cam', 1, 1)`,
+		`INSERT INTO algorithms (id, name, version, task_type, category, target_arch, target_device, compute_cost)
+		 VALUES ('algo_1', 'Algo 1', '1.0.0', 'detection', 'general', 'x86_64', 'cpu', 10)`,
+		`INSERT INTO analysis_tasks (id, camera_id, enabled, name, crop_json)
+		 VALUES ('task_live', 'cam_live', 1, 'live-task', '{"x":0.1}')`,
+		`INSERT INTO analysis_tasks (id, camera_id, enabled, name, crop_json)
+		 VALUES ('task_orphan', 'cam_gone', 1, 'orphan-task', '{}')`,
+		`INSERT INTO task_algorithms (id, task_id, algorithm_id, enabled, sample_fps, config_json, region_config_json, schedule_json, clip_config_json)
+		 VALUES ('ta_live', 'task_live', 'algo_1', 1, 5, '{"a":1}', '{"r":2}', '{"s":3}', '{"c":4}')`,
+		`INSERT INTO task_algorithms (id, task_id, algorithm_id, enabled, sample_fps, config_json, region_config_json, schedule_json, clip_config_json)
+		 VALUES ('ta_orphan', 'task_orphan', 'algo_1', 1, 5, '{}', '{}', '{}', '{}')`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seed v40: %s: %v", stmt, err)
+		}
+	}
+
+	if err := migrator.Steps(1); err != nil {
+		t.Fatalf("apply 41: %v", err)
+	}
+
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM analysis_tasks`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("analysis_tasks count = (%d, %v), want (1, nil)", count, err)
+	}
+	var name, cropJSON string
+	if err := db.QueryRow(`SELECT name, crop_json FROM analysis_tasks WHERE id = 'task_live'`).Scan(&name, &cropJSON); err != nil {
+		t.Fatalf("query task_live: %v", err)
+	}
+	if name != "live-task" || cropJSON != `{"x":0.1}` {
+		t.Fatalf("task_live columns lost: name=%q crop_json=%q", name, cropJSON)
+	}
+
+	var cfgJSON, regJSON, schedJSON, clipJSON string
+	if err := db.QueryRow(`SELECT config_json, region_config_json, schedule_json, clip_config_json FROM task_algorithms WHERE id = 'ta_live'`).
+		Scan(&cfgJSON, &regJSON, &schedJSON, &clipJSON); err != nil {
+		t.Fatalf("query ta_live: %v", err)
+	}
+	if cfgJSON != `{"a":1}` || regJSON != `{"r":2}` || schedJSON != `{"s":3}` || clipJSON != `{"c":4}` {
+		t.Fatalf("task_algorithms columns lost: %q %q %q %q", cfgJSON, regJSON, schedJSON, clipJSON)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM task_algorithms WHERE id = 'ta_orphan'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("orphan task_algorithms should be purged, got (%d, %v)", count, err)
+	}
+
+	// Foreign key enforcement blocks inserting a task for a nonexistent camera.
+	if _, err := db.Exec(`INSERT INTO analysis_tasks (id, camera_id, enabled) VALUES ('task_bad', 'cam_missing', 1)`); err == nil {
+		t.Fatal("expected FK violation inserting analysis_tasks for missing camera")
+	}
+
+	// Deleting a camera cascades to analysis_tasks and task_algorithms.
+	if _, err := db.Exec(`INSERT INTO cameras (id, name, enabled, revision) VALUES ('cam_del', 'Del', 1, 1)`); err != nil {
+		t.Fatalf("insert cam_del: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO analysis_tasks (id, camera_id, enabled) VALUES ('task_del', 'cam_del', 1)`); err != nil {
+		t.Fatalf("insert task_del: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO task_algorithms (id, task_id, algorithm_id, enabled, sample_fps) VALUES ('ta_del', 'task_del', 'algo_1', 1, 5)`); err != nil {
+		t.Fatalf("insert ta_del: %v", err)
+	}
+	if _, err := db.Exec(`DELETE FROM cameras WHERE id = 'cam_del'`); err != nil {
+		t.Fatalf("delete cam_del: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM analysis_tasks WHERE id = 'task_del'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("expected task_del cascaded on camera delete, got (%d, %v)", count, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM task_algorithms WHERE id = 'ta_del'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("expected ta_del cascaded on camera delete, got (%d, %v)", count, err)
+	}
+
+	// Down removes FK while preserving surviving rows.
+	if err := migrator.Steps(-1); err != nil {
+		t.Fatalf("rollback 41: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM task_algorithms WHERE id = 'ta_live'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("ta_live must survive rollback 41, got (%d, %v)", count, err)
+	}
+	if _, err := db.Exec(`INSERT INTO analysis_tasks (id, camera_id, enabled) VALUES ('task_unconstrained', 'cam_absent', 1)`); err != nil {
+		t.Fatalf("expected unconstrained insert after rollback 41: %v", err)
+	}
+
+	// Re-up restores FK and purges the newly inserted orphan row.
+	if err := migrator.Steps(1); err != nil {
+		t.Fatalf("re-apply 41: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM analysis_tasks WHERE id = 'task_unconstrained'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("expected task_unconstrained purged on re-apply 41, got (%d, %v)", count, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM task_algorithms WHERE id = 'ta_live'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("ta_live must survive re-apply 41, got (%d, %v)", count, err)
+	}
+}
+
+func TestMigration000042_PendingMediaDeletesSymmetry(t *testing.T) {
+	db, migrator := openMigrationTestDB(t, "migration_symmetry_42.db")
+	if err := migrator.Migrate(41); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		t.Fatalf("migrator Migrate(41): %v", err)
+	}
+
+	if _, err := db.Exec(`INSERT INTO pending_snapshot_deletes (id, queued_at) VALUES ('snap_1', '2026-12-01 00:00:00')`); err != nil {
+		t.Fatalf("seed pending_snapshot_deletes: %v", err)
+	}
+
+	if err := migrator.Steps(1); err != nil {
+		t.Fatalf("apply 42: %v", err)
+	}
+
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pending_snapshot_deletes'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("pending_snapshot_deletes should be dropped, got (%d, %v)", count, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pending_media_deletes WHERE kind='snapshot' AND id='snap_1'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("snap_1 should be backfilled into pending_media_deletes, got (%d, %v)", count, err)
+	}
+
+	if _, err := db.Exec(`INSERT INTO pending_media_deletes (kind, id) VALUES ('alarm', 'alm_1'), ('clip', 'clip_1')`); err != nil {
+		t.Fatalf("insert alarm/clip kinds: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO pending_media_deletes (kind, id) VALUES ('bogus', 'bad_1')`); err == nil {
+		t.Fatal("expected CHECK constraint error for invalid kind")
+	}
+
+	if err := migrator.Steps(-1); err != nil {
+		t.Fatalf("rollback 42: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pending_media_deletes'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("pending_media_deletes should be dropped after rollback, got (%d, %v)", count, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pending_snapshot_deletes WHERE id='snap_1'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("snap_1 should be restored in pending_snapshot_deletes, got (%d, %v)", count, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pending_snapshot_deletes`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("only snapshot rows should be restored, got (%d, %v)", count, err)
+	}
+
+	if err := migrator.Steps(1); err != nil {
+		t.Fatalf("re-apply 42: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pending_media_deletes WHERE kind='snapshot' AND id='snap_1'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("snap_1 should be backfilled again after re-apply 42, got (%d, %v)", count, err)
+	}
+}

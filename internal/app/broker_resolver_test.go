@@ -87,6 +87,16 @@ func TestPublishRateUsesCrossPackageMax(t *testing.T) {
 		}
 	}
 
+	for _, camID := range []string{"cam_1", "cam_2"} {
+		if err := dbStore.DB().Exec(
+			`INSERT INTO cameras (id, name, enabled, revision, created_at, updated_at)
+			 VALUES (?, ?, 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+			camID, camID,
+		).Error; err != nil {
+			t.Fatalf("seed camera %s: %v", camID, err)
+		}
+	}
+
 	// Two algorithms configured on cam_1 with different sample rates.
 	tasks := []*task.Task{
 		{

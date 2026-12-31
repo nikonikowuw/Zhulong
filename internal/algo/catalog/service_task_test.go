@@ -262,6 +262,7 @@ func TestServiceTaskChangeRestartsPackageWithNewBrokerSet(t *testing.T) {
 
 	// 先建 camera1 的任务，再启动包 → 首轮应为 1 个 --broker
 	if err := dbStore.DB().Exec(`
+		INSERT INTO cameras (id, name, enabled, revision, created_at, updated_at) VALUES ('camera1', 'Camera 1', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 		INSERT INTO analysis_tasks (id, camera_id, enabled, created_at, updated_at) VALUES ('task_cam1', 'camera1', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 		INSERT INTO task_algorithms (id, task_id, algorithm_id, enabled, sample_fps, config_json, created_at, updated_at) VALUES ('sub_cam1', 'task_cam1', ?, 1, 5, '{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 	`, algo.ID).Error; err != nil {
@@ -279,6 +280,7 @@ func TestServiceTaskChangeRestartsPackageWithNewBrokerSet(t *testing.T) {
 
 	// 运行期新建 camera2 的任务 → 该包必须重启并实际带上 2 个 --broker
 	if err := dbStore.DB().Exec(`
+		INSERT INTO cameras (id, name, enabled, revision, created_at, updated_at) VALUES ('camera2', 'Camera 2', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 		INSERT INTO analysis_tasks (id, camera_id, enabled, created_at, updated_at) VALUES ('task_cam2', 'camera2', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 		INSERT INTO task_algorithms (id, task_id, algorithm_id, enabled, sample_fps, config_json, created_at, updated_at) VALUES ('sub_cam2', 'task_cam2', ?, 1, 5, '{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 	`, algo.ID).Error; err != nil {
@@ -376,6 +378,7 @@ func TestTaskDrivenLazyStartupAndTeardownLifecycle(t *testing.T) {
 
 	// Step 2: Dynamically add a task -> runner must auto-start
 	if err := dbStore.DB().Exec(`
+		INSERT INTO cameras (id, name, enabled, revision, created_at, updated_at) VALUES ('camera_lazy_1', 'Camera Lazy 1', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 		INSERT INTO analysis_tasks (id, camera_id, enabled, created_at, updated_at) VALUES ('task_lazy_1', 'camera_lazy_1', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 		INSERT INTO task_algorithms (id, task_id, algorithm_id, enabled, sample_fps, config_json, created_at, updated_at) VALUES ('sub_lazy_1', 'task_lazy_1', ?, 1, 5, '{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 	`, algo.ID).Error; err != nil {

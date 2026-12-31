@@ -20,12 +20,55 @@ func setupTestStore(t *testing.T) (*task.Store, *gorm.DB, func()) {
 	}
 
 	store := task.NewStore(dbStore)
+	// Seed cameras referenced by existing task unit tests so SQLite keeps
+	// PRAGMA foreign_keys=ON enabled across the entire suite.
+	seedTestCameras(t, dbStore.DB())
 	cleanup := func() {
 		if err := dbStore.Close(); err != nil {
 			t.Errorf("close test database: %v", err)
 		}
 	}
 	return store, dbStore.DB(), cleanup
+}
+
+func seedTestCameras(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ids := []string{
+		"cam_01", "cam_02", "cam_1", "cam_100", "cam_101", "cam_102",
+		"cam_2", "cam_200", "cam_3", "cam_300", "cam_4", "cam_456",
+		"cam_99", "cam_after_exhaust", "cam_algo_insert", "cam_algo_lookup",
+		"cam_algo_off", "cam_algo_update", "cam_alias", "cam_alpha",
+		"cam_apply", "cam_bad", "cam_bad_sched", "cam_beta", "cam_budget",
+		"cam_camel", "cam_cancel_1", "cam_clip", "cam_closed", "cam_conc",
+		"cam_conflict_a", "cam_conflict_b", "cam_cost_lookup", "cam_crop",
+		"cam_day", "cam_delete_fail", "cam_delete_fault", "cam_delete_race",
+		"cam_dup", "cam_dup_algo", "cam_empty_create", "cam_empty_region",
+		"cam_empty_save", "cam_empty_update", "cam_exhausted",
+		"cam_fault_budget", "cam_fault_insert", "cam_fault_new",
+		"cam_fault_owner", "cam_http_1", "cam_http_upsert", "cam_legacy_1", "cam_legacy_flat",
+		"cam_list_a", "cam_list_b", "cam_lookup", "cam_mixed", "cam_move_a",
+		"cam_move_b", "cam_multi", "cam_neg_fps", "cam_negative_fps",
+		"cam_night", "cam_no_algo_id", "cam_no_provider", "cam_no_region",
+		"cam_off", "cam_on", "cam_overlap", "cam_partial", "cam_probe",
+		"cam_prune", "cam_save", "cam_scan_fault", "cam_sched_1",
+		"cam_snake", "cam_sync", "cam_unknown_algo", "cam_update",
+		"cam_update_fault", "cam_x",
+	}
+	err := db.Transaction(func(tx *gorm.DB) error {
+		for _, id := range ids {
+			if err := tx.Exec(
+				`INSERT OR IGNORE INTO cameras (id, name, enabled, revision, created_at, updated_at)
+				 VALUES (?, ?, 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+				id, id,
+			).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed test cameras: %v", err)
+	}
 }
 
 func insertMockAlgorithm(

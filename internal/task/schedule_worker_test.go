@@ -45,6 +45,15 @@ func setupScheduleWorkerStore(t *testing.T) (*Store, *gorm.DB) {
 			t.Errorf("close test database: %v", err)
 		}
 	})
+	for _, camID := range []string{"cam_sched_1", "cam_cancel_1", "cam_bad_sched"} {
+		if err := dbStore.DB().Exec(
+			`INSERT INTO cameras (id, name, enabled, revision, created_at, updated_at)
+			 VALUES (?, ?, 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+			camID, camID,
+		).Error; err != nil {
+			t.Fatalf("seed camera %s: %v", camID, err)
+		}
+	}
 	return NewStore(dbStore), dbStore.DB()
 }
 

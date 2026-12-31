@@ -65,6 +65,34 @@ func TestStoreEmergencyAlarmHelpersAndDelete(t *testing.T) {
 	assertRecordRows(t, store, ids2, true, true, true)
 }
 
+func TestStoreReferencedClipIDsProtectsRecognitionClips(t *testing.T) {
+	store, dbStore, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	ids := seedRecordRows(t, store, "cam_01", time.Now().UTC())
+	if err := dbStore.DB().Exec(
+		`INSERT INTO event_clips (id, camera_id, path, status, started_at) VALUES (?, ?, ?, 'completed', ?)`,
+		"clip-rec-only", "cam_01", "recordings/cam_01/2026-11-04/evt-clip-rec-only.mp4", time.Now().UTC(),
+	).Error; err != nil {
+		t.Fatalf("insert clip: %v", err)
+	}
+	if err := dbStore.DB().Exec(
+		`UPDATE recognitions SET clip_id = ? WHERE id = ?`,
+		"clip-rec-only", ids.recID,
+	).Error; err != nil {
+		t.Fatalf("link recognition to clip: %v", err)
+	}
+
+	refs, err := store.ReferencedClipIDs(ctx, []string{"clip-rec-only"}, map[string]bool{ids.alarmID: true})
+	if err != nil {
+		t.Fatalf("ReferencedClipIDs: %v", err)
+	}
+	if !refs["clip-rec-only"] {
+		t.Fatal("expected clip referenced by recognition to remain protected even when alarms are excluded")
+	}
+}
+
 func TestStoreEmergencyAlarmHelpersBatchingAndEmptyClipIDs(t *testing.T) {
 	store, dbStore, cleanup := setupTestStore(t)
 	defer cleanup()

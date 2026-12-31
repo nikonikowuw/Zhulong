@@ -2,6 +2,7 @@ package record_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,8 +16,17 @@ import (
 func pendingCount(t *testing.T, dbStore interface{ DB() *gorm.DB }) int64 {
 	t.Helper()
 	var count int64
-	if err := dbStore.DB().Table("pending_snapshot_deletes").Count(&count).Error; err != nil {
+	if err := dbStore.DB().Table("pending_media_deletes").Where("kind = ?", record.PendingMediaDeleteSnapshot).Count(&count).Error; err != nil {
 		t.Fatalf("count pending: %v", err)
+	}
+	return count
+}
+
+func pendingKindCount(t *testing.T, dbStore interface{ DB() *gorm.DB }, kind string) int64 {
+	t.Helper()
+	var count int64
+	if err := dbStore.DB().Table("pending_media_deletes").Where("kind = ?", kind).Count(&count).Error; err != nil {
+		t.Fatalf("count pending %s: %v", kind, err)
 	}
 	return count
 }
@@ -203,5 +213,73 @@ func TestSnapshotStoreEnsureEvidenceLocks(t *testing.T) {
 
 	if _, err := store.EnsureEvidenceLocks(ctx, []string{"../escape.jpg"}); err == nil {
 		t.Fatal("path escaping the media root must be rejected")
+	}
+}
+
+func TestStorePendingAlarmAndClipDeletesOutbox(t *testing.T) {
+	store, dbStore, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	ids := seedRecordRows(t, store, "cam_01", time.Now().UTC())
+	if _, err := store.EnqueueAlarmDeletes(ctx, []string{ids.alarmID, ids.alarmID}); err != nil {
+		t.Fatalf("EnqueueAlarmDeletes: %v", err)
+	}
+	if _, err := store.EnqueueClipDeletes(ctx, []string{"clip-1", "clip-1"}); err != nil {
+		t.Fatalf("EnqueueClipDeletes: %v", err)
+	}
+	if got := pendingKindCount(t, dbStore, record.PendingMediaDeleteAlarm); got != 1 {
+		t.Fatalf("pending alarms = %d, want 1", got)
+	}
+	if got := pendingKindCount(t, dbStore, record.PendingMediaDeleteClip); got != 1 {
+		t.Fatalf("pending clips = %d, want 1", got)
+	}
+
+	// Canceled alarm processing leaves alarm row and outbox intact.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := store.ProcessPendingAlarmDeletes(canceled, 0); err == nil {
+		t.Fatal("expected canceled alarm drain to fail")
+	}
+	if got := pendingKindCount(t, dbStore, record.PendingMediaDeleteAlarm); got != 1 {
+		t.Fatalf("pending alarms after cancel = %d, want 1", got)
+	}
+	assertRecordRows(t, store, ids, true, true, true)
+
+	// Successful alarm drain deletes alarm row and clears alarm outbox without touching clip outbox.
+	if deleted, err := store.ProcessPendingAlarmDeletes(ctx, 0); err != nil || deleted != 1 {
+		t.Fatalf("ProcessPendingAlarmDeletes = (%d, %v), want (1, nil)", deleted, err)
+	}
+	if got := pendingKindCount(t, dbStore, record.PendingMediaDeleteAlarm); got != 0 {
+		t.Fatalf("pending alarms after drain = %d, want 0", got)
+	}
+	if got := pendingKindCount(t, dbStore, record.PendingMediaDeleteClip); got != 1 {
+		t.Fatalf("pending clips must remain untouched = %d, want 1", got)
+	}
+	assertRecordRows(t, store, ids, true, false, true)
+
+	// Failed clip reconcile keeps clip entry queued for retry.
+	wantErr := errors.New("reconcile failed")
+	if _, err := store.ProcessPendingClipDeletes(ctx, 0, func(context.Context, []string) error {
+		return wantErr
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("ProcessPendingClipDeletes err = %v, want %v", err, wantErr)
+	}
+	if got := pendingKindCount(t, dbStore, record.PendingMediaDeleteClip); got != 1 {
+		t.Fatalf("pending clips after failure = %d, want 1", got)
+	}
+
+	var reconciled []string
+	if count, err := store.ProcessPendingClipDeletes(ctx, 0, func(_ context.Context, clipIDs []string) error {
+		reconciled = append(reconciled, clipIDs...)
+		return nil
+	}); err != nil || count != 1 {
+		t.Fatalf("ProcessPendingClipDeletes retry = (%d, %v), want (1, nil)", count, err)
+	}
+	if len(reconciled) != 1 || reconciled[0] != "clip-1" {
+		t.Fatalf("reconciled = %v, want [clip-1]", reconciled)
+	}
+	if got := pendingKindCount(t, dbStore, record.PendingMediaDeleteClip); got != 0 {
+		t.Fatalf("pending clips after retry = %d, want 0", got)
 	}
 }

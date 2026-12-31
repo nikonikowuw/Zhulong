@@ -60,8 +60,11 @@ func TestServiceDeleteAlgorithmCleansUpTasks(t *testing.T) {
 		t.Fatalf("create algorithm failed: %v", err)
 	}
 
-	// 2. Create analysis tasks referencing this algorithm directly in DB
+	// 2. Seed cameras and analysis tasks referencing this algorithm directly in DB
 	if err := dbStore.DB().Exec(`
+		INSERT INTO cameras (id, name, enabled, revision, created_at, updated_at) VALUES
+			('cam_01', 'Camera 1', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+			('cam_02', 'Camera 2', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 		INSERT INTO analysis_tasks (id, camera_id, enabled, created_at, updated_at) VALUES 
 			('task_cam1', 'cam_01', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 			('task_cam2', 'cam_02', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
