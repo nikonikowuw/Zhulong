@@ -128,8 +128,7 @@ export default defineConfig(
   ...crossFeatureBoundaryConfigs,
   ...listPageBoundaryConfigs,
   {
-    // 共享层不得反向依赖业务特性。现有 3 处历史例外显式列在 ignores 中，
-    // 任何新增的反向导入都会立即报错；src/lib/i18n.ts 仅聚合静态 locale JSON。
+    // 共享层不得反向依赖业务特性（零例外）。src/lib/i18n.ts 仅聚合静态 locale JSON。
     files: [
       'src/components/**/*.{ts,tsx}',
       'src/hooks/**/*.{ts,tsx}',
@@ -137,13 +136,7 @@ export default defineConfig(
       'src/stores/**/*.{ts,tsx}',
       'src/lib/**/*.{ts,tsx}',
     ],
-    ignores: [
-      '**/*.test.{ts,tsx}',
-      'src/lib/i18n.ts',
-      'src/components/sign-out-dialog.tsx',
-      'src/components/layout/authenticated-layout.tsx',
-      'src/stores/auth-store.ts',
-    ],
+    ignores: ['**/*.test.{ts,tsx}', 'src/lib/i18n.ts'],
     rules: {
       'no-restricted-imports': [
         'error',

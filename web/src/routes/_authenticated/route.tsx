@@ -1,6 +1,7 @@
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
 import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
+import { RecordsExportJobIndicator } from '@/features/records/job-indicator'
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ location }) => {
@@ -22,5 +23,8 @@ export const Route = createFileRoute('/_authenticated')({
       }
     }
   },
-  component: AuthenticatedLayout,
+  // 导出任务不跟页面走：进度卡在路由装配层注入布局壳，跨路由可见
+  component: () => (
+    <AuthenticatedLayout overlay={<RecordsExportJobIndicator />} />
+  ),
 })

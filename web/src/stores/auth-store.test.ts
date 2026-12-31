@@ -1,6 +1,6 @@
 import { clearCookies } from '@/test-utils/cookies'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { authApi } from '@/features/auth/api/auth-api'
+import { authApi } from '@/lib/auth-api'
 
 async function importAuthStore() {
   const { useAuthStore } = await import('./auth-store')

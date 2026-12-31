@@ -6,13 +6,16 @@ import { SearchProvider } from '@/context/search-provider'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { AppSidebar } from '@/components/layout/app-sidebar'
 import { SkipToMain } from '@/components/skip-to-main'
-import { RecordsExportJobIndicator } from '@/features/records/job-indicator'
 
 type AuthenticatedLayoutProps = {
   children?: React.ReactNode
+  overlay?: React.ReactNode
 }
 
-export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
+export function AuthenticatedLayout({
+  children,
+  overlay,
+}: AuthenticatedLayoutProps) {
   const defaultOpen = getCookie('sidebar_state') !== 'false'
   return (
     <SearchProvider>
@@ -36,8 +39,8 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
           >
             {children ?? <Outlet />}
           </SidebarInset>
-          {/* 导出任务不跟页面走：进度卡挂在全局布局上，跨路由可见 */}
-          <RecordsExportJobIndicator />
+          {/* 全局浮层插槽由路由装配层注入，保持布局壳不反向依赖业务特性 */}
+          {overlay}
         </SidebarProvider>
       </LayoutProvider>
     </SearchProvider>
