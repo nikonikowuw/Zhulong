@@ -89,7 +89,7 @@ type auditOut struct {
 	AuditRoutes RouteRegistrar
 }
 
-func provideAudit(dbProvider database.DBProvider, logger *zap.Logger) auditOut {
+func provideAudit(dbProvider database.SQLProvider, logger *zap.Logger) auditOut {
 	store := audit.NewStore(dbProvider)
 	svc := audit.NewService(store, logger, audit.DefaultConfig())
 	handler := audithttp.NewHandler(svc, logger)
@@ -192,7 +192,7 @@ type systemInfoOut struct {
 	ProtectedRoutes RouteRegistrar
 }
 
-func provideSystemInfo(dbProvider database.DBProvider, logger *zap.Logger) systemInfoOut {
+func provideSystemInfo(dbProvider database.SQLProvider, logger *zap.Logger) systemInfoOut {
 	comp := systeminfo.NewSystemInfoComponents(dbProvider, logger)
 	return systemInfoOut{
 		Service:         comp.Service,
@@ -212,7 +212,7 @@ type asyncJobOut struct {
 }
 
 func provideAsyncJob(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	logger *zap.Logger,
 ) asyncJobOut {
 	comp := asyncjob.NewAsyncJobComponents(dbProvider, logger)

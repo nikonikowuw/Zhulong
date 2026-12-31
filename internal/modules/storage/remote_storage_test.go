@@ -17,7 +17,6 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 type testAESGCMCipher struct {
@@ -299,11 +298,15 @@ func TestRepository_S3SecretEncryptionAndPreservation(t *testing.T) {
 		t.Fatalf("expected encrypted data after save, got hasData=%v err=%v", hasData, err)
 	}
 
-	row, err := gorm.G[systemMetadataRow](dbStore.DB()).Where("key = ?", metadataKeyStorageConfig).First(ctx)
-	if err != nil {
+	var storedValue string
+	if err := dbStore.SQLDB().QueryRowContext(
+		ctx,
+		"SELECT value FROM system_metadata WHERE key = ?",
+		metadataKeyStorageConfig,
+	).Scan(&storedValue); err != nil {
 		t.Fatalf("query stored metadata row: %v", err)
 	}
-	if strings.Contains(row.Value, initialSecret) {
+	if strings.Contains(storedValue, initialSecret) {
 		t.Fatalf("plaintext secret must never be persisted in SQLite row")
 	}
 

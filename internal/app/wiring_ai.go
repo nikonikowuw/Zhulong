@@ -54,7 +54,7 @@ func newAlgorithmRuntime(dataDir string) algorunner.Runtime {
 }
 
 type algorithmParams struct {
-	DBProvider database.DBProvider
+	DBProvider database.SQLProvider
 	StreamHub  *camera.StreamHub
 	Engine     *engine.Engine
 	Config     Config

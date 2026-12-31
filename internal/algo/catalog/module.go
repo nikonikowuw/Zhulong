@@ -108,7 +108,7 @@ type AlgorithmComponents struct {
 // composition root and handed in, so tests can wire a different graph (static
 // verification, stub runner) without reaching into the built components.
 func NewAlgorithmComponents(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	rt algorunner.Runtime,
 	host HostPlatform,
 	logger *zap.Logger,

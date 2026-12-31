@@ -51,7 +51,7 @@ type SystemInfoComponents struct {
 }
 
 // NewSystemInfoComponents instantiates and wires systeminfo components.
-func NewSystemInfoComponents(dbProvider database.DBProvider, logger *zap.Logger) SystemInfoComponents {
+func NewSystemInfoComponents(dbProvider database.SQLProvider, logger *zap.Logger) SystemInfoComponents {
 	if logger == nil {
 		logger = zap.NewNop()
 	}

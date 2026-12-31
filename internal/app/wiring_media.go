@@ -154,7 +154,7 @@ type storageOut struct {
 }
 
 type storageParams struct {
-	DBProvider   database.DBProvider
+	DBProvider   database.SQLProvider
 	AuditService *audit.Service
 	Config       Config
 	CamCipher    *camera.LazyCipher

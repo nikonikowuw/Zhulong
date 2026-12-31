@@ -3,6 +3,7 @@ package systeminfo
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"regexp"
@@ -11,10 +12,10 @@ import (
 	"time"
 
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 )
 
 const (
@@ -56,68 +57,50 @@ const (
 // hazard.
 var deviceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-// systemSettingsRow is the GORM model for the singleton system_settings row.
-// Like every persistence model in this package it carries no json tags: the API
-// answers with *Response projections.
+// systemSettingsRow holds the singleton system_settings row.
 type systemSettingsRow struct {
-	ID           int64     `gorm:"column:id;primaryKey"`
-	DeviceID     string    `gorm:"column:device_id;type:text;not null;default:''"`
-	DeviceIDAuto bool      `gorm:"column:device_id_auto;not null;default:1"`
-	UpdatedAt    time.Time `gorm:"column:updated_at;not null"`
+	ID           int64
+	DeviceID     string
+	DeviceIDAuto bool
+	UpdatedAt    time.Time
 }
-
-// TableName pins the table name so a future struct rename cannot retarget it.
-func (systemSettingsRow) TableName() string { return "system_settings" }
 
 // identityStore is the persistence adapter for the singleton identity row.
 type identityStore struct {
-	db database.DBProvider
+	db database.SQLProvider
 }
 
-func newIdentityStore(db database.DBProvider) *identityStore {
+func newIdentityStore(db database.SQLProvider) *identityStore {
 	return &identityStore{db: db}
 }
 
 func (s *identityStore) Load(ctx context.Context) (systemSettingsRow, error) {
-	var row systemSettingsRow
-	err := s.db.DB().WithContext(ctx).
-		Where("id = ?", identitySingletonID).
-		Take(&row).Error
-	return row, err
+	sqlDB := s.db.SQLDB()
+	if sqlDB == nil {
+		return systemSettingsRow{}, database.ErrClosed
+	}
+	row, err := sqlcgen.New(sqlDB).GetSystemSettings(ctx)
+	if err != nil {
+		return systemSettingsRow{}, err
+	}
+	return systemSettingsRow{
+		ID:           row.ID,
+		DeviceID:     row.DeviceID,
+		DeviceIDAuto: row.DeviceIDAuto,
+		UpdatedAt:    row.UpdatedAt,
+	}, nil
 }
 
-// Save writes the singleton row.
-//
-// It deliberately uses a column map instead of Create+OnConflict: DeviceIDAuto
-// carries `default:1`, so GORM omits the zero value (false) from the INSERT and an
-// upsert would then copy the column default back over the operator's value — the
-// identity would silently stay "auto generated" forever.
+// Save upserts the singleton row explicitly so DeviceIDAuto=false is always persisted.
 func (s *identityStore) Save(ctx context.Context, deviceID string, auto bool) error {
-	now := time.Now().UTC()
-	return s.db.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		updates := map[string]any{
-			"device_id":      deviceID,
-			"device_id_auto": auto,
-			"updated_at":     now,
-		}
-		res := tx.Model(&systemSettingsRow{}).
-			Where("id = ?", identitySingletonID).
-			Updates(updates)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected > 0 {
-			return nil
-		}
-		// The migration seeds the row, so this only runs against a database whose
-		// seed was deleted by hand; insert explicitly rather than upserting.
-		return tx.Exec(
-			`INSERT INTO system_settings (id, device_id, device_id_auto, updated_at) VALUES (?, ?, ?, ?)`,
-			identitySingletonID,
-			deviceID,
-			auto,
-			now,
-		).Error
+	sqlDB := s.db.SQLDB()
+	if sqlDB == nil {
+		return database.ErrClosed
+	}
+	return sqlcgen.New(sqlDB).UpsertSystemSettings(ctx, sqlcgen.UpsertSystemSettingsParams{
+		DeviceID:     deviceID,
+		DeviceIDAuto: auto,
+		UpdatedAt:    time.Now().UTC(),
 	})
 }
 
@@ -144,7 +127,7 @@ type IdentityService struct {
 
 // NewIdentityService constructs the identity service without touching the database;
 // the row is read (and the fallback generated) in Start.
-func NewIdentityService(db database.DBProvider, logger *zap.Logger) *IdentityService {
+func NewIdentityService(db database.SQLProvider, logger *zap.Logger) *IdentityService {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
@@ -165,7 +148,7 @@ func (s *IdentityService) Start(ctx context.Context) error {
 
 	row, err := s.store.Load(ctx)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return s.regenerate(ctx)
 		}
 		return err

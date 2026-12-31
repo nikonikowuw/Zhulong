@@ -45,9 +45,9 @@ func New(config Config) (application *App, err error) {
 		return nil, err
 	}
 
-	auditComp := provideAudit(dbComp.Provider, logRes.Logger)
+	auditComp := provideAudit(dbComp.SQLProvider, logRes.Logger)
 	authComp := provideAuth(config, dbComp.SQLProvider, logRes.Logger)
-	asyncJobsComp := provideAsyncJob(dbComp.Provider, logRes.Logger)
+	asyncJobsComp := provideAsyncJob(dbComp.SQLProvider, logRes.Logger)
 
 	cameraComp, err := provideCamera(cameraParams{
 		Config:       config,
@@ -71,10 +71,10 @@ func New(config Config) (application *App, err error) {
 
 	networkComp := provideNetwork(config, logRes.Logger)
 	sysTimeComp := provideSystemTime(dbComp.SQLProvider, auditComp.Service, logRes.Logger)
-	sysInfoComp := provideSystemInfo(dbComp.Provider, logRes.Logger)
+	sysInfoComp := provideSystemInfo(dbComp.SQLProvider, logRes.Logger)
 
 	storageComp, err := provideStorage(storageParams{
-		DBProvider:   dbComp.Provider,
+		DBProvider:   dbComp.SQLProvider,
 		AuditService: auditComp.Service,
 		Config:       config,
 		CamCipher:    cameraComp.Cipher,
@@ -95,7 +95,7 @@ func New(config Config) (application *App, err error) {
 	taskStore := provideTaskStore(dbComp.Provider)
 
 	algorithmComp, err := provideAlgorithm(algorithmParams{
-		DBProvider: dbComp.Provider,
+		DBProvider: dbComp.SQLProvider,
 		StreamHub:  cameraComp.StreamHub,
 		Engine:     engineComp.Engine,
 		Config:     config,

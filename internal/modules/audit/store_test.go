@@ -2,13 +2,13 @@ package audit
 
 import (
 	"context"
+	"database/sql"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 func setupTestStore(t *testing.T) *Store {
@@ -402,7 +402,7 @@ func TestStoreClearAllPreservesSelfAudit(t *testing.T) {
 
 type mockNilDBProvider struct{}
 
-func (mockNilDBProvider) DB() *gorm.DB { return nil }
+func (mockNilDBProvider) SQLDB() *sql.DB { return nil }
 
 // unconfiguredStore names one way a store can have no usable database.
 type unconfiguredStore struct {

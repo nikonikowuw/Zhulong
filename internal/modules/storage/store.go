@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,10 +10,9 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -49,32 +49,21 @@ type storedStorageRecord struct {
 	S3SecretCiphertext string `json:"s3SecretCiphertext,omitempty"`
 }
 
-type systemMetadataRow struct {
-	Key       string    `gorm:"primaryKey;column:key"`
-	Value     string    `gorm:"column:value"`
-	CreatedAt time.Time `gorm:"column:created_at"`
-	UpdatedAt time.Time `gorm:"column:updated_at"`
-}
-
-func (systemMetadataRow) TableName() string {
-	return "system_metadata"
-}
-
 type repositoryImpl struct {
-	dbProvider database.DBProvider
+	dbProvider database.SQLProvider
 	cipher     SecretCipher
 	logger     *zap.Logger
 }
 
 // NewRepository creates a new persistence repository for storage settings.
-func NewRepository(dbProvider database.DBProvider, logger *zap.Logger) Repository {
+func NewRepository(dbProvider database.SQLProvider, logger *zap.Logger) Repository {
 	return NewRepositoryWithCipher(dbProvider, nil, logger)
 }
 
 // NewRepositoryWithCipher creates a storage repository capable of encrypting and
 // decrypting remote backend credentials via cipher.
 func NewRepositoryWithCipher(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	cipher SecretCipher,
 	logger *zap.Logger,
 ) Repository {
@@ -89,28 +78,28 @@ func NewRepositoryWithCipher(
 	}
 }
 
-func (r *repositoryImpl) db(ctx context.Context) (*gorm.DB, error) {
+func (r *repositoryImpl) db() (*sql.DB, error) {
 	if r.dbProvider == nil {
 		return nil, errors.New("database provider is nil")
 	}
-	db := r.dbProvider.DB()
+	db := r.dbProvider.SQLDB()
 	if db == nil {
 		return nil, errors.New("database is not ready")
 	}
-	return db.WithContext(ctx), nil
+	return db, nil
 }
 
 // GetConfig retrieves the current storage configuration, falling back to defaults
 // when no row exists yet.
 func (r *repositoryImpl) GetConfig(ctx context.Context) (*StorageConfig, error) {
-	db, err := r.db(ctx)
+	db, err := r.db()
 	if err != nil {
 		return nil, err
 	}
 
-	row, err := gorm.G[systemMetadataRow](db).Where("key = ?", metadataKeyStorageConfig).First(ctx)
+	row, err := sqlcgen.New(db).GetSystemMetadata(ctx, metadataKeyStorageConfig)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return defaultConfig(), nil
 		}
 
@@ -139,7 +128,7 @@ func (r *repositoryImpl) UpdateConfig(ctx context.Context, cfg StorageConfig) (*
 		return nil, err
 	}
 
-	db, err := r.db(ctx)
+	db, err := r.db()
 	if err != nil {
 		return nil, err
 	}
@@ -166,20 +155,12 @@ func (r *repositoryImpl) UpdateConfig(ctx context.Context, cfg StorageConfig) (*
 	}
 
 	now := time.Now().UTC()
-	row := systemMetadataRow{
+	err = sqlcgen.New(db).UpsertSystemMetadata(ctx, sqlcgen.UpsertSystemMetadataParams{
 		Key:       metadataKeyStorageConfig,
 		Value:     string(data),
 		CreatedAt: now,
 		UpdatedAt: now,
-	}
-
-	err = gorm.G[systemMetadataRow](db, clause.OnConflict{
-		Columns: []clause.Column{{Name: "key"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"value":      row.Value,
-			"updated_at": row.UpdatedAt,
-		}),
-	}).Create(ctx, &row)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("upsert storage_config metadata: %w", err)
 	}
@@ -190,7 +171,7 @@ func (r *repositoryImpl) UpdateConfig(ctx context.Context, cfg StorageConfig) (*
 // HasExistingEncryptedData reports whether storage_config currently holds an
 // encrypted S3 credential so camera.key is never silently regenerated over it.
 func (r *repositoryImpl) HasExistingEncryptedData(ctx context.Context) (bool, error) {
-	db, err := r.db(ctx)
+	db, err := r.db()
 	if err != nil {
 		return false, err
 	}
@@ -203,7 +184,7 @@ func (r *repositoryImpl) HasExistingEncryptedData(ctx context.Context) (bool, er
 
 // GetDecryptedS3Config resolves and decrypts the persisted S3 configuration.
 func (r *repositoryImpl) GetDecryptedS3Config(ctx context.Context) (*filestore.S3Config, error) {
-	db, err := r.db(ctx)
+	db, err := r.db()
 	if err != nil {
 		return nil, err
 	}
@@ -245,11 +226,11 @@ func (r *repositoryImpl) GetDecryptedS3Config(ctx context.Context) (*filestore.S
 
 func (r *repositoryImpl) loadStoredRecord(
 	ctx context.Context,
-	db *gorm.DB,
+	db *sql.DB,
 ) (*storedStorageRecord, error) {
-	row, err := gorm.G[systemMetadataRow](db).Where("key = ?", metadataKeyStorageConfig).First(ctx)
+	row, err := sqlcgen.New(db).GetSystemMetadata(ctx, metadataKeyStorageConfig)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("query storage_config metadata: %w", err)

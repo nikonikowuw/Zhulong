@@ -11,7 +11,7 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 
-func newTestIdentityDB(t *testing.T) database.DBProvider {
+func newTestIdentityDB(t *testing.T) database.SQLProvider {
 	t.Helper()
 	dbStore := database.New(t.TempDir(), zaptest.NewLogger(t))
 	if err := dbStore.OpenAndMigrate(context.Background()); err != nil {

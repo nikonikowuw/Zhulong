@@ -24,7 +24,7 @@ type AsyncJobComponents struct {
 
 // NewAsyncJobComponents constructs all asyncjob domain singletons.
 func NewAsyncJobComponents(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	logger *zap.Logger,
 ) *AsyncJobComponents {
 	store := NewStore(dbProvider)

@@ -61,7 +61,7 @@ type StorageComponents struct {
 
 // NewStorageComponents instantiates and wires media storage components.
 func NewStorageComponents(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	auditor SystemEventRecorder,
 	logger *zap.Logger,
 ) StorageComponents {
@@ -76,7 +76,7 @@ func NewStorageComponents(
 // NewStorageComponentsWithCipher instantiates storage components with credential
 // encryption support for remote backends.
 func NewStorageComponentsWithCipher(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	cipher SecretCipher,
 	auditor SystemEventRecorder,
 	logger *zap.Logger,

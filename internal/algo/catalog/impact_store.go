@@ -2,8 +2,10 @@ package algorithm
 
 import (
 	"context"
+	"database/sql"
 
-	"gorm.io/gorm"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 )
 
 // EvidenceCounts 汇总某算法产生的历史证据条数。
@@ -18,25 +20,11 @@ type EvidenceCounts struct {
 // 走 task_algorithms JOIN analysis_tasks，只取 camera_id：不加载整行实体，
 // 避免把任务配置 JSON 这类大字段拉进内存。
 func (s *Store) ListCameraIDsByAlgorithm(ctx context.Context, algorithmID string) ([]string, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-
-	var ids []string
-	err = db.Table("task_algorithms").
-		Select("DISTINCT analysis_tasks.camera_id").
-		Joins("JOIN analysis_tasks ON analysis_tasks.id = task_algorithms.task_id").
-		Where("task_algorithms.algorithm_id = ?", algorithmID).
-		Order("analysis_tasks.camera_id").
-		Pluck("analysis_tasks.camera_id", &ids).Error
-	if err != nil {
-		return nil, err
-	}
-	if ids == nil {
-		ids = []string{}
-	}
-	return ids, nil
+	return sqlcgen.New(db).ListCameraIDsByAlgorithm(ctx, algorithmID)
 }
 
 // CountEvidenceByAlgorithm 统计该算法产生的感知记录条数。
@@ -49,25 +37,25 @@ func (s *Store) ListCameraIDsByAlgorithm(ctx context.Context, algorithmID string
 // 「识别 100 条 / 告警 99 条」这种数字自相矛盾。
 func (s *Store) CountEvidenceByAlgorithm(ctx context.Context, algorithmID string) (EvidenceCounts, error) {
 	var counts EvidenceCounts
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return counts, err
 	}
 
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Table("recognitions").
-			Where("algorithm_id = ?", algorithmID).
-			Count(&counts.Recognitions).Error; err != nil {
-			return err
+	algID := sql.NullString{String: algorithmID, Valid: true}
+	err = database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		var qErr error
+		counts.Recognitions, qErr = q.CountRecognitionsByAlgorithm(ctx, algID)
+		if qErr != nil {
+			return qErr
 		}
-		if err := tx.Table("alarms").
-			Where("algorithm_id = ?", algorithmID).
-			Count(&counts.Alarms).Error; err != nil {
-			return err
+		counts.Alarms, qErr = q.CountAlarmsByAlgorithm(ctx, algID)
+		if qErr != nil {
+			return qErr
 		}
-		return tx.Table("captures").
-			Where("algorithm_id = ?", algorithmID).
-			Count(&counts.Captures).Error
+		counts.Captures, qErr = q.CountCapturesByAlgorithm(ctx, algID)
+		return qErr
 	})
 	return counts, err
 }
