@@ -159,40 +159,8 @@ func (a *alertGalleryMediaAdapter) PresignMediaURL(
 	if !strings.EqualFold(strings.TrimSpace(a.deliveryMode.DeliveryMode(ctx)), "redirect") {
 		return "", false, nil
 	}
-	presigner, ok := a.store.(filestore.Presigner)
-	if !ok {
-		return "", false, nil
-	}
-	if capable, ok := a.store.(filestore.PresignCapable); ok && !capable.SupportsPresign() {
-		return "", false, nil
-	}
-	if spoolCheck, ok := a.store.(interface {
-		ExistsInSpool(context.Context, string) (bool, error)
-	}); ok {
-		if inSpool, spoolErr := spoolCheck.ExistsInSpool(ctx, cleanKey); spoolErr == nil && inSpool {
-			return "", false, nil
-		}
-	}
-	if primaryCheck, ok := a.store.(interface {
-		ExistsInPrimary(context.Context, string) (bool, error)
-	}); ok {
-		inPrimary, primaryErr := primaryCheck.ExistsInPrimary(ctx, cleanKey)
-		if primaryErr != nil {
-			return "", false, primaryErr
-		}
-		if !inPrimary {
-			return "", false, nil
-		}
-	}
 	if ttl <= 0 || ttl > a.defaultTTL {
 		ttl = a.defaultTTL
 	}
-	urlStr, err := presigner.PresignGet(ctx, cleanKey, ttl)
-	if err != nil {
-		if filestore.IsPresignUnsupported(err) {
-			return "", false, nil
-		}
-		return "", false, err
-	}
-	return urlStr, true, nil
+	return filestore.PresignPrimaryGet(ctx, a.store, cleanKey, ttl)
 }

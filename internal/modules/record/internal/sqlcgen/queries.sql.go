@@ -177,6 +177,39 @@ func (q *Queries) ClearRecognitionSnapshotPaths(ctx context.Context, id string) 
 	return err
 }
 
+const countLocalAlarms = `-- name: CountLocalAlarms :one
+SELECT COUNT(*) FROM alarms WHERE storage_backend = 'local'
+`
+
+func (q *Queries) CountLocalAlarms(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLocalAlarms)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countLocalCaptures = `-- name: CountLocalCaptures :one
+SELECT COUNT(*) FROM captures WHERE storage_backend = 'local'
+`
+
+func (q *Queries) CountLocalCaptures(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLocalCaptures)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countLocalRecognitions = `-- name: CountLocalRecognitions :one
+SELECT COUNT(*) FROM recognitions WHERE storage_backend = 'local'
+`
+
+func (q *Queries) CountLocalRecognitions(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLocalRecognitions)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createAlarm = `-- name: CreateAlarm :exec
 INSERT INTO alarms (
     id, camera_id, algorithm_id, algorithm_name, algorithm_version,
@@ -885,20 +918,22 @@ func (q *Queries) ListDistinctTargetTypes(ctx context.Context) ([]string, error)
 }
 
 const listLocalAlarms = `-- name: ListLocalAlarms :many
-SELECT id, image_path, crop_path
+SELECT id, image_path, crop_path, captured_at
 FROM alarms
 WHERE storage_backend = 'local'
 ORDER BY captured_at ASC, id ASC
+LIMIT ?
 `
 
 type ListLocalAlarmsRow struct {
-	ID        string
-	ImagePath string
-	CropPath  string
+	ID         string
+	ImagePath  string
+	CropPath   string
+	CapturedAt time.Time
 }
 
-func (q *Queries) ListLocalAlarms(ctx context.Context) ([]ListLocalAlarmsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listLocalAlarms)
+func (q *Queries) ListLocalAlarms(ctx context.Context, limit int64) ([]ListLocalAlarmsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLocalAlarms, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -906,7 +941,68 @@ func (q *Queries) ListLocalAlarms(ctx context.Context) ([]ListLocalAlarmsRow, er
 	items := []ListLocalAlarmsRow{}
 	for rows.Next() {
 		var i ListLocalAlarmsRow
-		if err := rows.Scan(&i.ID, &i.ImagePath, &i.CropPath); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ImagePath,
+			&i.CropPath,
+			&i.CapturedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLocalAlarmsAfter = `-- name: ListLocalAlarmsAfter :many
+SELECT id, image_path, crop_path, captured_at
+FROM alarms
+WHERE storage_backend = 'local'
+  AND (captured_at > ? OR (captured_at = ? AND id > ?))
+ORDER BY captured_at ASC, id ASC
+LIMIT ?
+`
+
+type ListLocalAlarmsAfterParams struct {
+	CapturedAt   time.Time
+	CapturedAt_2 time.Time
+	ID           string
+	Limit        int64
+}
+
+type ListLocalAlarmsAfterRow struct {
+	ID         string
+	ImagePath  string
+	CropPath   string
+	CapturedAt time.Time
+}
+
+func (q *Queries) ListLocalAlarmsAfter(ctx context.Context, arg ListLocalAlarmsAfterParams) ([]ListLocalAlarmsAfterRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLocalAlarmsAfter,
+		arg.CapturedAt,
+		arg.CapturedAt_2,
+		arg.ID,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLocalAlarmsAfterRow{}
+	for rows.Next() {
+		var i ListLocalAlarmsAfterRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ImagePath,
+			&i.CropPath,
+			&i.CapturedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -921,20 +1017,22 @@ func (q *Queries) ListLocalAlarms(ctx context.Context) ([]ListLocalAlarmsRow, er
 }
 
 const listLocalCaptures = `-- name: ListLocalCaptures :many
-SELECT id, image_path, crop_path
+SELECT id, image_path, crop_path, captured_at
 FROM captures
 WHERE storage_backend = 'local'
 ORDER BY captured_at ASC, id ASC
+LIMIT ?
 `
 
 type ListLocalCapturesRow struct {
-	ID        string
-	ImagePath string
-	CropPath  string
+	ID         string
+	ImagePath  string
+	CropPath   string
+	CapturedAt time.Time
 }
 
-func (q *Queries) ListLocalCaptures(ctx context.Context) ([]ListLocalCapturesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listLocalCaptures)
+func (q *Queries) ListLocalCaptures(ctx context.Context, limit int64) ([]ListLocalCapturesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLocalCaptures, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -942,7 +1040,68 @@ func (q *Queries) ListLocalCaptures(ctx context.Context) ([]ListLocalCapturesRow
 	items := []ListLocalCapturesRow{}
 	for rows.Next() {
 		var i ListLocalCapturesRow
-		if err := rows.Scan(&i.ID, &i.ImagePath, &i.CropPath); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ImagePath,
+			&i.CropPath,
+			&i.CapturedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLocalCapturesAfter = `-- name: ListLocalCapturesAfter :many
+SELECT id, image_path, crop_path, captured_at
+FROM captures
+WHERE storage_backend = 'local'
+  AND (captured_at > ? OR (captured_at = ? AND id > ?))
+ORDER BY captured_at ASC, id ASC
+LIMIT ?
+`
+
+type ListLocalCapturesAfterParams struct {
+	CapturedAt   time.Time
+	CapturedAt_2 time.Time
+	ID           string
+	Limit        int64
+}
+
+type ListLocalCapturesAfterRow struct {
+	ID         string
+	ImagePath  string
+	CropPath   string
+	CapturedAt time.Time
+}
+
+func (q *Queries) ListLocalCapturesAfter(ctx context.Context, arg ListLocalCapturesAfterParams) ([]ListLocalCapturesAfterRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLocalCapturesAfter,
+		arg.CapturedAt,
+		arg.CapturedAt_2,
+		arg.ID,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLocalCapturesAfterRow{}
+	for rows.Next() {
+		var i ListLocalCapturesAfterRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ImagePath,
+			&i.CropPath,
+			&i.CapturedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -957,20 +1116,22 @@ func (q *Queries) ListLocalCaptures(ctx context.Context) ([]ListLocalCapturesRow
 }
 
 const listLocalRecognitions = `-- name: ListLocalRecognitions :many
-SELECT id, image_path, face_image_path
+SELECT id, image_path, face_image_path, captured_at
 FROM recognitions
 WHERE storage_backend = 'local'
 ORDER BY captured_at ASC, id ASC
+LIMIT ?
 `
 
 type ListLocalRecognitionsRow struct {
 	ID            string
 	ImagePath     string
 	FaceImagePath string
+	CapturedAt    time.Time
 }
 
-func (q *Queries) ListLocalRecognitions(ctx context.Context) ([]ListLocalRecognitionsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listLocalRecognitions)
+func (q *Queries) ListLocalRecognitions(ctx context.Context, limit int64) ([]ListLocalRecognitionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLocalRecognitions, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -978,7 +1139,68 @@ func (q *Queries) ListLocalRecognitions(ctx context.Context) ([]ListLocalRecogni
 	items := []ListLocalRecognitionsRow{}
 	for rows.Next() {
 		var i ListLocalRecognitionsRow
-		if err := rows.Scan(&i.ID, &i.ImagePath, &i.FaceImagePath); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ImagePath,
+			&i.FaceImagePath,
+			&i.CapturedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLocalRecognitionsAfter = `-- name: ListLocalRecognitionsAfter :many
+SELECT id, image_path, face_image_path, captured_at
+FROM recognitions
+WHERE storage_backend = 'local'
+  AND (captured_at > ? OR (captured_at = ? AND id > ?))
+ORDER BY captured_at ASC, id ASC
+LIMIT ?
+`
+
+type ListLocalRecognitionsAfterParams struct {
+	CapturedAt   time.Time
+	CapturedAt_2 time.Time
+	ID           string
+	Limit        int64
+}
+
+type ListLocalRecognitionsAfterRow struct {
+	ID            string
+	ImagePath     string
+	FaceImagePath string
+	CapturedAt    time.Time
+}
+
+func (q *Queries) ListLocalRecognitionsAfter(ctx context.Context, arg ListLocalRecognitionsAfterParams) ([]ListLocalRecognitionsAfterRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLocalRecognitionsAfter,
+		arg.CapturedAt,
+		arg.CapturedAt_2,
+		arg.ID,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLocalRecognitionsAfterRow{}
+	for rows.Next() {
+		var i ListLocalRecognitionsAfterRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ImagePath,
+			&i.FaceImagePath,
+			&i.CapturedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

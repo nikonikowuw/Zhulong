@@ -5,11 +5,12 @@ import (
 	"fmt"
 )
 
-// MigrationAssetStore lists unmigrated local assets for one domain's tables and
+// MigrationAssetStore streams unmigrated local assets for one domain's tables and
 // commits backend transitions once their remote object keys are verified.
 type MigrationAssetStore interface {
 	Tables() []string
-	ListLocalAssets(ctx context.Context) ([]MigrationAsset, error)
+	CountLocalAssets(ctx context.Context) (int, error)
+	WalkLocalAssets(ctx context.Context, batchSize int, fn func([]MigrationAsset) error) error
 	MarkAssetMigrated(ctx context.Context, asset MigrationAsset, backend string) error
 }
 
@@ -55,16 +56,32 @@ func (s *compositeMigrationSource) NamespaceRoots() map[string]string {
 	return out
 }
 
-func (s *compositeMigrationSource) ListLocalAssets(ctx context.Context) ([]MigrationAsset, error) {
-	assets := make([]MigrationAsset, 0)
+func (s *compositeMigrationSource) CountLocalAssets(ctx context.Context) (int, error) {
+	total := 0
 	for _, store := range s.stores {
-		part, err := store.ListLocalAssets(ctx)
+		n, err := store.CountLocalAssets(ctx)
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
-		assets = append(assets, part...)
+		total += n
 	}
-	return assets, nil
+	return total, nil
+}
+
+func (s *compositeMigrationSource) WalkLocalAssets(
+	ctx context.Context,
+	batchSize int,
+	fn func([]MigrationAsset) error,
+) error {
+	if batchSize <= 0 {
+		batchSize = defaultMigrationBatchSize
+	}
+	for _, store := range s.stores {
+		if err := store.WalkLocalAssets(ctx, batchSize, fn); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *compositeMigrationSource) MarkAssetMigrated(ctx context.Context, asset MigrationAsset) error {

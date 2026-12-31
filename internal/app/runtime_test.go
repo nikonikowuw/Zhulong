@@ -1770,3 +1770,47 @@ func TestStartStagesAbortsOnCancelledContext(t *testing.T) {
 		t.Fatalf("database.open must not run after context cancellation: %v", events.snapshot())
 	}
 }
+
+type closeTrackingLogSink struct {
+	closed          bool
+	healthErr       error
+	lost            uint64
+	writeAfterClose int
+}
+
+func (s *closeTrackingLogSink) Prepare() error          { return nil }
+func (s *closeTrackingLogSink) Sync() error             { return nil }
+func (s *closeTrackingLogSink) Health() (error, uint64) { return s.healthErr, s.lost }
+func (s *closeTrackingLogSink) Close() error            { s.closed = true; return nil }
+func (s *closeTrackingLogSink) Write(p []byte) (int, error) {
+	if s.closed {
+		s.writeAfterClose++
+		return 0, errors.New("file log sink is closed")
+	}
+	return len(p), nil
+}
+
+func TestCloseLogSinkDoesNotWriteAfterClose(t *testing.T) {
+	sink := &closeTrackingLogSink{
+		healthErr: errors.New("disk full"),
+		lost:      4,
+	}
+	logger := zap.New(zapcore.NewCore(
+		zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig()),
+		sink,
+		zapcore.DebugLevel,
+	))
+	rt := &lifecycleRuntime{
+		logger:  logger,
+		logSink: sink,
+	}
+	if err := rt.closeLogSink(); err != nil {
+		t.Fatalf("closeLogSink() unexpected error = %v", err)
+	}
+	if !sink.closed {
+		t.Fatal("expected sink to be closed")
+	}
+	if sink.writeAfterClose != 0 {
+		t.Fatalf("closeLogSink wrote %d time(s) to an already-closed sink", sink.writeAfterClose)
+	}
+}

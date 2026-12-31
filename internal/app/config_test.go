@@ -87,6 +87,11 @@ func TestParseSessionTTL(t *testing.T) {
 		{name: "days float", raw: "0.5d", want: 12 * time.Hour},
 		{name: "days invalid", raw: "abcd", wantErr: true},
 		{name: "days negative", raw: "-2d", wantErr: true},
+		{name: "days NaN", raw: "NaNd", wantErr: true},
+		{name: "days Inf", raw: "Infd", wantErr: true},
+		{name: "days +Inf", raw: "+Infd", wantErr: true},
+		{name: "days max safe integer", raw: "106751d", want: 106751 * 24 * time.Hour},
+		{name: "days overflow", raw: "106752d", wantErr: true},
 	}
 
 	for _, tc := range tests {
@@ -174,6 +179,24 @@ func TestValidateAlertPushConfig(t *testing.T) {
 			rawBaseURL:  "https://10.0.0.12:8000/a b",
 			rawTTL:      "24h",
 			wantErrPart: "whitespace",
+		},
+		{
+			name:        "query string rejected",
+			rawBaseURL:  "http://10.0.0.12:8000?foo=bar",
+			rawTTL:      "24h",
+			wantErrPart: "query or fragment",
+		},
+		{
+			name:        "trailing question mark rejected",
+			rawBaseURL:  "http://10.0.0.12:8000?",
+			rawTTL:      "24h",
+			wantErrPart: "query or fragment",
+		},
+		{
+			name:        "fragment rejected",
+			rawBaseURL:  "http://10.0.0.12:8000#frag",
+			rawTTL:      "24h",
+			wantErrPart: "query or fragment",
 		},
 		{
 			name:        "TTL below min rejected",

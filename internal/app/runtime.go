@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"syscall"
 
 	"github.com/nikonikowuw/Zhulong/internal/engine/nativelog"
@@ -497,10 +498,17 @@ func (r *lifecycleRuntime) closeLogSink() error {
 	// recording video into a failed unit for its service manager, and systemd would
 	// answer that with a restart loop.
 	if sinkErr, lost := sink.Health(); sinkErr != nil || lost > 0 {
-		r.logger.Warn("application log sink was degraded",
-			zap.Uint64("dropped_records", lost),
-			zap.Error(sinkErr),
-		)
+		// Write directly to stderr because sink.Close() above already closed the
+		// primary log destination; logging through r.logger would fail with
+		// errLogSinkClosed and drop the degradation details.
+		if _, err := fmt.Fprintf(
+			os.Stderr,
+			"zhulong: application log sink was degraded (dropped_records=%d): %v\n",
+			lost,
+			sinkErr,
+		); err != nil {
+			// Intentionally ignored: diagnostic stderr write failure is non-actionable.
+		}
 	}
 	if closeErr != nil {
 		return fmt.Errorf("close application log sink: %w", closeErr)

@@ -14,8 +14,19 @@ type stubMigrationAssetStore struct {
 
 func (s *stubMigrationAssetStore) Tables() []string { return s.tables }
 
-func (s *stubMigrationAssetStore) ListLocalAssets(context.Context) ([]MigrationAsset, error) {
-	return s.assets, nil
+func (s *stubMigrationAssetStore) CountLocalAssets(context.Context) (int, error) {
+	return len(s.assets), nil
+}
+
+func (s *stubMigrationAssetStore) WalkLocalAssets(
+	_ context.Context,
+	_ int,
+	fn func([]MigrationAsset) error,
+) error {
+	if len(s.assets) == 0 {
+		return nil
+	}
+	return fn(s.assets)
 }
 
 func (s *stubMigrationAssetStore) MarkAssetMigrated(_ context.Context, asset MigrationAsset, backend string) error {
@@ -40,9 +51,19 @@ func TestCompositeMigrationSource_RoutesAndIsolatesRoots(t *testing.T) {
 		t.Fatalf("NamespaceRoots leaked mutable map: got %q", got)
 	}
 
-	assets, err := src.ListLocalAssets(context.Background())
+	total, err := src.CountLocalAssets(context.Background())
 	if err != nil {
-		t.Fatalf("ListLocalAssets: %v", err)
+		t.Fatalf("CountLocalAssets: %v", err)
+	}
+	if total != 2 {
+		t.Fatalf("expected count 2, got %d", total)
+	}
+	var assets []MigrationAsset
+	if err := src.WalkLocalAssets(context.Background(), 10, func(batch []MigrationAsset) error {
+		assets = append(assets, batch...)
+		return nil
+	}); err != nil {
+		t.Fatalf("WalkLocalAssets: %v", err)
 	}
 	if len(assets) != 2 {
 		t.Fatalf("expected 2 assets, got %+v", assets)

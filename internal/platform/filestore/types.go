@@ -227,6 +227,54 @@ func IsUnavailable(err error) bool {
 	return errors.As(err, &appErr) && appErr != nil && appErr.Code == "MEDIA_ROOT_UNAVAILABLE"
 }
 
+// PresignPrimaryGet generates a presigned GET URL for key when store supports
+// presigning and the object resides in primary storage (not buffered in spool).
+// It returns ("", false, nil) when the caller should fall back to proxying.
+func PresignPrimaryGet(
+	ctx context.Context,
+	store Store,
+	key string,
+	ttl time.Duration,
+) (string, bool, error) {
+	if store == nil {
+		return "", false, nil
+	}
+	presigner, ok := store.(Presigner)
+	if !ok {
+		return "", false, nil
+	}
+	if capable, ok := store.(PresignCapable); ok && !capable.SupportsPresign() {
+		return "", false, nil
+	}
+	if spoolCheck, ok := store.(interface {
+		ExistsInSpool(context.Context, string) (bool, error)
+	}); ok {
+		inSpool, spoolErr := spoolCheck.ExistsInSpool(ctx, key)
+		if spoolErr != nil || inSpool {
+			return "", false, nil
+		}
+	}
+	if primaryCheck, ok := store.(interface {
+		ExistsInPrimary(context.Context, string) (bool, error)
+	}); ok {
+		inPrimary, primaryErr := primaryCheck.ExistsInPrimary(ctx, key)
+		if primaryErr != nil {
+			return "", false, primaryErr
+		}
+		if !inPrimary {
+			return "", false, nil
+		}
+	}
+	urlStr, err := presigner.PresignGet(ctx, key, ttl)
+	if err != nil {
+		if IsPresignUnsupported(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return urlStr, true, nil
+}
+
 // IsPresignUnsupported reports whether err indicates presigned URLs are unsupported
 // by the active storage backend.
 func IsPresignUnsupported(err error) bool {

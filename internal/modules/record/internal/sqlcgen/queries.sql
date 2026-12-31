@@ -139,23 +139,59 @@ WHERE storage_backend = ? AND captured_at < ?
 ORDER BY captured_at ASC, id ASC
 LIMIT ?;
 
+-- name: CountLocalRecognitions :one
+SELECT COUNT(*) FROM recognitions WHERE storage_backend = 'local';
+
+-- name: CountLocalCaptures :one
+SELECT COUNT(*) FROM captures WHERE storage_backend = 'local';
+
+-- name: CountLocalAlarms :one
+SELECT COUNT(*) FROM alarms WHERE storage_backend = 'local';
+
 -- name: ListLocalRecognitions :many
-SELECT id, image_path, face_image_path
+SELECT id, image_path, face_image_path, captured_at
 FROM recognitions
 WHERE storage_backend = 'local'
-ORDER BY captured_at ASC, id ASC;
+ORDER BY captured_at ASC, id ASC
+LIMIT ?;
+
+-- name: ListLocalRecognitionsAfter :many
+SELECT id, image_path, face_image_path, captured_at
+FROM recognitions
+WHERE storage_backend = 'local'
+  AND (captured_at > ? OR (captured_at = ? AND id > ?))
+ORDER BY captured_at ASC, id ASC
+LIMIT ?;
 
 -- name: ListLocalCaptures :many
-SELECT id, image_path, crop_path
+SELECT id, image_path, crop_path, captured_at
 FROM captures
 WHERE storage_backend = 'local'
-ORDER BY captured_at ASC, id ASC;
+ORDER BY captured_at ASC, id ASC
+LIMIT ?;
+
+-- name: ListLocalCapturesAfter :many
+SELECT id, image_path, crop_path, captured_at
+FROM captures
+WHERE storage_backend = 'local'
+  AND (captured_at > ? OR (captured_at = ? AND id > ?))
+ORDER BY captured_at ASC, id ASC
+LIMIT ?;
 
 -- name: ListLocalAlarms :many
-SELECT id, image_path, crop_path
+SELECT id, image_path, crop_path, captured_at
 FROM alarms
 WHERE storage_backend = 'local'
-ORDER BY captured_at ASC, id ASC;
+ORDER BY captured_at ASC, id ASC
+LIMIT ?;
+
+-- name: ListLocalAlarmsAfter :many
+SELECT id, image_path, crop_path, captured_at
+FROM alarms
+WHERE storage_backend = 'local'
+  AND (captured_at > ? OR (captured_at = ? AND id > ?))
+ORDER BY captured_at ASC, id ASC
+LIMIT ?;
 
 -- name: MarkRecognitionSnapshotMigrated :exec
 UPDATE recognitions SET storage_backend = ? WHERE id = ? AND storage_backend = 'local';

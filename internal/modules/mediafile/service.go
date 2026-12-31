@@ -165,56 +165,27 @@ func (s *Service) presignMedia(
 		return "", false, err
 	}
 
-	presigner, ok := store.(filestore.Presigner)
-	if !ok {
-		return "", false, nil
-	}
-	if capable, ok := store.(filestore.PresignCapable); ok && !capable.SupportsPresign() {
-		return "", false, nil
-	}
-
-	if spoolCheck, hasSpoolCheck := store.(interface {
-		ExistsInSpool(context.Context, string) (bool, error)
-	}); hasSpoolCheck {
-		if inSpool, spoolErr := spoolCheck.ExistsInSpool(ctx, cleanKey); spoolErr == nil && inSpool {
-			return "", false, nil
-		}
-	}
-
-	if checker, hasPrimaryCheck := store.(interface {
+	if _, hasPrimaryCheck := store.(interface {
 		ExistsInPrimary(context.Context, string) (bool, error)
-	}); hasPrimaryCheck {
-		inPrimary, primaryErr := checker.ExistsInPrimary(ctx, cleanKey)
-		if primaryErr != nil {
-			return "", false, primaryErr
-		}
-		if !inPrimary {
-			// Object may still reside on local fallback or be completely absent;
-			// let OpenContent stream fallback or produce the canonical 404 envelope.
-			return "", false, nil
-		}
-	} else if failIfMissingEverywhere {
-		exists, existsErr := store.Exists(ctx, cleanKey)
-		if existsErr != nil {
-			return "", false, existsErr
-		}
-		if !exists {
-			return "", false, apperr.NotFound(
-				"MEDIA_ENTRY_NOT_FOUND",
-				"Media entry not found",
-				filestore.ErrNotFound,
-			)
+	}); !hasPrimaryCheck && failIfMissingEverywhere {
+		if presigner, ok := store.(filestore.Presigner); ok && presigner != nil {
+			if capable, ok := store.(filestore.PresignCapable); !ok || capable.SupportsPresign() {
+				exists, existsErr := store.Exists(ctx, cleanKey)
+				if existsErr != nil {
+					return "", false, existsErr
+				}
+				if !exists {
+					return "", false, apperr.NotFound(
+						"MEDIA_ENTRY_NOT_FOUND",
+						"Media entry not found",
+						filestore.ErrNotFound,
+					)
+				}
+			}
 		}
 	}
 
-	urlStr, err := presigner.PresignGet(ctx, cleanKey, ttl)
-	if err != nil {
-		if filestore.IsPresignUnsupported(err) {
-			return "", false, nil
-		}
-		return "", false, err
-	}
-	return urlStr, true, nil
+	return filestore.PresignPrimaryGet(ctx, store, cleanKey, ttl)
 }
 
 // GetRootInfo reports active backend health, device identity, and logical namespace readiness.

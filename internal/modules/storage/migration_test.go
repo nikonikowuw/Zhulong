@@ -32,12 +32,34 @@ func (s *stubMigrationSource) NamespaceRoots() map[string]string {
 	return out
 }
 
-func (s *stubMigrationSource) ListLocalAssets(_ context.Context) ([]MigrationAsset, error) {
+func (s *stubMigrationSource) CountLocalAssets(_ context.Context) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]MigrationAsset, len(s.assets))
-	copy(out, s.assets)
-	return out, nil
+	return len(s.assets), nil
+}
+
+func (s *stubMigrationSource) WalkLocalAssets(
+	_ context.Context,
+	batchSize int,
+	fn func([]MigrationAsset) error,
+) error {
+	s.mu.Lock()
+	all := make([]MigrationAsset, len(s.assets))
+	copy(all, s.assets)
+	s.mu.Unlock()
+	if batchSize <= 0 || batchSize >= len(all) {
+		if len(all) == 0 {
+			return nil
+		}
+		return fn(all)
+	}
+	for i := 0; i < len(all); i += batchSize {
+		end := min(i+batchSize, len(all))
+		if err := fn(all[i:end]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *stubMigrationSource) MarkAssetMigrated(_ context.Context, asset MigrationAsset) error {

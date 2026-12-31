@@ -27,11 +27,15 @@ type MigrationAsset struct {
 	IsClip bool
 }
 
+// defaultMigrationBatchSize bounds how many database rows migration holds in memory at once.
+const defaultMigrationBatchSize = 500
+
 // MigrationSource lists unmigrated local database records and commits backend
 // transitions once all object keys exist in the remote store.
 type MigrationSource interface {
 	NamespaceRoots() map[string]string
-	ListLocalAssets(ctx context.Context) ([]MigrationAsset, error)
+	CountLocalAssets(ctx context.Context) (int, error)
+	WalkLocalAssets(ctx context.Context, batchSize int, fn func([]MigrationAsset) error) error
 	MarkAssetMigrated(ctx context.Context, asset MigrationAsset) error
 }
 
@@ -208,12 +212,10 @@ func (s *Service) ExecuteMigrationJob(
 		}
 	}()
 
-	assets, err := source.ListLocalAssets(ctx)
+	total, err := source.CountLocalAssets(ctx)
 	if err != nil {
-		return migrationFailed(fmt.Errorf("list local media assets: %w", err))
+		return migrationFailed(fmt.Errorf("count local media assets: %w", err))
 	}
-
-	total := len(assets)
 	s.reportMigrationProgress(ctx, updater, asyncjob.ProgressUpdate{
 		Stage:  asyncjob.StageProcessing,
 		Status: asyncjob.StatusProcessing,
@@ -227,15 +229,29 @@ func (s *Service) ExecuteMigrationJob(
 		return nil
 	}
 
-	processed, succeeded, failed := s.runMigrationLoop(ctx, migrationLoopInput{
-		stores:      stores,
-		source:      source,
-		assets:      assets,
-		deleteLocal: meta.DeleteLocal,
-		updater:     updater,
+	processed := 0
+	succeeded := 0
+	failed := 0
+	walkErr := source.WalkLocalAssets(ctx, defaultMigrationBatchSize, func(batch []MigrationAsset) error {
+		bp, bs, bf := s.runMigrationLoop(ctx, migrationLoopInput{
+			stores:      stores,
+			source:      source,
+			assets:      batch,
+			total:       total,
+			processed:   processed,
+			succeeded:   succeeded,
+			failed:      failed,
+			deleteLocal: meta.DeleteLocal,
+			updater:     updater,
+		})
+		processed, succeeded, failed = bp, bs, bf
+		return ctx.Err()
 	})
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if walkErr != nil {
+		return migrationFailed(fmt.Errorf("list local media assets: %w", walkErr))
 	}
 
 	s.reportMigrationProgress(ctx, updater, asyncjob.ProgressUpdate{
@@ -253,15 +269,19 @@ type migrationLoopInput struct {
 	stores      migrationStores
 	source      MigrationSource
 	assets      []MigrationAsset
+	total       int
+	processed   int
+	succeeded   int
+	failed      int
 	deleteLocal bool
 	updater     asyncjob.ProgressUpdater
 }
 
 func (s *Service) runMigrationLoop(ctx context.Context, in migrationLoopInput) (int, int, int) {
-	total := len(in.assets)
-	processed := 0
-	succeeded := 0
-	failed := 0
+	total := in.total
+	processed := in.processed
+	succeeded := in.succeeded
+	failed := in.failed
 
 	for _, asset := range in.assets {
 		if ctx.Err() != nil {

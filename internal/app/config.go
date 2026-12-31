@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"strconv"
@@ -127,6 +128,12 @@ func ValidateAlertPushConfig(rawBaseURL, rawTTL string) (string, time.Duration, 
 				rawBaseURL,
 			)
 		}
+		if strings.ContainsAny(trimmed, "?#") {
+			return "", 0, fmt.Errorf(
+				"alertpush.public_base_url %q must not contain query or fragment",
+				rawBaseURL,
+			)
+		}
 		parsed, err := url.Parse(trimmed)
 		if err != nil {
 			return "", 0, fmt.Errorf("invalid alertpush.public_base_url %q: %w", rawBaseURL, err)
@@ -231,10 +238,11 @@ func ParseSessionTTL(raw string) (time.Duration, error) {
 	if strings.HasSuffix(raw, "d") {
 		daysStr := strings.TrimSuffix(raw, "d")
 		days, err := strconv.ParseFloat(daysStr, 64)
-		if err != nil || days <= 0 {
+		ns := days * 24 * float64(time.Hour)
+		if err != nil || math.IsNaN(ns) || math.IsInf(ns, 0) || ns <= 0 || ns >= float64(math.MaxInt64) {
 			return 0, fmt.Errorf("invalid session_ttl %q: must be a positive duration", raw)
 		}
-		return time.Duration(days * 24 * float64(time.Hour)), nil
+		return time.Duration(ns), nil
 	}
 
 	d, err := time.ParseDuration(raw)

@@ -126,10 +126,10 @@ func (s recordRemoteSnapshotSource) ListExpiredSnapshotUnits(
 	before time.Time,
 	limit int,
 ) ([]storage.RemotePruneUnit, error) {
-	if s.store == nil {
+	if s.store == nil || limit <= 0 {
 		return nil, nil
 	}
-	units := make([]storage.RemotePruneUnit, 0)
+	units := make([]storage.RemotePruneUnit, 0, limit)
 	recs, err := s.store.ListRemoteRecognitions(ctx, backend, &before, limit)
 	if err != nil {
 		return nil, err
@@ -146,7 +146,11 @@ func (s recordRemoteSnapshotSource) ListExpiredSnapshotUnits(
 			CreatedAt:  r.CapturedAt,
 		})
 	}
-	caps, err := s.store.ListRemoteCaptures(ctx, backend, &before, limit)
+	remaining := limit - len(units)
+	if remaining <= 0 {
+		return units, nil
+	}
+	caps, err := s.store.ListRemoteCaptures(ctx, backend, &before, remaining)
 	if err != nil {
 		return nil, err
 	}
@@ -253,36 +257,119 @@ func (a recordMigrationAdapter) Tables() []string {
 	return []string{"recognitions", "captures", "alarms"}
 }
 
-func (a recordMigrationAdapter) ListLocalAssets(ctx context.Context) ([]storage.MigrationAsset, error) {
-	assets := make([]storage.MigrationAsset, 0)
-	recs, err := a.store.ListLocalRecognitions(ctx)
-	if err != nil {
-		return nil, err
+func (a recordMigrationAdapter) CountLocalAssets(ctx context.Context) (int, error) {
+	return a.store.CountLocalSnapshots(ctx)
+}
+
+func (a recordMigrationAdapter) WalkLocalAssets(
+	ctx context.Context,
+	batchSize int,
+	fn func([]storage.MigrationAsset) error,
+) error {
+	if err := walkCursorBatches(
+		batchSize,
+		func(afterAt *time.Time, afterID string, limit int) ([]storage.MigrationAsset, *time.Time, string, int, error) {
+			rows, err := a.store.ListLocalRecognitionsAfter(ctx, afterAt, afterID, limit)
+			if err != nil {
+				return nil, nil, "", 0, err
+			}
+			assets := make([]storage.MigrationAsset, 0, len(rows))
+			for _, r := range rows {
+				if keys := filestore.NormalizeObjectKeys(filestore.NamespaceSnapshots, r.ImagePath, r.FaceImagePath); len(keys) > 0 {
+					assets = append(assets, storage.MigrationAsset{Table: "recognitions", ID: r.ID, Keys: keys})
+				}
+			}
+			var nextAt *time.Time
+			nextID := ""
+			if len(rows) > 0 {
+				t := rows[len(rows)-1].CapturedAt
+				nextAt = &t
+				nextID = rows[len(rows)-1].ID
+			}
+			return assets, nextAt, nextID, len(rows), nil
+		},
+		fn,
+	); err != nil {
+		return err
 	}
-	for _, r := range recs {
-		if keys := filestore.NormalizeObjectKeys(filestore.NamespaceSnapshots, r.ImagePath, r.FaceImagePath); len(keys) > 0 {
-			assets = append(assets, storage.MigrationAsset{Table: "recognitions", ID: r.ID, Keys: keys})
+	if err := walkCursorBatches(
+		batchSize,
+		func(afterAt *time.Time, afterID string, limit int) ([]storage.MigrationAsset, *time.Time, string, int, error) {
+			rows, err := a.store.ListLocalCapturesAfter(ctx, afterAt, afterID, limit)
+			if err != nil {
+				return nil, nil, "", 0, err
+			}
+			assets := make([]storage.MigrationAsset, 0, len(rows))
+			for _, c := range rows {
+				if keys := filestore.NormalizeObjectKeys(filestore.NamespaceSnapshots, c.ImagePath, c.CropPath); len(keys) > 0 {
+					assets = append(assets, storage.MigrationAsset{Table: "captures", ID: c.ID, Keys: keys})
+				}
+			}
+			var nextAt *time.Time
+			nextID := ""
+			if len(rows) > 0 {
+				t := rows[len(rows)-1].CapturedAt
+				nextAt = &t
+				nextID = rows[len(rows)-1].ID
+			}
+			return assets, nextAt, nextID, len(rows), nil
+		},
+		fn,
+	); err != nil {
+		return err
+	}
+	return walkCursorBatches(
+		batchSize,
+		func(afterAt *time.Time, afterID string, limit int) ([]storage.MigrationAsset, *time.Time, string, int, error) {
+			rows, err := a.store.ListLocalAlarmsAfter(ctx, afterAt, afterID, limit)
+			if err != nil {
+				return nil, nil, "", 0, err
+			}
+			assets := make([]storage.MigrationAsset, 0, len(rows))
+			for _, al := range rows {
+				if keys := filestore.NormalizeObjectKeys(filestore.NamespaceSnapshots, al.ImagePath, al.CropPath); len(keys) > 0 {
+					assets = append(assets, storage.MigrationAsset{Table: "alarms", ID: al.ID, Keys: keys})
+				}
+			}
+			var nextAt *time.Time
+			nextID := ""
+			if len(rows) > 0 {
+				t := rows[len(rows)-1].CapturedAt
+				nextAt = &t
+				nextID = rows[len(rows)-1].ID
+			}
+			return assets, nextAt, nextID, len(rows), nil
+		},
+		fn,
+	)
+}
+
+func walkCursorBatches(
+	batchSize int,
+	fetch func(afterAt *time.Time, afterID string, limit int) ([]storage.MigrationAsset, *time.Time, string, int, error),
+	fn func([]storage.MigrationAsset) error,
+) error {
+	if batchSize <= 0 {
+		batchSize = 500
+	}
+	var afterAt *time.Time
+	afterID := ""
+	for {
+		batch, nextAt, nextID, rawCount, err := fetch(afterAt, afterID, batchSize)
+		if err != nil {
+			return err
 		}
-	}
-	caps, err := a.store.ListLocalCaptures(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range caps {
-		if keys := filestore.NormalizeObjectKeys(filestore.NamespaceSnapshots, c.ImagePath, c.CropPath); len(keys) > 0 {
-			assets = append(assets, storage.MigrationAsset{Table: "captures", ID: c.ID, Keys: keys})
+		if len(batch) > 0 {
+			if err := fn(batch); err != nil {
+				return err
+			}
 		}
-	}
-	alarms, err := a.store.ListLocalAlarms(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, al := range alarms {
-		if keys := filestore.NormalizeObjectKeys(filestore.NamespaceSnapshots, al.ImagePath, al.CropPath); len(keys) > 0 {
-			assets = append(assets, storage.MigrationAsset{Table: "alarms", ID: al.ID, Keys: keys})
+		if rawCount < batchSize {
+			return nil
 		}
+		afterAt = nextAt
+		afterID = nextID
 	}
-	return assets, nil
 }
 
 func (a recordMigrationAdapter) MarkAssetMigrated(ctx context.Context, asset storage.MigrationAsset, backend string) error {
@@ -293,7 +380,7 @@ type eventClipMigrationAdapter struct{ store *eventclip.Store }
 
 func (a eventClipMigrationAdapter) Tables() []string { return []string{"event_clips"} }
 
-func (a eventClipMigrationAdapter) ListLocalAssets(ctx context.Context) ([]storage.MigrationAsset, error) {
+func (a eventClipMigrationAdapter) listAll(ctx context.Context) ([]storage.MigrationAsset, error) {
 	clips, err := a.store.ListLocalFinishedClips(ctx)
 	if err != nil {
 		return nil, err
@@ -307,6 +394,23 @@ func (a eventClipMigrationAdapter) ListLocalAssets(ctx context.Context) ([]stora
 	return assets, nil
 }
 
+func (a eventClipMigrationAdapter) CountLocalAssets(ctx context.Context) (int, error) {
+	assets, err := a.listAll(ctx)
+	return len(assets), err
+}
+
+func (a eventClipMigrationAdapter) WalkLocalAssets(
+	ctx context.Context,
+	_ int,
+	fn func([]storage.MigrationAsset) error,
+) error {
+	assets, err := a.listAll(ctx)
+	if err != nil || len(assets) == 0 {
+		return err
+	}
+	return fn(assets)
+}
+
 func (a eventClipMigrationAdapter) MarkAssetMigrated(ctx context.Context, asset storage.MigrationAsset, backend string) error {
 	return a.store.MarkClipMigrated(ctx, asset.ID, backend)
 }
@@ -315,7 +419,7 @@ type personFaceMigrationAdapter struct{ store *person.Store }
 
 func (a personFaceMigrationAdapter) Tables() []string { return []string{"person_faces"} }
 
-func (a personFaceMigrationAdapter) ListLocalAssets(ctx context.Context) ([]storage.MigrationAsset, error) {
+func (a personFaceMigrationAdapter) listAll(ctx context.Context) ([]storage.MigrationAsset, error) {
 	faces, err := a.store.ListLocalFaces(ctx)
 	if err != nil {
 		return nil, err
@@ -329,6 +433,23 @@ func (a personFaceMigrationAdapter) ListLocalAssets(ctx context.Context) ([]stor
 	return assets, nil
 }
 
+func (a personFaceMigrationAdapter) CountLocalAssets(ctx context.Context) (int, error) {
+	assets, err := a.listAll(ctx)
+	return len(assets), err
+}
+
+func (a personFaceMigrationAdapter) WalkLocalAssets(
+	ctx context.Context,
+	_ int,
+	fn func([]storage.MigrationAsset) error,
+) error {
+	assets, err := a.listAll(ctx)
+	if err != nil || len(assets) == 0 {
+		return err
+	}
+	return fn(assets)
+}
+
 func (a personFaceMigrationAdapter) MarkAssetMigrated(ctx context.Context, asset storage.MigrationAsset, backend string) error {
 	return a.store.MarkFaceMigrated(ctx, asset.ID, backend)
 }
@@ -337,7 +458,7 @@ type spatialMapMigrationAdapter struct{ store *spatial.Store }
 
 func (a spatialMapMigrationAdapter) Tables() []string { return []string{"canvas_maps"} }
 
-func (a spatialMapMigrationAdapter) ListLocalAssets(ctx context.Context) ([]storage.MigrationAsset, error) {
+func (a spatialMapMigrationAdapter) listAll(ctx context.Context) ([]storage.MigrationAsset, error) {
 	maps, err := a.store.ListLocalMaps(ctx)
 	if err != nil {
 		return nil, err
@@ -349,6 +470,23 @@ func (a spatialMapMigrationAdapter) ListLocalAssets(ctx context.Context) ([]stor
 		}
 	}
 	return assets, nil
+}
+
+func (a spatialMapMigrationAdapter) CountLocalAssets(ctx context.Context) (int, error) {
+	assets, err := a.listAll(ctx)
+	return len(assets), err
+}
+
+func (a spatialMapMigrationAdapter) WalkLocalAssets(
+	ctx context.Context,
+	_ int,
+	fn func([]storage.MigrationAsset) error,
+) error {
+	assets, err := a.listAll(ctx)
+	if err != nil || len(assets) == 0 {
+		return err
+	}
+	return fn(assets)
 }
 
 func (a spatialMapMigrationAdapter) MarkAssetMigrated(ctx context.Context, asset storage.MigrationAsset, backend string) error {

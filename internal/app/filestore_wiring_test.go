@@ -334,6 +334,11 @@ func TestSQLiteStorageMigrationSource(t *testing.T) {
 		now, now); err != nil {
 		t.Fatalf("insert recognition: %v", err)
 	}
+	if _, err := db.Exec(`INSERT INTO recognitions (id, camera_id, pts, image_path, face_image_path, captured_at, created_at, storage_backend)
+		VALUES ('rec-2', 'cam-mig', 2, 'snapshots/cam-mig/2026-11-22/rec2.jpg', '', ?, ?, 'local')`,
+		now, now); err != nil {
+		t.Fatalf("insert recognition rec-2: %v", err)
+	}
 	if _, err := db.Exec(`INSERT INTO captures (id, camera_id, target_type, pts, image_path, crop_path, captured_at, created_at, storage_backend)
 		VALUES ('cap-1', 'cam-mig', 'person', 1, 'snapshots/cam-mig/2026-11-22/cap.jpg', '', ?, ?, 'local')`,
 		now, now); err != nil {
@@ -372,12 +377,25 @@ func TestSQLiteStorageMigrationSource(t *testing.T) {
 			filestore.NamespaceMaps:  filepath.Join(tempDir, "maps"),
 		},
 	)
-	assets, err := src.ListLocalAssets(ctx)
+	total, err := src.CountLocalAssets(ctx)
 	if err != nil {
-		t.Fatalf("ListLocalAssets failed: %v", err)
+		t.Fatalf("CountLocalAssets failed: %v", err)
 	}
-	if len(assets) != 6 {
-		t.Fatalf("expected 6 local assets across all tables, got %d: %+v", len(assets), assets)
+	if total != 7 {
+		t.Fatalf("expected 7 local assets across all tables, got %d", total)
+	}
+	var assets []storage.MigrationAsset
+	if err := src.WalkLocalAssets(ctx, 1, func(batch []storage.MigrationAsset) error {
+		if len(batch) > 1 {
+			t.Fatalf("expected batch size <= 1, got %d", len(batch))
+		}
+		assets = append(assets, batch...)
+		return nil
+	}); err != nil {
+		t.Fatalf("WalkLocalAssets failed: %v", err)
+	}
+	if len(assets) != 7 {
+		t.Fatalf("expected 7 local assets across all tables, got %d: %+v", len(assets), assets)
 	}
 	for _, asset := range assets {
 		if err := src.MarkAssetMigrated(ctx, asset); err != nil {
@@ -390,12 +408,12 @@ func TestSQLiteStorageMigrationSource(t *testing.T) {
 		}
 	}
 
-	remaining, err := src.ListLocalAssets(ctx)
+	remaining, err := src.CountLocalAssets(ctx)
 	if err != nil {
-		t.Fatalf("ListLocalAssets after mark failed: %v", err)
+		t.Fatalf("CountLocalAssets after mark failed: %v", err)
 	}
-	if len(remaining) != 0 {
-		t.Fatalf("expected 0 remaining local assets, got %d", len(remaining))
+	if remaining != 0 {
+		t.Fatalf("expected 0 remaining local assets, got %d", remaining)
 	}
 
 	var uploadStatus string
@@ -404,5 +422,69 @@ func TestSQLiteStorageMigrationSource(t *testing.T) {
 	}
 	if uploadStatus != "uploaded" {
 		t.Fatalf("expected clip-1 upload_status='uploaded', got %q", uploadStatus)
+	}
+}
+
+func TestRecordRemoteSnapshotSource_RespectsLimitAcrossTables(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dbStore := database.New(t.TempDir(), zap.NewNop())
+	if err := dbStore.OpenAndMigrate(ctx); err != nil {
+		t.Fatalf("OpenAndMigrate failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := dbStore.Close(); err != nil {
+			t.Logf("close db: %v", err)
+		}
+	})
+
+	db := dbStore.SQLDB()
+	oldTime := time.Now().UTC().Add(-48 * time.Hour)
+	cutoff := time.Now().UTC()
+	if _, err := db.ExecContext(ctx, `INSERT INTO cameras (id, name, enabled) VALUES ('cam-lim', 'Cam Lim', 1)`); err != nil {
+		t.Fatalf("insert camera: %v", err)
+	}
+	for _, id := range []string{"rec-1", "rec-2"} {
+		if _, err := db.ExecContext(
+			ctx,
+			`INSERT INTO recognitions (id, camera_id, pts, image_path, face_image_path, captured_at, storage_backend)
+			 VALUES (?, 'cam-lim', 1, ?, '', ?, 's3')`,
+			id, "snapshots/lim/"+id+".jpg", oldTime,
+		); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	for _, id := range []string{"cap-1", "cap-2"} {
+		if _, err := db.ExecContext(
+			ctx,
+			`INSERT INTO captures (id, camera_id, target_type, image_path, crop_path, pts, captured_at, storage_backend)
+			 VALUES (?, 'cam-lim', 'person', ?, '', 2, ?, 's3')`,
+			id, "snapshots/lim/"+id+".jpg", oldTime,
+		); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+
+	src := recordRemoteSnapshotSource{store: record.NewStore(dbStore)}
+	units, err := src.ListExpiredSnapshotUnits(ctx, storage.BackendS3, cutoff, 3)
+	if err != nil {
+		t.Fatalf("ListExpiredSnapshotUnits(3): %v", err)
+	}
+	if len(units) != 3 {
+		t.Fatalf("expected 3 units (capped at limit), got %d: %+v", len(units), units)
+	}
+	unitsOne, err := src.ListExpiredSnapshotUnits(ctx, storage.BackendS3, cutoff, 1)
+	if err != nil {
+		t.Fatalf("ListExpiredSnapshotUnits(1): %v", err)
+	}
+	if len(unitsOne) != 1 {
+		t.Fatalf("expected 1 unit, got %d: %+v", len(unitsOne), unitsOne)
+	}
+	unitsZero, err := src.ListExpiredSnapshotUnits(ctx, storage.BackendS3, cutoff, 0)
+	if err != nil {
+		t.Fatalf("ListExpiredSnapshotUnits(0): %v", err)
+	}
+	if len(unitsZero) != 0 {
+		t.Fatalf("expected 0 units for limit 0, got %d", len(unitsZero))
 	}
 }

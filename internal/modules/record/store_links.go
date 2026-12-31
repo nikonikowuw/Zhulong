@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/modules/record/internal/sqlcgen"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 
 // GalleryFaceRef is the local identity behind one enrolled face, resolved from the
@@ -219,53 +219,180 @@ func (s *Store) ListRemoteCaptures(ctx context.Context, backend string, before *
 	return out, nil
 }
 
-// ListLocalRecognitions returns recognition rows whose snapshots are still marked as local.
-func (s *Store) ListLocalRecognitions(ctx context.Context) ([]Recognition, error) {
+// CountLocalSnapshots counts local recognition, capture, and alarm rows awaiting migration.
+func (s *Store) CountLocalSnapshots(ctx context.Context) (int, error) {
+	db, err := s.db()
+	if err != nil {
+		return 0, err
+	}
+	q := sqlcgen.New(db)
+	recCount, err := q.CountLocalRecognitions(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("count local recognitions: %w", err)
+	}
+	capCount, err := q.CountLocalCaptures(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("count local captures: %w", err)
+	}
+	almCount, err := q.CountLocalAlarms(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("count local alarms: %w", err)
+	}
+	return int(recCount + capCount + almCount), nil
+}
+
+// ListLocalRecognitionsAfter returns up to limit local recognition rows after (afterAt, afterID).
+func (s *Store) ListLocalRecognitionsAfter(
+	ctx context.Context,
+	afterAt *time.Time,
+	afterID string,
+	limit int,
+) ([]Recognition, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := sqlcgen.New(db).ListLocalRecognitions(ctx)
+	q := sqlcgen.New(db)
+	if afterAt == nil {
+		rows, err := q.ListLocalRecognitions(ctx, int64(limit))
+		if err != nil {
+			return nil, fmt.Errorf("query local recognitions: %w", err)
+		}
+		out := make([]Recognition, len(rows))
+		for i, r := range rows {
+			out[i] = Recognition{
+				ID:            r.ID,
+				ImagePath:     r.ImagePath,
+				FaceImagePath: r.FaceImagePath,
+				CapturedAt:    r.CapturedAt,
+			}
+		}
+		return out, nil
+	}
+	rows, err := q.ListLocalRecognitionsAfter(ctx, sqlcgen.ListLocalRecognitionsAfterParams{
+		CapturedAt:   *afterAt,
+		CapturedAt_2: *afterAt,
+		ID:           afterID,
+		Limit:        int64(limit),
+	})
 	if err != nil {
-		return nil, fmt.Errorf("query local recognitions: %w", err)
+		return nil, fmt.Errorf("query local recognitions after cursor: %w", err)
 	}
 	out := make([]Recognition, len(rows))
 	for i, r := range rows {
-		out[i] = Recognition{ID: r.ID, ImagePath: r.ImagePath, FaceImagePath: r.FaceImagePath}
+		out[i] = Recognition{
+			ID:            r.ID,
+			ImagePath:     r.ImagePath,
+			FaceImagePath: r.FaceImagePath,
+			CapturedAt:    r.CapturedAt,
+		}
 	}
 	return out, nil
 }
 
-// ListLocalCaptures returns capture rows whose snapshots are still marked as local.
-func (s *Store) ListLocalCaptures(ctx context.Context) ([]Capture, error) {
+// ListLocalCapturesAfter returns up to limit local capture rows after (afterAt, afterID).
+func (s *Store) ListLocalCapturesAfter(
+	ctx context.Context,
+	afterAt *time.Time,
+	afterID string,
+	limit int,
+) ([]Capture, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := sqlcgen.New(db).ListLocalCaptures(ctx)
+	q := sqlcgen.New(db)
+	if afterAt == nil {
+		rows, err := q.ListLocalCaptures(ctx, int64(limit))
+		if err != nil {
+			return nil, fmt.Errorf("query local captures: %w", err)
+		}
+		out := make([]Capture, len(rows))
+		for i, r := range rows {
+			out[i] = Capture{
+				ID:         r.ID,
+				ImagePath:  r.ImagePath,
+				CropPath:   r.CropPath,
+				CapturedAt: r.CapturedAt,
+			}
+		}
+		return out, nil
+	}
+	rows, err := q.ListLocalCapturesAfter(ctx, sqlcgen.ListLocalCapturesAfterParams{
+		CapturedAt:   *afterAt,
+		CapturedAt_2: *afterAt,
+		ID:           afterID,
+		Limit:        int64(limit),
+	})
 	if err != nil {
-		return nil, fmt.Errorf("query local captures: %w", err)
+		return nil, fmt.Errorf("query local captures after cursor: %w", err)
 	}
 	out := make([]Capture, len(rows))
 	for i, r := range rows {
-		out[i] = Capture{ID: r.ID, ImagePath: r.ImagePath, CropPath: r.CropPath}
+		out[i] = Capture{
+			ID:         r.ID,
+			ImagePath:  r.ImagePath,
+			CropPath:   r.CropPath,
+			CapturedAt: r.CapturedAt,
+		}
 	}
 	return out, nil
 }
 
-// ListLocalAlarms returns alarm rows whose snapshots are still marked as local.
-func (s *Store) ListLocalAlarms(ctx context.Context) ([]Alarm, error) {
+// ListLocalAlarmsAfter returns up to limit local alarm rows after (afterAt, afterID).
+func (s *Store) ListLocalAlarmsAfter(
+	ctx context.Context,
+	afterAt *time.Time,
+	afterID string,
+	limit int,
+) ([]Alarm, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := sqlcgen.New(db).ListLocalAlarms(ctx)
+	q := sqlcgen.New(db)
+	if afterAt == nil {
+		rows, err := q.ListLocalAlarms(ctx, int64(limit))
+		if err != nil {
+			return nil, fmt.Errorf("query local alarms: %w", err)
+		}
+		out := make([]Alarm, len(rows))
+		for i, r := range rows {
+			out[i] = Alarm{
+				ID:         r.ID,
+				ImagePath:  r.ImagePath,
+				CropPath:   r.CropPath,
+				CapturedAt: r.CapturedAt,
+			}
+		}
+		return out, nil
+	}
+	rows, err := q.ListLocalAlarmsAfter(ctx, sqlcgen.ListLocalAlarmsAfterParams{
+		CapturedAt:   *afterAt,
+		CapturedAt_2: *afterAt,
+		ID:           afterID,
+		Limit:        int64(limit),
+	})
 	if err != nil {
-		return nil, fmt.Errorf("query local alarms: %w", err)
+		return nil, fmt.Errorf("query local alarms after cursor: %w", err)
 	}
 	out := make([]Alarm, len(rows))
 	for i, r := range rows {
-		out[i] = Alarm{ID: r.ID, ImagePath: r.ImagePath, CropPath: r.CropPath}
+		out[i] = Alarm{
+			ID:         r.ID,
+			ImagePath:  r.ImagePath,
+			CropPath:   r.CropPath,
+			CapturedAt: r.CapturedAt,
+		}
 	}
 	return out, nil
 }
