@@ -26,20 +26,6 @@ type uploadJob struct {
 	protected      bool
 }
 
-// SetFileStore injects the unified filestore backend for remote clip uploads and checks.
-func (s *Service) SetFileStore(store filestore.Store) {
-	s.depsMu.Lock()
-	s.fileStore = store
-	s.depsMu.Unlock()
-}
-
-// SetTargetProvider injects a provider resolving active local vs spool target directories.
-func (s *Service) SetTargetProvider(p StorageTargetProvider) {
-	s.depsMu.Lock()
-	s.targetProvider = p
-	s.depsMu.Unlock()
-}
-
 func (s *Service) currentFileStore() filestore.Store {
 	s.depsMu.RLock()
 	defer s.depsMu.RUnlock()

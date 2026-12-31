@@ -239,7 +239,9 @@ func TestEnableAlgorithmWithZeroTasksEntersStandby(t *testing.T) {
 		t.Fatalf("create algorithm: %v", err)
 	}
 
-	comp.Supervisor.SetBrokerSubscriptionResolver(&staticBrokerResolver{paths: []string{}})
+	if err := comp.Supervisor.AttachBrokerSubscriptionResolver(&staticBrokerResolver{paths: []string{}}); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 
 	// 1. First enable with 0 tasks -> should succeed in standby (not error or crash)
 	if err := comp.Service.EnableAlgorithm(ctx, algo.ID); err != nil {
@@ -426,7 +428,9 @@ func TestInstallAlgorithmUpgradePreservesStatusAndCreatedAt(t *testing.T) {
 					zap.NewNop(),
 				)
 			} else {
-				comp.Supervisor.SetBrokerSubscriptionResolver(&staticBrokerResolver{paths: tc.brokerPaths})
+				if err := comp.Supervisor.AttachBrokerSubscriptionResolver(&staticBrokerResolver{paths: tc.brokerPaths}); err != nil {
+					t.Fatalf("attach broker resolver: %v", err)
+				}
 			}
 
 			// 1. 安装 1.0.0，固定早期 CreatedAt 并切到测试所需的初始状态

@@ -67,20 +67,6 @@ type ClipTrigger interface {
 	TriggerClip(ctx context.Context, req ClipTriggerRequest) (clipID string, offsetMs int64, err error)
 }
 
-// SetClipTrigger injects the clip trigger. nil disables clip recording.
-func (s *Service) SetClipTrigger(t ClipTrigger) {
-	s.depsMu.Lock()
-	s.clipTrigger = t
-	s.depsMu.Unlock()
-}
-
-// SetClipPolicyProvider injects the clip policy source. nil disables clip recording.
-func (s *Service) SetClipPolicyProvider(p ClipPolicyProvider) {
-	s.depsMu.Lock()
-	s.clipPolicies = p
-	s.depsMu.Unlock()
-}
-
 func (s *Service) clipDeps() (ClipTrigger, ClipPolicyProvider) {
 	s.depsMu.RLock()
 	defer s.depsMu.RUnlock()

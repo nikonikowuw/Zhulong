@@ -70,7 +70,7 @@ func New(config Config) (application *App, err error) {
 	sysTimeComp := provideSystemTime(dbComp.Provider, auditComp.Service, logRes.Logger)
 	sysInfoComp := provideSystemInfo(dbComp.Provider, logRes.Logger)
 
-	storageComp := provideStorage(storageParams{
+	storageComp, err := provideStorage(storageParams{
 		DBProvider:   dbComp.Provider,
 		AuditService: auditComp.Service,
 		Config:       config,
@@ -79,6 +79,9 @@ func New(config Config) (application *App, err error) {
 		AsyncJobs:    asyncJobsComp.Service,
 		Logger:       logRes.Logger,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("wire storage components: %w", err)
+	}
 
 	mediaComp := provideMediaFile(mediaFileParams{
 		StorageSvc: storageComp.Service,
@@ -88,7 +91,7 @@ func New(config Config) (application *App, err error) {
 
 	taskStore := provideTaskStore(dbComp.Provider)
 
-	algorithmComp := provideAlgorithm(algorithmParams{
+	algorithmComp, err := provideAlgorithm(algorithmParams{
 		DBProvider: dbComp.Provider,
 		StreamHub:  cameraComp.StreamHub,
 		Engine:     engineComp.Engine,
@@ -96,15 +99,21 @@ func New(config Config) (application *App, err error) {
 		TaskStore:  taskStore,
 		Logger:     logRes.Logger,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("wire algorithm components: %w", err)
+	}
 
-	taskComp := provideTaskComponents(taskParams{
+	taskComp, err := provideTaskComponents(taskParams{
 		Store:       taskStore,
 		AlgoService: algorithmComp.Service,
 		StreamHub:   cameraComp.StreamHub,
 		Logger:      logRes.Logger,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("wire task components: %w", err)
+	}
 
-	recordingComp := provideRecording(recordingParams{
+	recordingComp, err := provideRecording(recordingParams{
 		DBProvider: dbComp.Provider,
 		StreamHub:  cameraComp.StreamHub,
 		Engine:     engineComp.Engine,
@@ -113,8 +122,11 @@ func New(config Config) (application *App, err error) {
 		MediaFiles: mediaComp.Service,
 		Logger:     logRes.Logger,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("wire recording components: %w", err)
+	}
 
-	recordComp := provideRecord(recordParams{
+	recordComp, err := provideRecord(recordParams{
 		DBProvider: dbComp.Provider,
 		StreamHub:  cameraComp.StreamHub,
 		Storage:    storageComp.Service,
@@ -124,8 +136,11 @@ func New(config Config) (application *App, err error) {
 		ClipPolicy: taskComp.ClipPolicyCache,
 		Logger:     logRes.Logger,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("wire record components: %w", err)
+	}
 
-	personComp := providePerson(personParams{
+	personComp, err := providePerson(personParams{
 		DBProvider:  dbComp.Provider,
 		Config:      config,
 		AlgStore:    algorithmComp.Store,
@@ -136,6 +151,9 @@ func New(config Config) (application *App, err error) {
 		FileStore:   storageComp.FileStore,
 		Logger:      logRes.Logger,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("wire person components: %w", err)
+	}
 
 	spatialComp := provideSpatial(dbComp.Provider, config, storageComp.FileStore, logRes.Logger)
 	apiTokenComp := provideAPIToken(dbComp.Provider, logRes.Logger)
@@ -158,7 +176,7 @@ func New(config Config) (application *App, err error) {
 		StatusSnapshot: statusComp,
 	})
 
-	alertPushComp := provideAlertPush(alertPushParams{
+	alertPushComp, err := provideAlertPush(alertPushParams{
 		DBProvider:       dbComp.Provider,
 		CameraCipher:     cameraComp.Cipher,
 		CameraManager:    cameraComp.Manager,
@@ -174,6 +192,9 @@ func New(config Config) (application *App, err error) {
 		Config:           config,
 		Logger:           logRes.Logger,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("wire alert push components: %w", err)
+	}
 
 	clientLogComp := provideClientLog(logRes.Logger)
 

@@ -90,9 +90,11 @@ func setupRemoteHandlerEnv(t *testing.T) (*remoteHandlerEnv, func()) {
 	}
 
 	asyncComp := asyncjob.NewAsyncJobComponents(dbStore, logger)
-	svc.SetAsyncJobs(asyncComp.Service)
 	remoteStore := filestore.NewMemoryDriver()
-	svc.SetRemoteStore(remoteStore)
+	attachRemoteForTest(svc, RemoteDependencies{
+		AsyncJobs: asyncComp.Service,
+		Store:     remoteStore,
+	})
 
 	handler := NewHandler(svc, logger)
 	router := gin.New()
@@ -377,7 +379,7 @@ func TestHandler_MigrationEndpointsLifecycle(t *testing.T) {
 	defer cleanup()
 
 	src := &stubMigrationSource{}
-	env.service.SetMigrationSource(src)
+	attachRemoteForTest(env.service, RemoteDependencies{MigrationSource: src})
 	env.asyncSvc.RegisterHandler(NewMigrationJobHandler(env.service))
 
 	// GET latest before any job exists -> data: null.

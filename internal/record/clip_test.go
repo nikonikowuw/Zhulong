@@ -134,10 +134,11 @@ func TestAlarmClipTriggerAndProjection(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	svc := record.NewService(store, zap.NewNop())
 	trigger := &fakeClipTrigger{t: t, db: dbStore}
-	svc.SetClipTrigger(trigger)
-	svc.SetClipPolicyProvider(clipPolicyMap{"cam_01|algo_01": {PostSeconds: 12}})
+	svc := record.NewServiceWithOptions(store, zap.NewNop(), record.ServiceOptions{
+		ClipTrigger:        trigger,
+		ClipPolicyProvider: clipPolicyMap{"cam_01|algo_01": {PostSeconds: 12}},
+	})
 
 	at := time.Date(2026, 10, 16, 16, 0, 0, 0, time.UTC)
 	if err := svc.ProcessInferenceResult(ctx, detectionResult(at)); err != nil {
@@ -188,10 +189,11 @@ func TestAlarmClipTriggerAndProjection(t *testing.T) {
 func TestClassificationAlarmTriggersClip(t *testing.T) {
 	store, dbStore, cleanup := setupTestStore(t)
 	defer cleanup()
-	svc := record.NewService(store, zap.NewNop())
 	trigger := &fakeClipTrigger{t: t, db: dbStore}
-	svc.SetClipTrigger(trigger)
-	svc.SetClipPolicyProvider(clipPolicyMap{"cam_01|algo_01": {PostSeconds: 5}})
+	svc := record.NewServiceWithOptions(store, zap.NewNop(), record.ServiceOptions{
+		ClipTrigger:        trigger,
+		ClipPolicyProvider: clipPolicyMap{"cam_01|algo_01": {PostSeconds: 5}},
+	})
 
 	res := aitypes.InferenceResult{
 		CameraID:        "cam_01",
@@ -236,10 +238,13 @@ func TestRecognitionClipFilter(t *testing.T) {
 			store, dbStore, cleanup := setupTestStore(t)
 			defer cleanup()
 			ctx := context.Background()
-			svc := record.NewService(store, zap.NewNop())
 			trigger := &fakeClipTrigger{t: t, db: dbStore}
-			svc.SetClipTrigger(trigger)
-			svc.SetClipPolicyProvider(clipPolicyMap{"cam_01|algo_01": {PostSeconds: 10, RecognitionFilter: tt.filter}})
+			svc := record.NewServiceWithOptions(store, zap.NewNop(), record.ServiceOptions{
+				ClipTrigger: trigger,
+				ClipPolicyProvider: clipPolicyMap{
+					"cam_01|algo_01": {PostSeconds: 10, RecognitionFilter: tt.filter},
+				},
+			})
 
 			if err := svc.ProcessInferenceResult(ctx, personResult(at, tt.matched, 7)); err != nil {
 				t.Fatalf("process: %v", err)
@@ -278,12 +283,15 @@ func TestClipTriggerFailureDoesNotAffectEvents(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	svc := record.NewService(store, zap.NewNop())
-	listener := &countingListener{}
-	svc.SetAlarmListener(listener)
 	trigger := &fakeClipTrigger{t: t, db: dbStore, err: errors.New("native: not ready")}
-	svc.SetClipTrigger(trigger)
-	svc.SetClipPolicyProvider(clipPolicyMap{"cam_01|algo_01": {PostSeconds: 10}})
+	svc := record.NewServiceWithOptions(store, zap.NewNop(), record.ServiceOptions{
+		ClipTrigger:        trigger,
+		ClipPolicyProvider: clipPolicyMap{"cam_01|algo_01": {PostSeconds: 10}},
+	})
+	listener := &countingListener{}
+	if err := svc.AttachAlarmListener(listener); err != nil {
+		t.Fatalf("attach alarm listener: %v", err)
+	}
 
 	at := time.Date(2026, 10, 16, 16, 0, 0, 0, time.UTC)
 	if err := svc.ProcessInferenceResult(ctx, detectionResult(at)); err != nil {
@@ -334,14 +342,12 @@ func TestClipTriggerSkippedWithoutPolicyOrDeps(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			store, dbStore, cleanup := setupTestStore(t)
 			defer cleanup()
-			svc := record.NewService(store, zap.NewNop())
 			trigger := &fakeClipTrigger{t: t, db: dbStore}
+			opts := record.ServiceOptions{ClipPolicyProvider: tt.policies}
 			if tt.trigger {
-				svc.SetClipTrigger(trigger)
+				opts.ClipTrigger = trigger
 			}
-			if tt.policies != nil {
-				svc.SetClipPolicyProvider(tt.policies)
-			}
+			svc := record.NewServiceWithOptions(store, zap.NewNop(), opts)
 			if err := svc.ProcessInferenceResult(context.Background(), detectionResult(at)); err != nil {
 				t.Fatalf("process: %v", err)
 			}

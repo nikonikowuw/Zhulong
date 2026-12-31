@@ -42,7 +42,9 @@ func TestAlarmListenerSnapshotJobObserver(t *testing.T) {
 
 	svc := record.NewService(store, zap.NewNop())
 	collector := &recordAlarmCollector{}
-	svc.SetAlarmListener(collector)
+	if err := svc.AttachAlarmListener(collector); err != nil {
+		t.Fatalf("attach alarm listener: %v", err)
+	}
 	svc.Start(ctx)
 	defer svc.Stop()
 
@@ -114,7 +116,9 @@ func TestAlarmListenerPartialSnapshotFailure(t *testing.T) {
 
 	svc := record.NewService(store, zap.NewNop())
 	collector := &recordAlarmCollector{}
-	svc.SetAlarmListener(collector)
+	if err := svc.AttachAlarmListener(collector); err != nil {
+		t.Fatalf("attach alarm listener: %v", err)
+	}
 	svc.Start(ctx)
 	defer svc.Stop()
 
@@ -180,7 +184,9 @@ func TestAlarmListenerSweeperTimeoutFallback(t *testing.T) {
 
 	svc := record.NewService(store, zap.NewNop())
 	collector := &recordAlarmCollector{}
-	svc.SetAlarmListener(collector)
+	if err := svc.AttachAlarmListener(collector); err != nil {
+		t.Fatalf("attach alarm listener: %v", err)
+	}
 	svc.Start(ctx)
 	defer svc.Stop()
 
@@ -235,7 +241,9 @@ func TestAlarmListenerFallbackClearsPathsWhenSnapshotEnqueueRejected(t *testing.
 
 	svc := record.NewService(store, zap.NewNop())
 	collector := &recordAlarmCollector{}
-	svc.SetAlarmListener(collector)
+	if err := svc.AttachAlarmListener(collector); err != nil {
+		t.Fatalf("attach alarm listener: %v", err)
+	}
 	// 刻意不调用 svc.Start(ctx)，使 s.accepting == false，触发 dispatchOrEnqueueEvent 的降级分支。
 
 	snapshots := record.NewSnapshotStore(

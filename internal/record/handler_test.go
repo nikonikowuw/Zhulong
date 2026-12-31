@@ -21,7 +21,7 @@ func newRecordHandlerHarness(t *testing.T) (*gin.Engine, *record.Service, *recor
 
 	// 开库与外键父行统一交给 testenv_test.go 的共享夹具。
 	store, dbStore, cleanup := setupTestStore(t)
-	comps := record.NewRecordComponents(dbStore, zap.NewNop())
+	comps := record.NewRecordComponents(dbStore, zap.NewNop(), record.RecordOptions{})
 	router := gin.New()
 	comps.ProtectedRoutes.RegisterRoutes(router.Group("/api/v1"))
 

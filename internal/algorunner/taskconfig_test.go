@@ -177,7 +177,9 @@ func TestSupervisorPushTaskConfigs(t *testing.T) {
 	broadcaster := &fakeBroadcaster{}
 	provider := &staticTaskConfigProvider{configs: map[uint64]string{5: `{"threshold":0.7}`}}
 	s := &Supervisor{logger: zap.NewNop()}
-	s.SetTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop()))
+	if err := s.AttachTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop())); err != nil {
+		t.Fatalf("attach task config: %v", err)
+	}
 
 	s.pushTaskConfigs("face_recognition")
 
@@ -227,7 +229,9 @@ func TestSupervisorPushRegionsAndUnchangedParams(t *testing.T) {
 		regions: map[uint64]string{5: tripwires},
 	}
 	s := &Supervisor{logger: zap.NewNop()}
-	s.SetTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop()))
+	if err := s.AttachTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop())); err != nil {
+		t.Fatalf("attach task config: %v", err)
+	}
 	s.pushTaskConfigs("face")
 	if len(broadcaster.records) != 2 {
 		t.Fatalf("want region and params, got %+v", broadcaster.records)
@@ -266,7 +270,9 @@ func TestSupervisorPushTaskConfigsLogsRegionResolveFailure(t *testing.T) {
 		err:                      errors.New("region lookup failed"),
 	}
 	s := &Supervisor{logger: zap.New(core)}
-	s.SetTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop()))
+	if err := s.AttachTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop())); err != nil {
+		t.Fatalf("attach task config: %v", err)
+	}
 
 	s.pushTaskConfigs("face")
 
@@ -289,7 +295,9 @@ func TestSupervisorPushTaskConfigsLogsRegionPushFailure(t *testing.T) {
 	broadcaster := &fakeBroadcaster{err: errors.New("broker gone")}
 	provider := &staticTaskRegionProvider{regions: map[uint64]string{5: `{}`}}
 	s := &Supervisor{logger: zap.New(core)}
-	s.SetTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop()))
+	if err := s.AttachTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop())); err != nil {
+		t.Fatalf("attach task config: %v", err)
+	}
 
 	s.pushTaskConfigs("face")
 
@@ -425,8 +433,12 @@ func TestWatcherRespawnRePushesTaskRegionsAndConfigs(t *testing.T) {
 					}
 				},
 			}
-			supervisor.SetBrokerSubscriptionResolver(resolver)
-			supervisor.SetTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop()))
+			if err := supervisor.AttachBrokerSubscriptionResolver(resolver); err != nil {
+				t.Fatalf("attach broker resolver: %v", err)
+			}
+			if err := supervisor.AttachTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop())); err != nil {
+				t.Fatalf("attach task config: %v", err)
+			}
 
 			if err := supervisor.StartAlgorithm(context.Background(), algo); err != nil {
 				t.Fatalf("StartAlgorithm: %v", err)
@@ -524,8 +536,12 @@ func TestWatcherRespawnSkipsStaleTaskConfigPushWhenBrokerRefreshFails(t *testing
 		map[uint64]string{5: `{"threshold":0.4}`},
 	)
 	broadcaster := &fakeBroadcaster{}
-	supervisor.SetBrokerSubscriptionResolver(resolver)
-	supervisor.SetTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop()))
+	if err := supervisor.AttachBrokerSubscriptionResolver(resolver); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
+	if err := supervisor.AttachTaskConfig(provider, NewTaskConfigBroadcaster(broadcaster, zap.NewNop())); err != nil {
+		t.Fatalf("attach task config: %v", err)
+	}
 
 	if err := supervisor.StartAlgorithm(context.Background(), algo); err != nil {
 		t.Fatalf("StartAlgorithm: %v", err)
@@ -632,7 +648,9 @@ func TestWatcherRespawnCancelsTaskConfigPushOnStop(t *testing.T) {
 		blockOnSecond: true,
 		entered:       make(chan struct{}, 1),
 	}
-	supervisor.SetTaskConfig(provider, NewTaskConfigBroadcaster(&fakeBroadcaster{}, zap.NewNop()))
+	if err := supervisor.AttachTaskConfig(provider, NewTaskConfigBroadcaster(&fakeBroadcaster{}, zap.NewNop())); err != nil {
+		t.Fatalf("attach task config: %v", err)
+	}
 
 	if err := supervisor.StartAlgorithm(context.Background(), algo); err != nil {
 		t.Fatalf("StartAlgorithm: %v", err)

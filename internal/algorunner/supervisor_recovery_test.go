@@ -238,7 +238,9 @@ func TestSupervisorStartFailsWithNoBrokerSocketsWhenResolverConfigured(t *testin
 	store.packages[algo.ID] = algo
 
 	supervisor := newTestSupervisor(t, store, algo, algorunner.DefaultRecoveryOptions())
-	supervisor.SetBrokerSubscriptionResolver(&mockBrokerPathResolver{paths: []string{}})
+	if err := supervisor.AttachBrokerSubscriptionResolver(&mockBrokerPathResolver{paths: []string{}}); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 	t.Cleanup(func() {
 		supervisor.StopAll(time.Second)
 	})
@@ -259,7 +261,9 @@ func TestSupervisorRestartWithZeroBrokersRetiresRunnerToStandby(t *testing.T) {
 
 	resolver := newMutableBrokerPathResolver([]string{"/tmp/stream1.sock"})
 	supervisor := newTestSupervisor(t, store, algo, algorunner.DefaultRecoveryOptions())
-	supervisor.SetBrokerSubscriptionResolver(resolver)
+	if err := supervisor.AttachBrokerSubscriptionResolver(resolver); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 	t.Cleanup(func() {
 		supervisor.StopAll(time.Second)
 	})

@@ -143,8 +143,10 @@ func TestService_AutoCleanupAuditBypassesBackoffForEmergencyAlarms(t *testing.T)
 func TestService_NotifyAfterEmergencyAlarmPruneSkipsEmpty(t *testing.T) {
 	svc := NewService(ServiceDeps{Logger: zap.NewNop()})
 	called := false
-	svc.SetAfterEmergencyAlarmPrune(func(context.Context, []string, []string) {
-		called = true
+	attachRetentionForTest(svc, RetentionHooks{
+		AfterEmergencyAlarmPrune: func(context.Context, []string, []string) {
+			called = true
+		},
 	})
 	svc.notifyAfterEmergencyAlarmPrune(context.Background(), nil, nil)
 	if called {

@@ -17,6 +17,13 @@ import (
 // MaxComputePoints is the total compute points allocated across all active tasks.
 const MaxComputePoints int64 = 1000
 
+// Attach errors are package-local. Attach* is assembly-time only and may be
+// called once.
+var (
+	ErrNilDependency   = errors.New("task: nil dependency")
+	ErrAlreadyAttached = errors.New("task: dependency already attached")
+)
+
 var (
 	// errTaskAlgorithmRequired 表示本次写入会让任务不绑定任何算法。
 	//
@@ -89,11 +96,19 @@ func NewService(
 	}
 }
 
-// SetTaskSavedListener 注册按任务粒度的保存通知；传 nil 可取消。
-func (s *Service) SetTaskSavedListener(listener TaskSavedListener) {
+// AttachTaskSavedListener installs the per-task save notification. It is
+// assembly-time only and may be called once.
+func (s *Service) AttachTaskSavedListener(listener TaskSavedListener) error {
+	if listener == nil {
+		return ErrNilDependency
+	}
 	s.savedMu.Lock()
 	defer s.savedMu.Unlock()
+	if s.savedListener != nil {
+		return ErrAlreadyAttached
+	}
 	s.savedListener = listener
+	return nil
 }
 
 // CreateTask registers a new analysis task with budget and schema validation.

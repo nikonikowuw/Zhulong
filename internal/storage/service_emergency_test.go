@@ -84,9 +84,9 @@ func TestService_TickEmergencyCleanupAndResume(t *testing.T) {
 	}()
 
 	pruned := make(chan []string, 1)
-	svc.SetAfterPrune(func(_ context.Context, ids []string) {
+	attachRetentionForTest(svc, RetentionHooks{AfterPrune: func(_ context.Context, ids []string) {
 		pruned <- ids
-	})
+	}})
 
 	svc.tick()
 

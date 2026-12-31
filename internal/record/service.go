@@ -77,8 +77,23 @@ type Service struct {
 	accepting     bool
 }
 
-// NewService creates a new record Service.
+// ServiceOptions carries same-domain collaborators known at construction.
+//
+// The clip trigger and policy source are fixed before the service starts, so
+// they are construction inputs rather than late-bound setters.
+type ServiceOptions struct {
+	ClipTrigger        ClipTrigger
+	ClipPolicyProvider ClipPolicyProvider
+}
+
+// NewService creates a new record Service without optional collaborators.
 func NewService(store *Store, logger *zap.Logger) *Service {
+	return NewServiceWithOptions(store, logger, ServiceOptions{})
+}
+
+// NewServiceWithOptions creates a record Service with its construction-time
+// collaborators already installed.
+func NewServiceWithOptions(store *Store, logger *zap.Logger, opts ServiceOptions) *Service {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
@@ -89,6 +104,8 @@ func NewService(store *Store, logger *zap.Logger) *Service {
 		algorithms:    NewAlgorithmResolver(store, logger.Named("record.algorithms")),
 		logger:        logger,
 		pendingAlarms: map[string]*pendingAlarmEntry{},
+		clipTrigger:   opts.ClipTrigger,
+		clipPolicies:  opts.ClipPolicyProvider,
 	}
 }
 
@@ -135,11 +152,25 @@ func (s *Service) SetSnapshotStore(store *SnapshotStore) {
 	}
 }
 
-// SetAlarmListener 注入告警事件监听器。
-func (s *Service) SetAlarmListener(l AlarmListener) {
+// ErrNilDependency and ErrAlreadyAttached are record's Attach sentinels.
+var (
+	ErrNilDependency   = errors.New("record: nil dependency")
+	ErrAlreadyAttached = errors.New("record: dependency already attached")
+)
+
+// AttachAlarmListener installs the alertpush dispatcher. It is assembly-time
+// only and may be called once; alertpush is constructed after record.
+func (s *Service) AttachAlarmListener(l AlarmListener) error {
+	if l == nil {
+		return ErrNilDependency
+	}
 	s.depsMu.Lock()
+	defer s.depsMu.Unlock()
+	if s.alarmListener != nil {
+		return ErrAlreadyAttached
+	}
 	s.alarmListener = l
-	s.depsMu.Unlock()
+	return nil
 }
 
 // Start 启动兜底 sweeper 协程。

@@ -24,7 +24,9 @@ func TestGetStatusNotBlockedByBrokerResolution(t *testing.T) {
 
 	resolver := newBlockingBrokerPathResolver([]string{"/tmp/r3_broker.sock"})
 	supervisor := newTestSupervisor(t, store, algo, algorunner.DefaultRecoveryOptions())
-	supervisor.SetBrokerSubscriptionResolver(resolver)
+	if err := supervisor.AttachBrokerSubscriptionResolver(resolver); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 	t.Cleanup(func() {
 		resolver.unblock()
 		supervisor.StopAll(time.Second)
@@ -67,7 +69,9 @@ func TestConcurrentStartAlgorithmRegistersOnce(t *testing.T) {
 
 	resolver := newBlockingBrokerPathResolver([]string{"/tmp/r3_race.sock"})
 	supervisor := newTestSupervisor(t, store, algo, algorunner.DefaultRecoveryOptions())
-	supervisor.SetBrokerSubscriptionResolver(resolver)
+	if err := supervisor.AttachBrokerSubscriptionResolver(resolver); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 	t.Cleanup(func() {
 		resolver.unblock()
 		supervisor.StopAll(time.Second)
@@ -176,7 +180,9 @@ func TestSupervisorCrashRestartReResolvesBrokerList(t *testing.T) {
 	initialSocks := []string{"/tmp/zhulong_broker_1.sock"}
 	newSocks := []string{"/tmp/zhulong_broker_2.sock", "/tmp/zhulong_broker_3.sock"}
 	resolver := newMutableBrokerPathResolver(initialSocks)
-	supervisor.SetBrokerSubscriptionResolver(resolver)
+	if err := supervisor.AttachBrokerSubscriptionResolver(resolver); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 	t.Cleanup(func() {
 		supervisor.StopAll(2 * time.Second)
 	})
@@ -234,7 +240,9 @@ func TestSupervisorCrashRestartFallsBackWhenResolveFails(t *testing.T) {
 
 	cachedSocks := []string{"/tmp/zhulong_broker_keep.sock"}
 	resolver := newMutableBrokerPathResolver(cachedSocks)
-	supervisor.SetBrokerSubscriptionResolver(resolver)
+	if err := supervisor.AttachBrokerSubscriptionResolver(resolver); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 	t.Cleanup(func() {
 		supervisor.StopAll(2 * time.Second)
 	})
@@ -289,7 +297,9 @@ func TestSupervisorCrashRestartKeepsUsableBrokerList(t *testing.T) {
 	supervisor := newTestSupervisorWithRoot(t, store, stubPackageRoot(t, algo, runnerScript), options)
 
 	wantSocks := []string{"/tmp/zhulong_broker_7.sock", "/tmp/zhulong_broker_9.sock"}
-	supervisor.SetBrokerSubscriptionResolver(&mockBrokerPathResolver{paths: wantSocks})
+	if err := supervisor.AttachBrokerSubscriptionResolver(&mockBrokerPathResolver{paths: wantSocks}); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 	t.Cleanup(func() {
 		supervisor.StopAll(2 * time.Second)
 	})
@@ -336,7 +346,9 @@ func TestSupervisorBrokerPathResolverAndRestart(t *testing.T) {
 	resolver := &mockBrokerPathResolver{
 		paths: []string{"/tmp/mock_b1.sock", "/tmp/mock_b2.sock"},
 	}
-	supervisor.SetBrokerSubscriptionResolver(resolver)
+	if err := supervisor.AttachBrokerSubscriptionResolver(resolver); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 	t.Cleanup(func() {
 		supervisor.StopAll(time.Second)
 	})
@@ -368,7 +380,9 @@ func TestSupervisorStartFailsWhenBrokerResolutionFails(t *testing.T) {
 
 	resolveErr := errors.New("camera lookup exploded")
 	supervisor := newTestSupervisor(t, store, algo, algorunner.DefaultRecoveryOptions())
-	supervisor.SetBrokerSubscriptionResolver(&failingBrokerPathResolver{err: resolveErr})
+	if err := supervisor.AttachBrokerSubscriptionResolver(&failingBrokerPathResolver{err: resolveErr}); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 	t.Cleanup(func() {
 		supervisor.StopAll(time.Second)
 	})

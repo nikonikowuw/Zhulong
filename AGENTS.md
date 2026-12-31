@@ -53,8 +53,9 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 - 业务包不依赖任何装配框架（无 `fx`/`wire`），只暴露纯构造函数（如 `New*Components(...)`）：不开文件、不分配原生状态、不绑 socket；
   `internal/app` 用一条 `New(config) (*App, error)` 直线装配（`wiring_*.go` 按子系统分组），
   有资源依赖的启停与回滚统一接入 `lifecycleRuntime`（stage 列表与 `lifecycleStopOrder`），不各自挂无序钩子。
-- 装配目标是 Construct → Attach → Start 三段：当前 `New` 负责 Construct，跨域 `Set*` 仍随 provider 执行；
-  **Attach 收敛是后续子任务**，新代码不要把新的跨域 setter 散布到装配点之外。
+- 装配目标是 Construct → Attach → Start 三段：`New` 负责 Construct，跨域协作者在构造后由 provider 调一次
+  `AttachX(...) error`（nil → `ErrNilDependency`，重复 → `ErrAlreadyAttached`），`New` 逐条检查并返回。
+  Attach 之后不得并发调用；只有运行期可变配置才保留 `Set*`，新代码不要把跨域 setter 散布到装配点之外。
 - 路由走显式 `[]RouteRegistrar` 切片（public / protected / upload / openapi，固定顺序），不是反射 value group；
   新增端点实现 `RegisterRoutes(*gin.RouterGroup)` 加进对应切片，新增带端点的包须同步加入 `Makefile` 的 `api-docs --dir` 白名单。
 - 健康检查的 `ready` 只代表数据库**与**引擎就绪，与摄像头无关。

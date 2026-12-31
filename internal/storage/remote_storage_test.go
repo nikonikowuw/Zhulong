@@ -579,9 +579,11 @@ func TestService_UpdateConfig_S3AndAuditSanitization(t *testing.T) {
 
 	var listenerCalls int
 	var lastNotifiedBackend string
-	svc.SetConfigChangeListener(func(_ context.Context, updated *StorageConfig) {
-		listenerCalls++
-		lastNotifiedBackend = updated.Backend
+	attachRemoteForTest(svc, RemoteDependencies{
+		ConfigChanged: func(_ context.Context, updated *StorageConfig) {
+			listenerCalls++
+			lastNotifiedBackend = updated.Backend
+		},
 	})
 
 	spoolDir := t.TempDir()

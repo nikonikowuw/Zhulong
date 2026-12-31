@@ -210,34 +210,6 @@ type ClipPolicyProvider interface {
 	RecorderFor(cameraID string) (preMs int64, enabled bool)
 }
 
-// SetAIConsumer registers an optional consumer for AI inference results.
-func (h *StreamHub) SetAIConsumer(consumer AIResultConsumer) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.aiConsumer = consumer
-}
-
-// SetRegionConfigProvider registers an optional provider for region configurations.
-func (h *StreamHub) SetRegionConfigProvider(provider RegionConfigProvider) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.regionProvider = provider
-}
-
-// SetTaskCropProvider registers an optional provider for task-level crop windows.
-func (h *StreamHub) SetTaskCropProvider(provider TaskCropProvider) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.taskCropProvider = provider
-}
-
-// SetClipPolicyProvider registers an optional provider for per-camera recorder buffering policies.
-func (h *StreamHub) SetClipPolicyProvider(provider ClipPolicyProvider) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.clipProvider = provider
-}
-
 // NewStreamHub 构造全局流分发中心。
 func NewStreamHub(
 	engine MediaEngine,

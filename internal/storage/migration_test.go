@@ -161,9 +161,11 @@ func TestMigrationJobExecution_CopiesIdempotentlyAndDeletesOptional(t *testing.T
 		Logger:    zap.NewNop(),
 	})
 	asyncComp := asyncjob.NewAsyncJobComponents(dbStore, zap.NewNop())
-	svc.SetAsyncJobs(asyncComp.Service)
-	svc.SetMigrationSource(source)
-	svc.SetRemoteStore(mgr)
+	attachRemoteForTest(svc, RemoteDependencies{
+		AsyncJobs:       asyncComp.Service,
+		MigrationSource: source,
+		Store:           mgr,
+	})
 	asyncComp.Service.RegisterHandler(NewMigrationJobHandler(svc))
 
 	if err := asyncComp.Service.Start(ctx); err != nil {

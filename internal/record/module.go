@@ -64,18 +64,25 @@ type RouteRegistrar interface {
 	RegisterRoutes(rg *gin.RouterGroup)
 }
 
+// RecordOptions carries the record domain's construction-time collaborators.
+type RecordOptions struct {
+	Service   ServiceOptions
+	Retention RetentionOptions
+}
+
 // NewRecordComponents constructs all record domain singletons.
 func NewRecordComponents(
 	dbProvider database.DBProvider,
 	logger *zap.Logger,
+	opts RecordOptions,
 ) RecordComponents {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
 	store := NewStore(dbProvider)
-	service := NewService(store, logger)
+	service := NewServiceWithOptions(store, logger, opts.Service)
 	handler := NewHandler(service)
-	pruner := NewRetentionPruner(store, logger, RetentionOptions{})
+	pruner := NewRetentionPruner(store, logger, opts.Retention)
 	lifecycle := &recordLifecycleImpl{
 		logger:  logger.Named("record.lifecycle"),
 		pruner:  pruner,

@@ -81,26 +81,6 @@ type migrationStores struct {
 	spool  filestore.Store
 }
 
-// SetAsyncJobs wires the background job service used for storage migrations.
-func (s *Service) SetAsyncJobs(asyncJobs AsyncJobService) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	s.asyncJobs = asyncJobs
-	s.mu.Unlock()
-}
-
-// SetMigrationSource configures the SQLite asset enumerator and marker.
-func (s *Service) SetMigrationSource(source MigrationSource) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	s.migrationSource = source
-	s.mu.Unlock()
-}
-
 // StartMigration queues an asynchronous job migrating historical local media
 // assets into the active remote S3 object store.
 func (s *Service) StartMigration(

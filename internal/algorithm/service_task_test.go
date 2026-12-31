@@ -87,7 +87,9 @@ func TestServiceTaskChangeDebouncesRestart(t *testing.T) {
 	algo := seedTaskAlgorithm(t, store)
 
 	resolver := &countingBrokerPathResolver{}
-	supervisor.SetBrokerSubscriptionResolver(resolver)
+	if err := supervisor.AttachBrokerSubscriptionResolver(resolver); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 
 	ctx := context.Background()
 	if err := supervisor.StartAlgorithm(ctx, algo.ToPackageMeta()); err != nil {
@@ -239,7 +241,9 @@ func TestServiceTaskChangeRestartsPackageWithNewBrokerSet(t *testing.T) {
 		zap.NewNop(),
 	)
 	resolver := &storeBackedBrokerResolver{dbStore: dbStore}
-	supervisor.SetBrokerSubscriptionResolver(resolver)
+	if err := supervisor.AttachBrokerSubscriptionResolver(resolver); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 	service := algorithm.NewService(
 		store,
 		algorithm.NewVerifier(x86Host(), algorithm.VerifyOptions{SkipDynamic: true}),
@@ -333,7 +337,9 @@ func TestTaskDrivenLazyStartupAndTeardownLifecycle(t *testing.T) {
 		zap.NewNop(),
 	)
 	resolver := &storeBackedBrokerResolver{dbStore: dbStore}
-	supervisor.SetBrokerSubscriptionResolver(resolver)
+	if err := supervisor.AttachBrokerSubscriptionResolver(resolver); err != nil {
+		t.Fatalf("attach broker resolver: %v", err)
+	}
 	service := algorithm.NewService(
 		store,
 		algorithm.NewVerifier(x86Host(), algorithm.VerifyOptions{SkipDynamic: true}),

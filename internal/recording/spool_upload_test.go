@@ -115,14 +115,18 @@ func TestRecording_SpoolTriggerAsyncUploadAndDrainOnStop(t *testing.T) {
 			UploadQueueSize:     8,
 		},
 	)
-	svc.SetFileStore(mgr)
-	svc.SetTargetProvider(spoolTargetProvider{
+	if err := svc.AttachFileStore(mgr); err != nil {
+		t.Fatalf("attach file store: %v", err)
+	}
+	if err := svc.AttachTargetProvider(spoolTargetProvider{
 		target: recording.StorageTarget{
 			Backend:  filestore.BackendS3,
 			MediaDir: mediaDir,
 			SpoolDir: spoolDir,
 		},
-	})
+	}); err != nil {
+		t.Fatalf("attach target provider: %v", err)
+	}
 
 	if err := svc.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -291,14 +295,18 @@ func TestRecording_RestartRecoveryAndFailedRetry(t *testing.T) {
 			UploadQueueSize:     8,
 		},
 	)
-	svc.SetFileStore(remoteStore)
-	svc.SetTargetProvider(spoolTargetProvider{
+	if err := svc.AttachFileStore(remoteStore); err != nil {
+		t.Fatalf("attach file store: %v", err)
+	}
+	if err := svc.AttachTargetProvider(spoolTargetProvider{
 		target: recording.StorageTarget{
 			Backend:  filestore.BackendS3,
 			MediaDir: mediaDir,
 			SpoolDir: spoolDir,
 		},
-	})
+	}); err != nil {
+		t.Fatalf("attach target provider: %v", err)
+	}
 
 	if err := svc.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)

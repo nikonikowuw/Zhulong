@@ -62,7 +62,7 @@ type algorithmParams struct {
 	Logger     *zap.Logger
 }
 
-func provideAlgorithm(p algorithmParams) algorithmOut {
+func provideAlgorithm(p algorithmParams) (algorithmOut, error) {
 	comp := algorithm.NewAlgorithmComponents(
 		p.DBProvider,
 		newAlgorithmRuntime(p.Config.DataDir),
@@ -74,13 +74,17 @@ func provideAlgorithm(p algorithmParams) algorithmOut {
 		streamHub: p.StreamHub,
 		logger:    p.Logger,
 	}
-	comp.Supervisor.SetBrokerSubscriptionResolver(taskBrokerResolver)
+	if err := comp.Supervisor.AttachBrokerSubscriptionResolver(taskBrokerResolver); err != nil {
+		return algorithmOut{}, fmt.Errorf("attach broker subscription resolver: %w", err)
+	}
 	// 任务级配置（逐路流的 task_algorithms.config_json）走 Broker 广播 + 握手重放，
 	// 进程级配置走 argv `--config`：argv 无法表达 per-stream 值。
-	comp.Supervisor.SetTaskConfig(
+	if err := comp.Supervisor.AttachTaskConfig(
 		taskBrokerResolver,
 		algorunner.NewTaskConfigBroadcaster(p.Engine, p.Logger),
-	)
+	); err != nil {
+		return algorithmOut{}, fmt.Errorf("attach task config: %w", err)
+	}
 	galleryBroadcaster := algorunner.NewGalleryBroadcaster(p.Engine, p.Logger)
 	return algorithmOut{
 		Store:              comp.Store,
@@ -92,7 +96,7 @@ func provideAlgorithm(p algorithmParams) algorithmOut {
 		GalleryBroadcaster: galleryBroadcaster,
 		ProtectedRoutes:    comp.ProtectedRoutes,
 		UploadRoutes:       comp.UploadRoutes,
-	}
+	}, nil
 }
 
 // --- Task ---
@@ -117,15 +121,18 @@ type taskParams struct {
 	Logger      *zap.Logger
 }
 
-func provideTaskComponents(p taskParams) taskOut {
+func provideTaskComponents(p taskParams) (taskOut, error) {
 	configCache := task.NewRegionConfigCache(p.Store, p.Logger)
-	p.StreamHub.SetRegionConfigProvider(configCache)
+	if err := p.StreamHub.AttachRegionConfigProvider(configCache); err != nil {
+		return taskOut{}, fmt.Errorf("attach region config provider: %w", err)
+	}
 
-	clipPolicyCache := task.NewClipPolicyCache(p.Store, p.Logger)
-	clipPolicyCache.SetOnReload(func(ctx context.Context) {
+	clipPolicyCache := task.NewClipPolicyCache(p.Store, p.Logger, func(ctx context.Context) {
 		p.StreamHub.RefreshRecorders(ctx)
 	})
-	p.StreamHub.SetClipPolicyProvider(clipPolicyCache)
+	if err := p.StreamHub.AttachClipPolicyProvider(clipPolicyCache); err != nil {
+		return taskOut{}, fmt.Errorf("attach clip policy provider: %w", err)
+	}
 
 	// Both the algorithm supervisor and the caches must react to task changes.
 	// The caches own their own error handling, so no adapter is needed here.
@@ -137,9 +144,13 @@ func provideTaskComponents(p taskParams) taskOut {
 	// 任务级裁剪：Store 直接满足 camera.TaskCropProvider；
 	// 保存后由监听器刷新媒体层。
 	// 必须在 Service 构造后注册（保存事件在 UpdateTask/SaveTask 内同步广播）。
-	p.StreamHub.SetTaskCropProvider(p.Store)
+	if err := p.StreamHub.AttachTaskCropProvider(p.Store); err != nil {
+		return taskOut{}, fmt.Errorf("attach task crop provider: %w", err)
+	}
 	service := task.NewService(p.Store, p.AlgoService, listeners, p.Logger)
-	service.SetTaskSavedListener(taskCropListener{hub: p.StreamHub, logger: p.Logger})
+	if err := service.AttachTaskSavedListener(taskCropListener{hub: p.StreamHub, logger: p.Logger}); err != nil {
+		return taskOut{}, fmt.Errorf("attach task saved listener: %w", err)
+	}
 	// The worker is started and stopped by lifecycleRuntime: it must observe an
 	// open database and a started algorithm service, and stop before both are
 	// torn down. An Fx hook start raced the migration; the ordered runtime owns it now.
@@ -153,7 +164,7 @@ func provideTaskComponents(p taskParams) taskOut {
 		ClipPolicyCache: clipPolicyCache,
 		ScheduleWorker:  scheduleWorker,
 		ProtectedRoutes: handler,
-	}
+	}, nil
 }
 
 // --- Person ---
@@ -179,7 +190,7 @@ type personParams struct {
 	Logger      *zap.Logger
 }
 
-func providePerson(p personParams) personOut {
+func providePerson(p personParams) (personOut, error) {
 	facesDir := p.Config.FacesDir
 	if facesDir == "" {
 		facesDir = filepath.Join(p.Config.DataDir, "faces")
@@ -223,7 +234,12 @@ func providePerson(p personParams) personOut {
 			p.AsyncJobs.RegisterHandler(comp.ReextractJobHandler)
 		}
 	}
-	p.Supervisor.SetGallerySync(&supervisorGallerySyncAdapter{service: comp.Service}, p.Broadcaster)
+	if err := p.Supervisor.AttachGallerySync(
+		&supervisorGallerySyncAdapter{service: comp.Service},
+		p.Broadcaster,
+	); err != nil {
+		return personOut{}, fmt.Errorf("attach gallery sync: %w", err)
+	}
 	return personOut{
 		Store:           comp.Store,
 		Service:         comp.Service,
@@ -231,5 +247,5 @@ func providePerson(p personParams) personOut {
 		Lifecycle:       comp.Lifecycle,
 		ProtectedRoutes: comp.ProtectedRoutes,
 		UploadRoutes:    comp.UploadRoutes,
-	}
+	}, nil
 }

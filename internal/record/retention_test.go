@@ -161,9 +161,10 @@ func TestRetentionPrunerDeletesRowsOnlyAfterSnapshotFilesAreRemoved(t *testing.T
 		fresh.captureImagePath:   true,
 	}}
 
-	pruner := record.NewRetentionPruner(store, zap.NewNop(), record.RetentionOptions{})
-	pruner.SetRetentionDaysProvider(&stubRetentionDays{days: 30})
-	pruner.SetSnapshotFileChecker(checker)
+	pruner := record.NewRetentionPruner(store, zap.NewNop(), record.RetentionOptions{
+		DaysProvider: &stubRetentionDays{days: 30},
+		FileChecker:  checker,
+	})
 
 	first, err := pruner.PruneNow(ctx)
 	if err != nil {
@@ -257,8 +258,9 @@ func TestRetentionPrunerNoOpWithoutPolicy(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pruner := record.NewRetentionPruner(store, zap.NewNop(), record.RetentionOptions{})
-			pruner.SetRetentionDaysProvider(tc.provider)
+			pruner := record.NewRetentionPruner(store, zap.NewNop(), record.RetentionOptions{
+				DaysProvider: tc.provider,
+			})
 
 			result, err := pruner.PruneNow(ctx)
 			if err != nil {
@@ -288,8 +290,9 @@ func TestRetentionPrunerPropagatesProviderError(t *testing.T) {
 	old := seedRecordRows(t, store, "cam_01", time.Now().UTC().Add(-1000*24*time.Hour))
 
 	boom := errors.New("storage config unavailable")
-	pruner := record.NewRetentionPruner(store, zap.NewNop(), record.RetentionOptions{})
-	pruner.SetRetentionDaysProvider(&stubRetentionDays{days: 30, err: boom})
+	pruner := record.NewRetentionPruner(store, zap.NewNop(), record.RetentionOptions{
+		DaysProvider: &stubRetentionDays{days: 30, err: boom},
+	})
 
 	if _, err := pruner.PruneNow(ctx); !errors.Is(err, boom) {
 		t.Fatalf("expected wrapped provider error, got %v", err)
@@ -312,9 +315,10 @@ func TestRetentionPrunerDoesNotDeleteRowsWhenSnapshotCheckFails(t *testing.T) {
 	old := seedRecordRows(t, store, "cam_01", time.Now().UTC().Add(-1000*24*time.Hour))
 
 	boom := errors.New("media root unavailable")
-	pruner := record.NewRetentionPruner(store, zap.NewNop(), record.RetentionOptions{})
-	pruner.SetRetentionDaysProvider(&stubRetentionDays{days: 30})
-	pruner.SetSnapshotFileChecker(&snapshotFileChecker{err: boom})
+	pruner := record.NewRetentionPruner(store, zap.NewNop(), record.RetentionOptions{
+		DaysProvider: &stubRetentionDays{days: 30},
+		FileChecker:  &snapshotFileChecker{err: boom},
+	})
 	if _, err := pruner.PruneNow(ctx); !errors.Is(err, boom) {
 		t.Fatalf("expected wrapped snapshot-check error, got %v", err)
 	}
@@ -343,9 +347,11 @@ func TestRetentionPrunerDeletesInBatches(t *testing.T) {
 	}
 
 	// 批大小 2 小于待删行数：必须循环多轮才能删完，验证「分批」真的在分批。
-	pruner := record.NewRetentionPruner(store, zap.NewNop(), record.RetentionOptions{BatchSize: 2})
-	pruner.SetRetentionDaysProvider(&stubRetentionDays{days: 1})
-	pruner.SetSnapshotFileChecker(checker)
+	pruner := record.NewRetentionPruner(store, zap.NewNop(), record.RetentionOptions{
+		BatchSize:    2,
+		DaysProvider: &stubRetentionDays{days: 1},
+		FileChecker:  checker,
+	})
 
 	result, err := pruner.PruneNow(ctx)
 	if err != nil {
@@ -378,9 +384,9 @@ func TestRetentionPrunerBackgroundLoopStops(t *testing.T) {
 		Interval:     5 * time.Millisecond,
 		InitialDelay: time.Nanosecond,
 		BatchSize:    100,
+		DaysProvider: provider,
+		FileChecker:  &snapshotFileChecker{files: make(map[string]bool)},
 	})
-	pruner.SetRetentionDaysProvider(provider)
-	pruner.SetSnapshotFileChecker(&snapshotFileChecker{files: make(map[string]bool)})
 
 	pruner.Start(context.Background())
 

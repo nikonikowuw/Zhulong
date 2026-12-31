@@ -30,9 +30,17 @@ type ClipPolicyCache struct {
 	onReload atomic.Pointer[func(context.Context)]
 }
 
-// NewClipPolicyCache constructs a new ClipPolicyCache.
+// NewClipPolicyCache constructs a new ClipPolicyCache. onReload is invoked after
+// every successful Reload (the app layer wires StreamHub.RefreshRecorders here;
+// task does not depend on camera). It runs synchronously on the reloading
+// goroutine and must not call Reload.
+//
 // ⚠️ Pure constructor: does not perform DB queries or open resources.
-func NewClipPolicyCache(store *Store, logger *zap.Logger) *ClipPolicyCache {
+func NewClipPolicyCache(
+	store *Store,
+	logger *zap.Logger,
+	onReload func(context.Context),
+) *ClipPolicyCache {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
@@ -41,18 +49,10 @@ func NewClipPolicyCache(store *Store, logger *zap.Logger) *ClipPolicyCache {
 		policies:      map[regionKey]ClipConfig{},
 		recorderPreMS: map[string]int64{},
 	})
-	return cache
-}
-
-// SetOnReload registers a hook invoked after every successful Reload (e.g. the app layer
-// wires StreamHub.RefreshRecorders here; task does not depend on camera). nil clears it.
-// The hook runs synchronously on the reloading goroutine and must not call Reload.
-func (c *ClipPolicyCache) SetOnReload(fn func(ctx context.Context)) {
-	if fn == nil {
-		c.onReload.Store(nil)
-		return
+	if onReload != nil {
+		cache.onReload.Store(&onReload)
 	}
-	c.onReload.Store(&fn)
+	return cache
 }
 
 // PolicyFor returns the enabled clip policy for the given camera and algorithm.

@@ -225,7 +225,9 @@ func TestService_TriggerManualCleanup(t *testing.T) {
 		_ = svc.Stop(ctx)
 	}()
 	pruned := make(chan struct{}, 1)
-	svc.SetAfterPrune(func(context.Context, []string) { pruned <- struct{}{} })
+	attachRetentionForTest(svc, RetentionHooks{
+		AfterPrune: func(context.Context, []string) { pruned <- struct{}{} },
+	})
 
 	// Put an expired export
 	expDir := filepath.Join(mediaDir, "exports")

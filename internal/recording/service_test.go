@@ -675,7 +675,11 @@ func TestCleanupOnce(t *testing.T) {
 		}
 	}
 
-	e.svc.SetRetentionDaysProvider(recording.RetentionDaysFunc(func(context.Context) (int, error) { return 30, nil }))
+	if err := e.svc.AttachRetentionDaysProvider(recording.RetentionDaysFunc(
+		func(context.Context) (int, error) { return 30, nil },
+	)); err != nil {
+		t.Fatalf("attach retention days provider: %v", err)
+	}
 	if err := e.svc.CleanupOnce(ctx); err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
@@ -780,11 +784,13 @@ func TestFallthroughAbortAndOrphanLockCleanup(t *testing.T) {
 		t.Fatalf("create rec: %v", err)
 	}
 
-	e.svc.SetFileChecker(stubClipFileChecker{
+	if err := e.svc.AttachFileChecker(stubClipFileChecker{
 		fn: func(context.Context, string) (bool, error) {
 			return false, errors.New("media root fallen through")
 		},
-	})
+	}); err != nil {
+		t.Fatalf("attach file checker: %v", err)
+	}
 	if err := e.svc.CleanupOnce(ctx); err == nil {
 		t.Fatal("expected CleanupOnce error on fallthrough")
 	}
@@ -826,12 +832,14 @@ func TestRepairLeftovers_MixedS3AndLocalStillChecksFallthrough(t *testing.T) {
 	}
 
 	var checkedPath string
-	e.svc.SetFileChecker(stubClipFileChecker{
+	if err := e.svc.AttachFileChecker(stubClipFileChecker{
 		fn: func(_ context.Context, relPath string) (bool, error) {
 			checkedPath = relPath
 			return false, errors.New("media root fallen through")
 		},
-	})
+	}); err != nil {
+		t.Fatalf("attach file checker: %v", err)
+	}
 	if err := e.svc.RepairLeftovers(ctx); err == nil {
 		t.Fatal("expected RepairLeftovers error when any row is local and root falls through")
 	}

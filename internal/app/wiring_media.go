@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+
 	"go.uber.org/zap"
 
 	"github.com/nikonikowuw/Zhulong/internal/asyncjob"
@@ -149,7 +151,7 @@ type storageParams struct {
 	Logger       *zap.Logger
 }
 
-func provideStorage(p storageParams) storageOut {
+func provideStorage(p storageParams) (storageOut, error) {
 	var secretCipher storage.SecretCipher
 	if p.CamCipher != nil {
 		secretCipher = p.CamCipher
@@ -177,36 +179,37 @@ func provideStorage(p storageParams) storageOut {
 		Logger:        p.Logger,
 	})
 
-	comp.Service.SetRemoteStore(fsMgr)
-	comp.Service.SetRemotePruneProvider(&appRemotePruneProvider{dbProvider: p.DBProvider})
-	comp.Service.SetRemoteClipReconciler(reconcileRemoteDeletedClips(p.DBProvider, p.Logger))
-	comp.Service.SetMigrationSource(newSQLiteStorageMigrationSource(p.DBProvider, namespaceRoots))
-	if p.AsyncJobs != nil {
-		comp.Service.SetAsyncJobs(p.AsyncJobs)
-		p.AsyncJobs.RegisterHandler(comp.MigrationHandler)
-	}
-	comp.Service.SetConfigChangeListener(
-		makeFileStoreConfigSync(fileStoreConfigSyncDeps{
+	if err := comp.Service.AttachRemoteDependencies(storage.RemoteDependencies{
+		Store:           fsMgr,
+		PruneProvider:   &appRemotePruneProvider{dbProvider: p.DBProvider},
+		ClipReconciler:  reconcileRemoteDeletedClips(p.DBProvider, p.Logger),
+		MigrationSource: newSQLiteStorageMigrationSource(p.DBProvider, namespaceRoots),
+		AsyncJobs:       p.AsyncJobs,
+		ConfigChanged: makeFileStoreConfigSync(fileStoreConfigSyncDeps{
 			mgr:            fsMgr,
 			svc:            comp.Service,
 			namespaceRoots: namespaceRoots,
 			inspector:      mountInspector,
 			logger:         p.Logger,
 		}),
-	)
+	}); err != nil {
+		return storageOut{}, fmt.Errorf("attach storage remote dependencies: %w", err)
+	}
+	if p.AsyncJobs != nil {
+		p.AsyncJobs.RegisterHandler(comp.MigrationHandler)
+	}
 
 	return storageOut{
 		Repository:         comp.Repository,
 		Inspector:          comp.Inspector,
 		Gate:               comp.Gate,
-		Cleaner:            comp.Cleaner,
 		Service:            comp.Service,
 		Handler:            comp.Handler,
 		Lifecycle:          comp.Lifecycle,
 		FileStore:          fsMgr,
 		FileStoreLifecycle: fsMgr,
 		ProtectedRoutes:    comp.ProtectedRoutes,
-	}
+	}, nil
 }
 
 // --- Media file ---

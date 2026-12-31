@@ -156,25 +156,10 @@ func NewService(
 	return s
 }
 
-// SetRetentionDaysProvider injects RecordingsRetentionDays (used to age out failed rows).
-// Unset ⇒ failed rows are never deleted automatically.
-func (s *Service) SetRetentionDaysProvider(p RetentionDaysProvider) {
-	s.depsMu.Lock()
-	s.retention = p
-	s.depsMu.Unlock()
-}
-
 func (s *Service) retentionProvider() RetentionDaysProvider {
 	s.depsMu.RLock()
 	defer s.depsMu.RUnlock()
 	return s.retention
-}
-
-// SetFileChecker injects a fallthrough-safe media file checker (backed by mediafile.Service).
-func (s *Service) SetFileChecker(c ClipFileChecker) {
-	s.depsMu.Lock()
-	s.fileChecker = c
-	s.depsMu.Unlock()
 }
 
 func (s *Service) clipFileChecker() ClipFileChecker {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"path/filepath"
 
 	"go.uber.org/zap"
@@ -141,7 +142,7 @@ type alertPushParams struct {
 	Logger           *zap.Logger
 }
 
-func provideAlertPush(p alertPushParams) alertPushOut {
+func provideAlertPush(p alertPushParams) (alertPushOut, error) {
 	var hbProvider alertpush.HeartbeatSnapshotProvider
 	if p.StatusSnapshot != nil {
 		hbProvider = p.StatusSnapshot
@@ -178,7 +179,9 @@ func provideAlertPush(p alertPushParams) alertPushOut {
 	})
 
 	p.CameraManager.AddEncryptedDataProbe(comp.Store)
-	p.RecordService.SetAlarmListener(comp.Dispatcher)
+	if err := p.RecordService.AttachAlarmListener(comp.Dispatcher); err != nil {
+		return alertPushOut{}, fmt.Errorf("attach alertpush alarm listener: %w", err)
+	}
 	if p.SystemInfo != nil {
 		p.SystemInfo.AddChangeListener(func(string) {
 			comp.Dispatcher.RequestReload()
@@ -194,5 +197,5 @@ func provideAlertPush(p alertPushParams) alertPushOut {
 		Lifecycle:         comp.Lifecycle,
 		ProtectedRoutes:   comp.ProtectedRoutes,
 		SignedMediaRoutes: comp.SignedMediaRoutes,
-	}
+	}, nil
 }

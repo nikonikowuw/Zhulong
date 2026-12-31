@@ -166,16 +166,16 @@ func TestClipPolicyCache(t *testing.T) {
 	insertMockAlgorithm(t, db, "algo_2", "det_2", 10)
 	insertMockAlgorithm(t, db, "algo_3", "det_3", 10)
 
-	cache := task.NewClipPolicyCache(store, zap.NewNop())
+	var hookCalls atomic.Int32
+	cache := task.NewClipPolicyCache(store, zap.NewNop(), func(context.Context) {
+		hookCalls.Add(1)
+	})
 	if _, ok := cache.PolicyFor("cam_1", "algo_1"); ok {
 		t.Fatalf("expected empty cache initially")
 	}
 	if _, ok := cache.RecorderFor("cam_1"); ok {
 		t.Fatalf("expected no recorder initially")
 	}
-
-	var hookCalls atomic.Int32
-	cache.SetOnReload(func(context.Context) { hookCalls.Add(1) })
 
 	mustCreate := func(tsk *task.Task) {
 		t.Helper()
@@ -252,18 +252,10 @@ func TestClipPolicyCache(t *testing.T) {
 	if hookCalls.Load() != 2 {
 		t.Fatalf("hook should fire on every reload")
 	}
-
-	cache.SetOnReload(nil)
-	if err := cache.Reload(ctx); err != nil {
-		t.Fatalf("reload: %v", err)
-	}
-	if hookCalls.Load() != 2 {
-		t.Fatalf("cleared hook must not fire")
-	}
 }
 
 func TestClipPolicyCacheNilStore(t *testing.T) {
-	cache := task.NewClipPolicyCache(nil, nil)
+	cache := task.NewClipPolicyCache(nil, nil, nil)
 	if err := cache.Reload(context.Background()); err != nil {
 		t.Fatalf("nil store reload should be a no-op: %v", err)
 	}

@@ -102,6 +102,10 @@ var (
 	ErrAlgorithmNotInCrashLoop = errors.New("algorithm is not in CRASH_LOOP")
 	ErrAlgorithmAlreadyRunning = errors.New("algorithm worker is already running or supervised")
 	ErrNoBrokerSockets         = errors.New("cannot start runner without broker sockets")
+
+	// Attach sentinels. Attach* is assembly-time only and may be called once.
+	ErrNilDependency   = errors.New("algorunner: nil dependency")
+	ErrAlreadyAttached = errors.New("algorunner: dependency already attached")
 )
 
 // errNoLifecycleStore reports a RestartAlgorithm call on a supervisor built
@@ -136,27 +140,42 @@ func NewSupervisor(
 	}
 }
 
-// SetBrokerSubscriptionResolver sets the resolver for multi-stream broker subscriptions.
+// AttachBrokerSubscriptionResolver installs the resolver for multi-stream
+// broker subscriptions.
 //
 // The resolver is late-bound because it lives in the native engine, which is
-// created after the supervisor. It must be set before the first
-// StartAlgorithm/RestartAlgorithm call; changing it while runners are supervised
-// only affects their next (re)start.
-func (s *Supervisor) SetBrokerSubscriptionResolver(resolver BrokerSubscriptionResolver) {
+// created after the supervisor. It must be attached before the first
+// StartAlgorithm/RestartAlgorithm call.
+func (s *Supervisor) AttachBrokerSubscriptionResolver(resolver BrokerSubscriptionResolver) error {
+	if resolver == nil {
+		return ErrNilDependency
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.resolver != nil {
+		return ErrAlreadyAttached
+	}
 	s.resolver = resolver
+	return nil
 }
 
-// SetGallerySync sets the gallery sync provider and broadcaster for runner cold starts.
-//
-// Like SetBrokerSubscriptionResolver it is late-bound and must be set before the
-// first StartAlgorithm call.
-func (s *Supervisor) SetGallerySync(provider GallerySyncProvider, broadcaster *GalleryBroadcaster) {
+// AttachGallerySync installs the gallery sync provider and broadcaster used by
+// runner cold starts.
+func (s *Supervisor) AttachGallerySync(
+	provider GallerySyncProvider,
+	broadcaster *GalleryBroadcaster,
+) error {
+	if provider == nil || broadcaster == nil {
+		return ErrNilDependency
+	}
 	s.mu.Lock()
+	if s.gallerySyncProvider != nil || s.galleryBroadcaster != nil {
+		s.mu.Unlock()
+		return ErrAlreadyAttached
+	}
 	s.gallerySyncProvider = provider
 	s.galleryBroadcaster = broadcaster
-	startLoop := !s.galleryReconcileStarted && provider != nil && broadcaster != nil
+	startLoop := !s.galleryReconcileStarted
 	if startLoop {
 		if s.galleryReconcileDone == nil {
 			// A supervisor assembled by hand (tests, future refactors) has no done
@@ -171,19 +190,27 @@ func (s *Supervisor) SetGallerySync(provider GallerySyncProvider, broadcaster *G
 	if startLoop {
 		go s.galleryReconcileLoop(galleryReconcileInterval, s.countLiveRunners)
 	}
+	return nil
 }
 
-// SetTaskConfig wires the per-stream task configuration path: the provider turns
-// (algorithm, streams) into config JSON, the broadcaster pushes it to each
+// AttachTaskConfig wires the per-stream task configuration path: the provider
+// turns (algorithm, streams) into config JSON, the broadcaster pushes it to each
 // stream's FrameBroker, which replays it to every package that connects later.
-//
-// Like SetGallerySync it is late-bound and must be set before the first
-// StartAlgorithm call.
-func (s *Supervisor) SetTaskConfig(provider TaskConfigProvider, broadcaster *TaskConfigBroadcaster) {
+func (s *Supervisor) AttachTaskConfig(
+	provider TaskConfigProvider,
+	broadcaster *TaskConfigBroadcaster,
+) error {
+	if provider == nil || broadcaster == nil {
+		return ErrNilDependency
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.taskConfigProvider != nil || s.taskConfigCast != nil {
+		return ErrAlreadyAttached
+	}
 	s.taskConfigProvider = provider
 	s.taskConfigCast = broadcaster
+	return nil
 }
 
 // pushTaskConfigs seeds each stream's broker cache with the current task config.

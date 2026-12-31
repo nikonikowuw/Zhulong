@@ -21,8 +21,11 @@
 
 ## 2. 显式装配原则与四路路由切片
 
-- **不引入 Fx/Wire**：`New(config) (*App, error)` 用一条依赖排序的直线调用构造全部领域；provider 纯函数与 `*Out`/`*Params` 结构保留。长期目标是把副作用收敛到构造后的 Attach 与 Start（现状见下条）。
-- **装配目标是 Construct → Attach → Start 三段**：当前 `New` 负责 Construct，跨域 `Set*` 仍随 provider 执行；**Attach 收敛是后续子任务**。业务构造函数必须保持纯粹（不开文件/不起 goroutine/不绑 socket）。
+- **不引入 Fx/Wire**：`New(config) (*App, error)` 用一条依赖排序的直线调用构造全部领域；provider 纯函数与 `*Out`/`*Params` 结构保留。副作用收敛到构造后的 Attach 与 Start。
+- **装配目标是 Construct → Attach → Start 三段**：`New` 只负责 Construct；跨域协作者在构造后由 provider（或 `New` 自身）调一次 `AttachX(...) error`，随后才进入 Start。业务构造函数必须保持纯粹（不开文件/不起 goroutine/不绑 socket）。
+- **Attach 合同**：每个 Attach 只允许在装配期调用一次；nil 依赖返回包内 `ErrNilDependency`、重复调用返回 `ErrAlreadyAttached`，`New` 必须逐条检查并带装配上下文包装返回。Attach 之后不得并发调用，也不得用于运行期换依赖；真正的运行期可变配置才保留 `Set*`。
+- **Attach 与 Options 的取舍**：固定协作者直接进构造函数 `*Options`；跨域、环依赖或事件订阅用 Attach（A 先于 B 构造但需要 B 的协作者）。同域内部 setter 可保留；跨域可变 setter 应为 0，`internal/app` 中仅剩同域/runtime 的 `Set*`。
+- **Retention 桥**：storage 保留清理后的 record 对账由 `record.NewStorageRetentionBridge` 提供，装配根只把方法值传给 `storage.AttachRetentionHooks`；record 不 import storage。
 - **装配顺序以真实依赖拓扑为准**，不得照抄历史模块顺序。三条必查边：
   - `asyncjob` 先于 `storage`（否则 storage 的迁移 handler 静默丢失）；
   - `task.Store` 先于 `algorithm`（supervisor 读取任务配置）；

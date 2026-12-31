@@ -77,7 +77,9 @@ func newCropTestHub(
 		zap.NewNop(),
 	)
 	if provider != nil {
-		hub.SetTaskCropProvider(provider)
+		if err := hub.AttachTaskCropProvider(provider); err != nil {
+			t.Fatalf("attach task crop provider: %v", err)
+		}
 	}
 	return hub, store, cipher, camID, cleanup
 }

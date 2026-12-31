@@ -1479,13 +1479,17 @@ func TestStreamHub_ConsumeAIResults_RegionFiltering(t *testing.T) {
 			},
 		},
 	}
-	hub.SetRegionConfigProvider(provider)
+	if err := hub.AttachRegionConfigProvider(provider); err != nil {
+		t.Fatalf("attach region config provider: %v", err)
+	}
 
 	// Register a recording AI consumer (the persistence path). Filtering must
 	// happen before both fan-out targets, so this consumer and the eventHub must
 	// observe byte-for-byte identical payloads.
 	consumer := &recordingAIResultConsumer{}
-	hub.SetAIConsumer(consumer)
+	if err := hub.AttachAIConsumer(consumer); err != nil {
+		t.Fatalf("attach AI consumer: %v", err)
+	}
 
 	aiSub, feed := engine.NewAIResultSubscriptionForTest(16)
 	ctx := context.Background()
@@ -1596,7 +1600,9 @@ func TestStreamHub_ConsumeAIResults_BroadcastPrecedesSlowConsumer(t *testing.T) 
 		entered: make(chan struct{}, 1),
 		unblock: make(chan struct{}),
 	}
-	hub.SetAIConsumer(slowConsumer)
+	if err := hub.AttachAIConsumer(slowConsumer); err != nil {
+		t.Fatalf("attach slow AI consumer: %v", err)
+	}
 
 	aiSub, feed := engine.NewAIResultSubscriptionForTest(16)
 	ctx := context.Background()
@@ -1676,7 +1682,9 @@ func TestStreamHub_CloseWaitsForInFlightAIConsumer(t *testing.T) {
 		release:      make(chan struct{}),
 		exited:       make(chan struct{}),
 	}
-	hub.SetAIConsumer(consumer)
+	if err := hub.AttachAIConsumer(consumer); err != nil {
+		t.Fatalf("attach AI consumer: %v", err)
+	}
 
 	aiSub, feed := engine.NewAIResultSubscriptionForTest(16)
 	ctx := context.Background()

@@ -79,6 +79,11 @@ type RetentionOptions struct {
 	InitialDelay time.Duration
 	// BatchSize 为单条 DELETE 的上限，<= 0 时使用 DefaultRetentionBatchSize。
 	BatchSize int
+	// DaysProvider is the snapshot retention source (storage domain adapter).
+	// nil keeps PruneNow a safe no-op rather than deleting evidence on a guess.
+	DaysProvider RetentionDaysProvider
+	// FileChecker verifies that a persisted snapshot reference still exists.
+	FileChecker SnapshotFileChecker
 }
 
 // RetentionPruner 按抓拍保留期清理已失去快照文件的普通感知记录行。
@@ -127,36 +132,14 @@ func NewRetentionPruner(
 	}
 
 	return &RetentionPruner{
-		store:    store,
-		logger:   logger.Named("record.retention"),
-		interval: interval,
-		delay:    delay,
-		batch:    batch,
+		store:       store,
+		logger:      logger.Named("record.retention"),
+		interval:    interval,
+		delay:       delay,
+		batch:       batch,
+		provider:    opts.DaysProvider,
+		fileChecker: opts.FileChecker,
 	}
-}
-
-// SetRetentionDaysProvider 注入保留天数来源。
-//
-// 用 setter 而不是构造参数，理由与 SetSnapshotStore 相同：保留天数来自 storage 域，
-// 把它塞进构造函数会让 record 域反过来依赖存储的生命周期顺序。
-// 未注入时 PruneNow 是安全的空操作 —— 宁可不删，也不能靠猜的天数删证据。
-func (p *RetentionPruner) SetRetentionDaysProvider(provider RetentionDaysProvider) {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.provider = provider
-}
-
-// SetSnapshotFileChecker injects the safe media-file existence check.
-func (p *RetentionPruner) SetSnapshotFileChecker(checker SnapshotFileChecker) {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.fileChecker = checker
 }
 
 // Start 拉起后台巡检。（幂等：重复调用只启动一个 goroutine）

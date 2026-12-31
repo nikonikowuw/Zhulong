@@ -243,21 +243,25 @@ func TestService_TriggerManualCleanup_S3TriggersReconcilersWithoutLocalWalk(t *t
 	})
 
 	var reconciledSnapshots, reconciledClips []string
-	svc.SetRemoteStore(memStore)
-	svc.SetRemotePruneProvider(&stubRemotePruneProvider{
-		plan: RemotePrunePlan{
-			Expired: []RemotePruneUnit{
-				{ID: "snap-1", SnapshotID: "snap-1", Keys: []string{"snapshots/2026/exp.jpg"}, SizeBytes: 3},
-				{ID: "clip-1", ClipID: "clip-1", Keys: []string{"recordings/2026/exp.mp4"}, SizeBytes: 3},
+	attachRemoteForTest(svc, RemoteDependencies{
+		Store: memStore,
+		PruneProvider: &stubRemotePruneProvider{
+			plan: RemotePrunePlan{
+				Expired: []RemotePruneUnit{
+					{ID: "snap-1", SnapshotID: "snap-1", Keys: []string{"snapshots/2026/exp.jpg"}, SizeBytes: 3},
+					{ID: "clip-1", ClipID: "clip-1", Keys: []string{"recordings/2026/exp.mp4"}, SizeBytes: 3},
+				},
 			},
 		},
+		ClipReconciler: func(_ context.Context, ids []string) error {
+			reconciledClips = append(reconciledClips, ids...)
+			return nil
+		},
 	})
-	svc.SetAfterPrune(func(_ context.Context, ids []string) {
-		reconciledSnapshots = append(reconciledSnapshots, ids...)
-	})
-	svc.SetRemoteClipReconciler(func(_ context.Context, ids []string) error {
-		reconciledClips = append(reconciledClips, ids...)
-		return nil
+	attachRetentionForTest(svc, RetentionHooks{
+		AfterPrune: func(_ context.Context, ids []string) {
+			reconciledSnapshots = append(reconciledSnapshots, ids...)
+		},
 	})
 
 	summary, err := svc.TriggerManualCleanup(ctx, "admin", "127.0.0.1")
