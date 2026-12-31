@@ -32,7 +32,7 @@
 
 - [x] 三个子任务均已归档，`task.py list` 状态正确（3/3 done）。提交位于堆叠分支
   `task/12-31-explicit-assembly` → `task/12-31-lifecycle-stage-model` → `task/12-31-attach-phase`，
-  以 `dev` 为共同祖先；是否快进/PR 合并 `dev` 留给用户决定。
+  以 `dev` 为共同祖先；`dev` 已按用户确认快进到父任务归档提交 `11e3ab3`。
 - [x] `grep -rn "go.uber.org/fx" internal cmd` 无结果；`go.mod` 无 fx/dig（`multierr` 由 zap 保留）。
 - [x] 路由数量/路径与子任务 1 基线一致；`/api/v1/health`、SPA、404、SIGTERM 由 `make smoke` 覆盖。
 - [x] `lifecycleStopOrder` 顺序测试全绿；`make check` 全绿。

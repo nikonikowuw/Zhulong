@@ -10,7 +10,7 @@
 
 三个子任务以 `dev`（`6f416bd`）为共同祖先依次堆叠：
 `task/12-31-explicit-assembly` → `task/12-31-lifecycle-stage-model` → `task/12-31-attach-phase`。
-本地 `dev` 尚未移动；快进或 PR 合并留给用户决定。
+本地 `dev` 已按用户确认快进到父任务归档提交 `11e3ab3`（与堆叠分支末端一致）。
 
 ## Cross-child Acceptance
 
