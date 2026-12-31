@@ -11,22 +11,27 @@
 ### S1. 单一 stage 注册表
 
 - 定义 `stage` 值：`name`、`required`、`start func(context.Context) error`、`stop func(context.Context) error`、
-  `started bool`，以及仅「构造即拥有、无 start」的标记（fileStore、apiToken）。
+  `started bool`；fileStore / apiToken 这类「构造后只需释放」的约定用**无 start 的 stage**表达，
+  到达该位置时自动置 `started`，从而保持「启动没有走到这一步就不 Stop」的现状。
 - 启动顺序是一个显式的 stage 列表；停机顺序是一个显式的 name 列表（**不是**启动逆序）。
 - 每个 stage 自己保存 `started`，删除 `xxxReady` 字段。
 
 ### S2. 策略成为数据
 
 - `required` stage 失败：返回错误并触发 rollback（现有 `failStart` 语义）。
+  `database` 与 `native` 标记 `stopOnStartError`：database 失败仍 `Close`；
+  native 失败时只回退已启动的 log sink/queue，engine 由内部子状态守卫。
 - `degradable` stage 失败：`degradedStart(name, err)`，仍置 `started = true`（语义：Stop 必须运行）。
+- 其余 `required` stage（audit/camera/http 等）成功后才置 `started = true`，
+  现有失败路径不调用自身 Stop，不能因为 stage 化而新增一次 Stop。
 - 不允许在 `Start` 主体里散落 `if r.xxx != nil { if err := ...; err != nil { r.degradedStart(...) } }`。
 
 ### S3. 语义保持
 
-- 停机顺序保持：gb28181 → camera → asyncJobs → taskWorker → algorithm → person → spatial → alertPush →
-  record+snapshot → recording → storage → fileStore → systemInfo → systemTime → network → audit → apiToken →
-  native → database。
-- HTTP 优雅排空仍在 `stopSequence` 之前；logger sync/close 仍在最后。
+- 停机顺序保持（子任务 1 修正后的真实顺序）：http → taskWorker → gb28181 → camera → asyncJobs → algorithm →
+  person → spatial → alertPush → record → snapshot → recording → storage → fileStore → systemInfo → systemTime →
+  network → audit → apiToken → native → database。
+- HTTP 优雅排空仍是 `lifecycleStopOrder` 的第一步；logger sync/close 仍在最后。
 - 日志 sink prepare、native log 注册/注销、camera InitCipher、storage remote sync、record context、
   HTTP listener/TLS 等特例保持现有行为；允许用单个 stage 的闭包承载多步。
 - `startAttempted` 与重复 Start 拒绝保留。

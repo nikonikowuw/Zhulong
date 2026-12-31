@@ -103,11 +103,7 @@ func TestLifecycleFileStoreStopsAfterStorageAndSyncsAfterInitCipher(t *testing.T
 		Logger:    zap.NewNop(),
 	})
 
-	rt.storageReady = true
-	rt.fileStoreReady = true
-	rt.cameraReady = true
-	rt.nativeReady = true
-	rt.databaseReady = true
+	markStarted(rt, "storage", "file_store", "camera", "native", "database")
 
 	if err := rt.Stop(ctx); err != nil {
 		t.Fatalf("Stop failed: %v", err)
@@ -128,10 +124,7 @@ func TestLifecycleFileStoreStopsAfterStorageAndSyncsAfterInitCipher(t *testing.T
 		Config:    DefaultConfig(),
 		Logger:    zap.NewNop(),
 	})
-	rtRollback.storageReady = true
-	rtRollback.fileStoreReady = true
-	rtRollback.nativeReady = true
-	rtRollback.databaseReady = true
+	markStarted(rtRollback, "storage", "file_store", "native", "database")
 	if err := errors.Join(rtRollback.rollback(ctx)...); err != nil {
 		t.Fatalf("rollback failed: %v", err)
 	}

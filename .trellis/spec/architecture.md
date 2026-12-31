@@ -73,7 +73,7 @@
 
 - C++17 与 CMake 管理原生静态 Engine；根级 `Makefile` 编排前端、Native、Swagger 与 Go 构建。
 - Go 宿主使用**手写显式装配**，不引入 Fx/Wire：构造函数保持纯粹，装配顺序由真实依赖拓扑决定，
-  启停与回滚只由 `internal/app/runtime.go` 的 `stopSequence()` 管理。
+  启停与回滚只由 `internal/app/runtime_stages.go` 的 stage 列表与 `lifecycleStopOrder` 管理。
 - Go 通过 CGO `mattn/go-sqlite3` 访问 SQLite，schema 变更使用版本化 SQL migration，不用 GORM `AutoMigrate`。
 - 前端使用 `react-i18next` / `i18next`，语言为 `en`、`zh-Hans`、`zh-Hant`。
 - 硬件后端是否可用由目标平台 profile 与 SDK/BSP 决定；参阅 [原生硬件后端规范](./native/hardware-backends.md)，不要从通用架构图推断支持范围。

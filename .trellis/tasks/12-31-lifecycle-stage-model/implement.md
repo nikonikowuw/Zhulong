@@ -28,7 +28,9 @@ python3 native/scripts/build.py go test -race ./internal/app -run 'TestShutdown|
 
 - [ ] log-sink、database、config 两缓存、audit（required + degradable 混合）。
 - [ ] network/system-time/system-info/file-store/storage/person/async-jobs/spatial/recording/snapshot/record。
-- [ ] native（logging + engine 合并）、camera-cipher、storage-remote、camera、gb28181、alert-push、algorithm、task-worker、http。
+- [ ] native 保持单条 stage，内部子状态记录 queue/sink/engine 进度，Stop 短路语义与原 closeNative 一致；
+      随后 camera-cipher、storage-remote、camera、gb28181、alert-push、algorithm、task-worker、http。
+- [ ] api-token 用无 start 的 stage 放在 native 之前，保持现有 rollback 边界。
 - [ ] 每步删除对应 `xxxReady` 与 Start 中的分支。
 - [ ] 记录 context 的 record stage 用闭包保存/取消 `recordCancel`。
 
@@ -38,9 +40,11 @@ python3 native/scripts/build.py go test -race ./internal/app -run 'TestShutdown|
 
 ## 3. 迁移停机
 
-- [ ] `stopSequence()` 改读 `stopOrder`；实现各 stage 的 stop 闭包。
+- [ ] `stopSequence()` 改读 `stopOrder`：http → task-worker → gb28181 → camera → async-jobs → algorithm →
+      person → spatial → alert-push → record → snapshot → recording → storage → file-store → system-info →
+      system-time → network → audit → api-token → native → database。
 - [ ] http stop 闭包内：level reloader 停止 → graceful drain → force close。
-- [ ] native stop 闭包内：engine Stop/Close → unregister native log sink → queue drain。
+- [ ] native stop 闭包按 engine → sink → queue 顺序执行，任一失败短路。
 - [ ] record stop 闭包内：cancel recordCtx → Service.Stop。
 - [ ] logger sync/close 保持在 stopStages 之后；保留 native 活跃时保留 logger 的条件。
 

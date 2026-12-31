@@ -65,8 +65,8 @@ Start（有序 stage）
 
 - HTTP 四路路由值组与路径、`httputil` 信封、错误码、Swagger 白名单。
 - SQLite 迁移只追加；原生 ABI、`internal/engine` 边界、`PacketView`/`AIResultView` 语义。
-- 启动降级：可选域失败只降级；`ready` 语义是「Stop 必须运行」。
-- `stopSequence()` 相对顺序及其测试（`TestStartupRollbackSharesShutdownOrder` 等）。
+- 启动降级：可选域失败只降级；stage 的 `started` 语义是「Stop 必须运行」。
+- `lifecycleStopOrder` 相对顺序及其测试（`TestStartupRollbackSharesShutdownOrder` 等）。
 - 60s Start/Stop 预算；单二进制、无 Node 运行时依赖。
 - 构造函数纯净：不开文件、不分配原生状态、不绑 socket。
 

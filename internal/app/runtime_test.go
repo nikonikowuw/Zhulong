@@ -37,6 +37,24 @@ func (l *eventLog) snapshot() []string {
 	return append([]string(nil), l.events...)
 }
 
+// markStarted marks stages as already started for tests that construct a
+// lifecycleRuntime literal and call Stop or rollback without running Start.
+func markStarted(rt *lifecycleRuntime, names ...string) {
+	rt.ensureStages()
+	for _, name := range names {
+		s := rt.stage(name)
+		if s == nil {
+			panic("markStarted: unknown stage " + name)
+		}
+		s.started = true
+		if name == "native" && rt.nativeState != nil {
+			// The tests using markStarted have no native log queue; they only
+			// expect engine Close to run.
+			rt.nativeState.engineStarted = true
+		}
+	}
+}
+
 type databaseStub struct {
 	events  *eventLog
 	openErr error
@@ -277,28 +295,23 @@ func TestAIShutdownOrderPrecedesNativeClose(t *testing.T) {
 	events := &eventLog{}
 	serveDone := make(chan error, 1)
 	runtime := &lifecycleRuntime{
-		database:       databaseStub{events: events},
-		native:         engineStub{events: events},
-		camera:         cameraStub{events: events},
-		algorithm:      algorithmStub{events: events},
-		person:         personLifecycleStub{events: events},
-		asyncJobs:      asyncJobLifecycleStub{events: events},
-		server:         &http.Server{Addr: "127.0.0.1:0"},
-		logger:         zap.NewNop(),
-		databaseReady:  true,
-		nativeReady:    true,
-		cameraReady:    true,
-		algorithmReady: true,
-		personReady:    true,
-		asyncJobsReady: true,
-		httpReady:      true,
-		serveDone:      serveDone,
+		database:  databaseStub{events: events},
+		native:    engineStub{events: events},
+		camera:    cameraStub{events: events},
+		algorithm: algorithmStub{events: events},
+		person:    personLifecycleStub{events: events},
+		asyncJobs: asyncJobLifecycleStub{events: events},
+		server:    &http.Server{Addr: "127.0.0.1:0"},
+		logger:    zap.NewNop(),
+		serveDone: serveDone,
 		shutdown: func(ctx context.Context) error {
 			events.add("http.shutdown")
 			serveDone <- http.ErrServerClosed
 			return nil
 		},
 	}
+	markStarted(runtime,
+		"database", "native", "camera", "algorithm", "person", "async_jobs", "http")
 
 	if err := runtime.Stop(context.Background()); err != nil {
 		t.Fatalf("unexpected stop error: %v", err)
@@ -364,35 +377,26 @@ func TestAIShutdownOrderPrecedesNativeClose(t *testing.T) {
 // 要求事件轨迹除去 HTTP 排空外逐项相等。
 func TestStartupRollbackSharesShutdownOrder(t *testing.T) {
 	build := func(events *eventLog) *lifecycleRuntime {
-		return &lifecycleRuntime{
-			database:       databaseStub{events: events},
-			native:         engineStub{events: events},
-			camera:         cameraStub{events: events},
-			algorithm:      algorithmStub{events: events},
-			audit:          auditStub{events: events},
-			storage:        storageLifecycleStub{events: events},
-			fileStore:      fileStoreLifecycleStub{events: events},
-			person:         personLifecycleStub{events: events},
-			asyncJobs:      asyncJobLifecycleStub{events: events},
-			record:         &recordContextStub{events: events},
-			snapshot:       snapshotLifecycleStub{events: events},
-			spatial:        spatialLifecycleStub{events: events},
-			alertPush:      alertPushStub{events: events},
-			logger:         zap.NewNop(),
-			databaseReady:  true,
-			nativeReady:    true,
-			cameraReady:    true,
-			algorithmReady: true,
-			auditReady:     true,
-			storageReady:   true,
-			fileStoreReady: true,
-			personReady:    true,
-			asyncJobsReady: true,
-			recordReady:    true,
-			snapshotReady:  true,
-			spatialReady:   true,
-			alertPushReady: true,
+		runtime := &lifecycleRuntime{
+			database:  databaseStub{events: events},
+			native:    engineStub{events: events},
+			camera:    cameraStub{events: events},
+			algorithm: algorithmStub{events: events},
+			audit:     auditStub{events: events},
+			storage:   storageLifecycleStub{events: events},
+			fileStore: fileStoreLifecycleStub{events: events},
+			person:    personLifecycleStub{events: events},
+			asyncJobs: asyncJobLifecycleStub{events: events},
+			record:    &recordContextStub{events: events},
+			snapshot:  snapshotLifecycleStub{events: events},
+			spatial:   spatialLifecycleStub{events: events},
+			alertPush: alertPushStub{events: events},
+			logger:    zap.NewNop(),
 		}
+		markStarted(runtime,
+			"database", "native", "camera", "algorithm", "audit", "storage",
+			"file_store", "person", "async_jobs", "record", "snapshot", "spatial", "alertpush")
+		return runtime
 	}
 
 	rollbackEvents := &eventLog{}
@@ -405,7 +409,7 @@ func TestStartupRollbackSharesShutdownOrder(t *testing.T) {
 	serveDone := make(chan error, 1)
 	runtime = build(stopEvents)
 	runtime.server = &http.Server{Addr: "127.0.0.1:0"}
-	runtime.httpReady = true
+	markStarted(runtime, "http")
 	runtime.serveDone = serveDone
 	runtime.shutdown = func(context.Context) error {
 		stopEvents.add("http.shutdown")
@@ -532,7 +536,7 @@ func TestScheduleWorkerRunsAfterDatabaseAndStopsBeforeAlgorithm(t *testing.T) {
 
 // TestDegradedSubsystemStartIsRecordedAndStillStopped 守护降级启动语义：
 // 可选域的 Start 失败既不能让整机启不了机，也不能被悄悄吞掉——
-// 它要进退化清单，并且仍被标记 ready，
+// 它要进退化清单，并且仍被标记 started，
 // 因为只有该域自己的 Stop 能释放它申请了一半的资源。
 func TestDegradedSubsystemStartIsRecordedAndStillStopped(t *testing.T) {
 	events := &eventLog{}
@@ -557,8 +561,8 @@ func TestDegradedSubsystemStartIsRecordedAndStillStopped(t *testing.T) {
 	if got, want := runtime.degraded, []string{"storage"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("degraded subsystems = %v, want %v", got, want)
 	}
-	if !runtime.storageReady {
-		t.Fatal("a degraded subsystem must stay ready so Stop releases what it acquired")
+	if !runtime.stageStarted("storage") {
+		t.Fatal("a degraded subsystem must stay started so Stop releases what it acquired")
 	}
 
 	if err := runtime.Stop(context.Background()); err != nil {
@@ -807,22 +811,19 @@ func TestCameraShutdownOrderAfterHTTPDrain(t *testing.T) {
 	events := &eventLog{}
 	serveDone := make(chan error, 1)
 	runtime := &lifecycleRuntime{
-		database:      databaseStub{events: events},
-		native:        engineStub{events: events},
-		camera:        cameraStub{events: events},
-		server:        &http.Server{Addr: "127.0.0.1:0"},
-		logger:        zap.NewNop(),
-		databaseReady: true,
-		nativeReady:   true,
-		cameraReady:   true,
-		httpReady:     true,
-		serveDone:     serveDone,
+		database:  databaseStub{events: events},
+		native:    engineStub{events: events},
+		camera:    cameraStub{events: events},
+		server:    &http.Server{Addr: "127.0.0.1:0"},
+		logger:    zap.NewNop(),
+		serveDone: serveDone,
 		shutdown: func(ctx context.Context) error {
 			events.add("http.shutdown")
 			serveDone <- http.ErrServerClosed
 			return nil
 		},
 	}
+	markStarted(runtime, "database", "native", "camera", "http")
 
 	err := runtime.Stop(context.Background())
 	if err != nil {
@@ -859,24 +860,20 @@ func TestAuditShutdownOrderAfterHTTPDrain(t *testing.T) {
 	events := &eventLog{}
 	serveDone := make(chan error, 1)
 	runtime := &lifecycleRuntime{
-		database:      databaseStub{events: events},
-		native:        engineStub{events: events},
-		camera:        cameraStub{events: events},
-		audit:         auditStub{events: events},
-		server:        &http.Server{Addr: "127.0.0.1:0"},
-		logger:        zap.NewNop(),
-		databaseReady: true,
-		nativeReady:   true,
-		cameraReady:   true,
-		auditReady:    true,
-		httpReady:     true,
-		serveDone:     serveDone,
+		database:  databaseStub{events: events},
+		native:    engineStub{events: events},
+		camera:    cameraStub{events: events},
+		audit:     auditStub{events: events},
+		server:    &http.Server{Addr: "127.0.0.1:0"},
+		logger:    zap.NewNop(),
+		serveDone: serveDone,
 		shutdown: func(ctx context.Context) error {
 			events.add("http.shutdown")
 			serveDone <- http.ErrServerClosed
 			return nil
 		},
 	}
+	markStarted(runtime, "database", "native", "camera", "audit", "http")
 
 	err := runtime.Stop(context.Background())
 	if err != nil {
@@ -1174,24 +1171,20 @@ func TestGB28181StopsBeforeCamera(t *testing.T) {
 	events := &eventLog{}
 	serveDone := make(chan error, 1)
 	runtime := &lifecycleRuntime{
-		database:      databaseStub{events: events},
-		native:        engineStub{events: events},
-		camera:        cameraStub{events: events},
-		gb28181:       gb28181Stub{events: events},
-		server:        &http.Server{Addr: "127.0.0.1:0"},
-		logger:        zap.NewNop(),
-		databaseReady: true,
-		nativeReady:   true,
-		cameraReady:   true,
-		gb28181Ready:  true,
-		httpReady:     true,
-		serveDone:     serveDone,
+		database:  databaseStub{events: events},
+		native:    engineStub{events: events},
+		camera:    cameraStub{events: events},
+		gb28181:   gb28181Stub{events: events},
+		server:    &http.Server{Addr: "127.0.0.1:0"},
+		logger:    zap.NewNop(),
+		serveDone: serveDone,
 		shutdown: func(context.Context) error {
 			events.add("http.shutdown")
 			serveDone <- http.ErrServerClosed
 			return nil
 		},
 	}
+	markStarted(runtime, "database", "native", "camera", "gb28181", "http")
 
 	if err := runtime.Stop(context.Background()); err != nil {
 		t.Fatalf("unexpected stop error: %v", err)
@@ -1231,7 +1224,7 @@ func TestGB28181StartFailureIsDegradedNotFatal(t *testing.T) {
 	if !slices.Contains(runtime.degraded, "gb28181") {
 		t.Fatalf("expected gb28181 in the degraded list, got %v", runtime.degraded)
 	}
-	// stopSequence must still run it: a half-started subsystem owns resources.
+	// The teardown order must still run it: a half-started subsystem owns resources.
 	if err := runtime.Stop(context.Background()); err != nil {
 		t.Fatalf("unexpected stop error: %v", err)
 	}
@@ -1412,8 +1405,8 @@ func TestAlertPushLifecycleOrder(t *testing.T) {
 }
 
 // TestAlertPushStartFailureIsDegradedAndStillStopped verifies that a failed alertPush.Start
-// marks the host degraded without aborting boot, keeps alertPushReady=true, and still invokes
-// alertPush.Stop during both clean shutdown and startup rollback.
+// marks the host degraded without aborting boot, keeps the alertpush stage started, and still
+// invokes alertPush.Stop during both clean shutdown and startup rollback.
 func TestAlertPushStartFailureIsDegradedAndStillStopped(t *testing.T) {
 	t.Run("normal_stop", func(t *testing.T) {
 		events := &eventLog{}
@@ -1445,8 +1438,8 @@ func TestAlertPushStartFailureIsDegradedAndStillStopped(t *testing.T) {
 		if !slices.Contains(runtime.degraded, "alertpush") {
 			t.Fatalf("expected alertpush in degraded list, got %v", runtime.degraded)
 		}
-		if !runtime.alertPushReady {
-			t.Fatal("alertPushReady must stay true so Stop releases partially started resources")
+		if !runtime.stageStarted("alertpush") {
+			t.Fatal("alertpush must stay started so Stop releases partially started resources")
 		}
 
 		if err := runtime.Stop(context.Background()); err != nil {
@@ -1494,4 +1487,258 @@ func TestAlertPushStartFailureIsDegradedAndStillStopped(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestStartStagePolicy pins the two startup policies in one table: a required
+// failure aborts, rolls back what already started, and does not call the failed
+// stage's own Stop; a degradable failure keeps booting and is still stopped.
+func TestStartStagePolicy(t *testing.T) {
+	startErr := errors.New("stage refused to start")
+
+	cases := []struct {
+		name         string
+		build        func(events *eventLog) *lifecycleRuntime
+		wantErr      bool
+		wantDegraded []string
+		wantStarted  string
+		wantEvents   []string
+	}{
+		{
+			name: "required audit failure aborts and rolls back",
+			build: func(events *eventLog) *lifecycleRuntime {
+				return &lifecycleRuntime{
+					database:  databaseStub{events: events},
+					native:    engineStub{events: events},
+					audit:     auditStub{events: events, startErr: startErr},
+					algorithm: algorithmStub{events: events},
+					server:    &http.Server{Addr: "127.0.0.1:0"},
+					logger:    zap.NewNop(),
+					listen: func(string, string) (net.Listener, error) {
+						events.add("http.listen")
+						return nil, errors.New("listener must not be created")
+					},
+				}
+			},
+			wantErr:    true,
+			wantEvents: []string{"database.open", "audit.start", "database.close"},
+		},
+		{
+			name: "degradable storage failure keeps booting and is stopped",
+			build: func(events *eventLog) *lifecycleRuntime {
+				server := &http.Server{Addr: "127.0.0.1:0"}
+				return &lifecycleRuntime{
+					database: databaseStub{events: events},
+					native:   engineStub{events: events},
+					storage:  storageLifecycleStub{events: events, startErr: startErr},
+					server:   server,
+					logger:   zap.NewNop(),
+					listen: func(network, address string) (net.Listener, error) {
+						events.add("http.listen")
+						return net.Listen(network, address)
+					},
+					shutdown: server.Shutdown,
+				}
+			},
+			wantDegraded: []string{"storage"},
+			wantStarted:  "storage",
+			wantEvents: []string{
+				"database.open", "storage.start", "engine.start", "http.listen",
+				"storage.stop", "engine.close", "database.close",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			events := &eventLog{}
+			runtime := tc.build(events)
+			err := runtime.Start(context.Background())
+			if tc.wantErr != (err != nil) {
+				t.Fatalf("Start error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err != nil && !errors.Is(err, startErr) {
+				t.Fatalf("Start error = %v, want it to wrap %v", err, startErr)
+			}
+			if got := runtime.degraded; !slices.Equal(got, tc.wantDegraded) {
+				t.Fatalf("degraded = %v, want %v", got, tc.wantDegraded)
+			}
+			if tc.wantStarted != "" && !runtime.stageStarted(tc.wantStarted) {
+				t.Fatalf("stage %q must stay started", tc.wantStarted)
+			}
+			if tc.wantErr {
+				if runtime.stageStarted("audit") {
+					t.Fatal("a failed required stage must not stay started")
+				}
+				if slices.Contains(events.snapshot(), "audit.stop") {
+					t.Fatal("a failed required stage must not call its own Stop")
+				}
+			} else if err := runtime.Stop(context.Background()); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			if got := events.snapshot(); !slices.Equal(got, tc.wantEvents) {
+				t.Fatalf("events = %v, want %v", got, tc.wantEvents)
+			}
+		})
+	}
+}
+
+// TestStopOrderCoversEveryStoppableStage keeps the explicit teardown list and
+// the stage table from drifting: every stop closure appears exactly once, no
+// name is unknown, and no name is duplicated.
+func TestStopOrderCoversEveryStoppableStage(t *testing.T) {
+	runtime := fullLifecycleRuntime(t)
+	runtime.ensureStages()
+
+	stoppable := make(map[string]int, len(runtime.stages))
+	for _, s := range runtime.stages {
+		if s.stop != nil {
+			stoppable[s.name]++
+		}
+	}
+
+	seen := make(map[string]bool, len(runtime.stopOrder))
+	for _, name := range runtime.stopOrder {
+		if seen[name] {
+			t.Errorf("stopOrder lists %q more than once", name)
+		}
+		seen[name] = true
+		if _, ok := stoppable[name]; !ok {
+			t.Errorf("stopOrder names %q, which has no stop stage", name)
+		}
+	}
+	for name := range stoppable {
+		if !seen[name] {
+			t.Errorf("stage %q has a stop but is missing from stopOrder", name)
+		}
+	}
+}
+
+func fullLifecycleRuntime(t *testing.T) *lifecycleRuntime {
+	t.Helper()
+	queue, err := nativelog.NewQueue(4, zap.NewNop())
+	if err != nil {
+		t.Fatalf("new native log queue: %v", err)
+	}
+	return newLifecycleRuntime(runtimeParams{
+		Database:    databaseStub{events: &eventLog{}},
+		Native:      engineStub{events: &eventLog{}},
+		NativeLog:   queue,
+		Camera:      cameraStub{events: &eventLog{}},
+		GB28181:     gb28181Stub{events: &eventLog{}},
+		Audit:       auditStub{events: &eventLog{}},
+		Network:     namedLifecycleStub{name: "network"},
+		SystemTime:  namedLifecycleStub{name: "systemtime"},
+		SystemInfo:  systemInfoLifecycleStub{events: &eventLog{}},
+		Storage:     storageLifecycleStub{events: &eventLog{}},
+		FileStore:   fileStoreLifecycleStub{events: &eventLog{}},
+		Algorithm:   algorithmStub{events: &eventLog{}},
+		Person:      personLifecycleStub{events: &eventLog{}},
+		AsyncJobs:   asyncJobLifecycleStub{events: &eventLog{}},
+		Record:      &recordContextStub{events: &eventLog{}},
+		Snapshot:    snapshotLifecycleStub{events: &eventLog{}},
+		Recording:   namedLifecycleStub{name: "recording"},
+		Spatial:     spatialLifecycleStub{events: &eventLog{}},
+		AlertPush:   alertPushStub{events: &eventLog{}},
+		APIToken:    closeLifecycleStub{},
+		TaskWorker:  scheduleWorkerStub{events: &eventLog{}},
+		ConfigCache: reloadLifecycleStub{},
+		ClipPolicy:  reloadLifecycleStub{},
+		Server:      &http.Server{Addr: "127.0.0.1:0"},
+		Logger:      zap.NewNop(),
+		Config:      DefaultConfig(),
+		LogSink:     &lifecycleLogSinkStub{events: &eventLog{}},
+	})
+}
+
+type namedLifecycleStub struct {
+	name string
+}
+
+func (s namedLifecycleStub) Start(context.Context) error { return nil }
+func (s namedLifecycleStub) Stop(context.Context) error  { return nil }
+
+type closeLifecycleStub struct{}
+
+func (closeLifecycleStub) Close() error { return nil }
+
+type reloadLifecycleStub struct{}
+
+func (reloadLifecycleStub) Reload(context.Context) error { return nil }
+
+// failingStopNativeEngineStub lets the engine's Stop fail while recording how
+// far the native teardown chain got.
+type failingStopNativeEngineStub struct {
+	events  *eventLog
+	stopErr error
+}
+
+func (e *failingStopNativeEngineStub) Start() error {
+	e.events.add("engine.start")
+	return nil
+}
+
+func (e *failingStopNativeEngineStub) Stop() error {
+	e.events.add("native.stop")
+	return e.stopErr
+}
+
+func (e *failingStopNativeEngineStub) Close() error {
+	e.events.add("native.close")
+	return nil
+}
+
+func (e *failingStopNativeEngineStub) SetNativeLogSink(*nativelog.Queue) error {
+	e.events.add("native.log.register")
+	return nil
+}
+
+func (e *failingStopNativeEngineStub) CloseNativeLogSink() error {
+	e.events.add("native.log.unregister")
+	return nil
+}
+
+// TestNativeStopChainAbortsOnEngineFailure pins the ordering that a single
+// native stage must preserve: once engine.Stop fails, the log callback stays
+// registered and the queue keeps draining, because the engine may still call
+// into it.
+func TestNativeStopChainAbortsOnEngineFailure(t *testing.T) {
+	events := &eventLog{}
+	queue, err := nativelog.NewQueue(4, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = queue.Stop(context.Background()) })
+
+	stopErr := errors.New("engine stop failed")
+	engine := &failingStopNativeEngineStub{events: events, stopErr: stopErr}
+	server := &http.Server{Addr: "127.0.0.1:0"}
+	runtime := &lifecycleRuntime{
+		database:  databaseStub{events: events},
+		native:    engine,
+		nativeLog: queue,
+		server:    server,
+		logger:    zap.NewNop(),
+		listen: func(network, address string) (net.Listener, error) {
+			return net.Listen(network, address)
+		},
+		shutdown: server.Shutdown,
+	}
+
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := runtime.Stop(context.Background()); !errors.Is(err, stopErr) {
+		t.Fatalf("Stop error = %v, want it to wrap %v", err, stopErr)
+	}
+
+	order := events.snapshot()
+	if !slices.Contains(order, "native.stop") {
+		t.Fatalf("engine Stop was not attempted: %v", order)
+	}
+	if slices.Contains(order, "native.close") {
+		t.Fatalf("engine Close ran after Stop failed: %v", order)
+	}
+	if slices.Contains(order, "native.log.unregister") {
+		t.Fatalf("log callback was unregistered after engine Stop failed: %v", order)
+	}
 }

@@ -2,7 +2,7 @@
 
 > 构建、配置、启停顺序、降级语义、四路路由切片与验证边界。**代码权威源**：
 >
-> - `internal/app/{app,compose,config,router,runtime,adapters}.go`、`internal/app/wiring_*.go`、`internal/app/{compose_test,runtime_test,upload_router_test}.go`
+> - `internal/app/{app,compose,config,router,runtime,runtime_stages,adapters}.go`、`internal/app/wiring_*.go`、`internal/app/{compose_test,runtime_test,upload_router_test}.go`
 > - `internal/database/`、`internal/engine/`、`native/include/Zhulong/engine.h`
 > - 全栈门禁与构建命令：[quality-and-gates.md](../quality-and-gates.md)
 
@@ -35,16 +35,18 @@
 
 ## 3. 启停顺序与回滚硬约束
 
-`lifecycleRuntime.Start` 与 `Stop` 的**唯一真源**是 `internal/app/runtime.go` 的 `stopSequence()`，且由 `TestStartupRollbackSharesShutdownOrder` 与 `TestAIShutdownOrderPrecedesNativeClose` 守护。
+`lifecycleRuntime` 的**唯一真源**是 `internal/app/runtime_stages.go` 的 `buildStages()` 与 `lifecycleStopOrder`，由 `TestStopOrderCoversEveryStoppableStage`、`TestStartupRollbackSharesShutdownOrder`、`TestStartStagePolicy` 与 `TestAIShutdownOrderPrecedesNativeClose` 守护。每条 stage 只保存一个 `started`（语义「`Stop` 必须运行」）；`required` / `stopOnStartError` 决定失败策略。
 
-- **关键阻断项**（失败回滚，不启 HTTP）：日志配置校验、数据库打开/迁移、`Audit`、Native 日志回调/Engine、`Camera`、HTTP listener。
-- **降级启动两件事缺一不可**：可选域（Network/SystemTime/Storage/Person/Record/Algorithm/GB28181/AlertPush/Spatial 等）`Start` 失败时，① 调 `degradedStart(name, err)` 汇总告警（唯一对外信号），② **仍置位 `xxxReady`**（语义是「`Stop` 必须运行」以释放半启动资源）。已启用但未真实运行的可选域必须在自身运行态报 `error` + 稳定码，禁误报 `running`。
-- **必须保持的相对停机顺序**：
+- **启动列表即顺序**：`logging → database → region_config_cache → clip_policy_cache → audit → network → system_time → system_info → file_store → storage → person → async_jobs → spatial → recording → snapshot → record → api_token → native → camera_cipher → storage_remote → camera → gb28181 → alertpush → algorithm → task_worker → http`。条件 stage 与旧 `if r.xxx != nil` 一一对应。
+- **关键阻断项**（`required` 失败即回滚，不启 HTTP）：日志配置校验、数据库打开/迁移、`Audit`、Native 日志回调/Engine、`Camera`、HTTP listener。`database` 与 `native` 标记 `stopOnStartError`（数据库失败仍 `Close`；native 只回退已启动的日志 sink/queue，engine 由其子状态守卫），其余 required 失败不调用自身 `Stop`。
+- **降级启动（`required=false`）**：`Start` 失败时 ① `degradedStart(name, err)` 汇总告警（唯一对外信号），② **仍置 `started`**，`Stop` 必须运行以释放半启动资源。已启用但未真实运行的可选域必须在自身运行态报 `error` + 稳定码，禁误报 `running`。
+- **必须保持的相对停机顺序**（`lifecycleStopOrder`，非启动逆序）：
+  - `http` 最先：level reloader 停止 → 优雅排空 → 必要时 force close
+  - `task_worker` 最先于业务域（在 `gb28181`/`camera`/`algorithm` 之前；其 clip-policy 监听会刷新 StreamHub），启动则在 `algorithm` 就绪之后
   - `gb28181` → `camera`（先关信令并释租约）
-  - `camera` → `algorithm` → `native`（先停 AI 消费者让 runner 经 `broker_disconnected` 优雅退出，再销毁 broker 宿主，防 UAF）
-  - `asyncJobs` → `person` / `native`
-  - `task` schedule worker 最先停止（在 `gb28181`/`camera`/`algorithm` 之前；其 clip-policy 监听会刷新 StreamHub），启动则在 `algorithm` 就绪之后
-  - `alertPush` → `record` → `snapshot` → `storage` / `fileStore`
-  - HTTP 优雅排空 → `stopSequence()` → `logger.Sync()`
+  - `camera` → `async_jobs` → `algorithm` → `person` / `native`（先停 AI 消费者让 runner 经 `broker_disconnected` 优雅退出，再销毁 broker 宿主，防 UAF）
+  - `alertPush` → `record` → `snapshot` → `recording` → `storage` / `fileStore`
+  - native 单条 stage 内部按 engine → sink → queue 执行，任一失败短路；native 仍活跃则保留 logger
+  - `lifecycleStopOrder` → `logger.Sync()`
 - `App.Run` 的启动/停止预算显式设为 `60s`（覆盖迁移、冷启动与 worker 排空）；启动失败与停机失败返回 error，由 `main` 以退出码 1 结束。
 - 装配校验：`TestNewRegistersAllRouteGroups`（构造 + 四组路由基线）、`TestScheduleWorkerRunsAfterDatabaseAndStopsBeforeAlgorithm` 与 `make smoke`（健康检查/SPA/404/SIGTERM）。

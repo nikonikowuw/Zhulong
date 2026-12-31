@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -157,6 +156,34 @@ type scheduleWorkerLifecycle interface {
 	Stop()
 }
 
+// stage is one step of the startup or teardown sequence. The policy that used to
+// be scattered across Start (required vs degraded) and duplicated across close*
+// methods now lives in these fields:
+//
+//   - required: a start failure aborts the boot and walks the rollback order.
+//   - stopOnStartError: a required stage whose partial start still needs its own
+//     Stop (today only database, matching the old explicit Close on failure).
+//   - started: "Stop must run". Degradable stages set it even when Start failed;
+//     required stages set it on success (plus stopOnStartError).
+type stage struct {
+	name             string
+	required         bool
+	stopOnStartError bool
+	start            func(context.Context) error
+	stop             func(context.Context) error
+	started          bool
+}
+
+// nativeLifecycleState is the sub-state of the one native stage. The three
+// pieces must be torn down in order (engine, sink, queue) and a failure at any
+// step must abort the rest: unregistering the log callback while the engine is
+// still alive would leave it calling into a stopped queue.
+type nativeLifecycleState struct {
+	queueStarted   bool
+	sinkRegistered bool
+	engineStarted  bool
+}
+
 type lifecycleRuntime struct {
 	database    databaseLifecycle
 	native      engineLifecycle
@@ -191,33 +218,15 @@ type lifecycleRuntime struct {
 	listen      func(string, string) (net.Listener, error)
 	shutdown    func(context.Context) error
 
-	listener            net.Listener
-	serveDone           chan error
-	recordCancel        context.CancelFunc
-	databaseReady       bool
-	nativeReady         bool
-	nativeLogReady      bool
-	nativeLogRegistered bool
-	cameraReady         bool
-	gb28181Ready        bool
-	auditReady          bool
-	networkReady        bool
-	systemTimeReady     bool
-	systemInfoReady     bool
-	storageReady        bool
-	fileStoreReady      bool
-	algorithmReady      bool
-	personReady         bool
-	asyncJobsReady      bool
-	recordReady         bool
-	snapshotReady       bool
-	recordingReady      bool
-	spatialReady        bool
-	alertPushReady      bool
-	taskWorkerReady     bool
-	httpReady           bool
-	loggerSynced        bool
-	startAttempted      bool
+	stages      []*stage
+	stopOrder   []string
+	nativeState *nativeLifecycleState
+
+	listener       net.Listener
+	serveDone      chan error
+	recordCancel   context.CancelFunc
+	loggerSynced   bool
+	startAttempted bool
 	// degraded lists the subsystems whose Start failed without aborting the boot,
 	// so the startup summary can name them instead of scattering the fact across
 	// one warning per subsystem.
@@ -261,7 +270,7 @@ func newLifecycleRuntime(p runtimeParams) *lifecycleRuntime {
 	if p.Server != nil {
 		shutdown = p.Server.Shutdown
 	}
-	return &lifecycleRuntime{
+	r := &lifecycleRuntime{
 		database:    p.Database,
 		native:      p.Native,
 		nativeLog:   p.NativeLog,
@@ -294,6 +303,32 @@ func newLifecycleRuntime(p runtimeParams) *lifecycleRuntime {
 		listen:      net.Listen,
 		shutdown:    shutdown,
 	}
+	r.ensureStages()
+	return r
+}
+
+// ensureStages lazily builds the stage list for runtimes assembled directly in
+// tests, and is idempotent for runtimes created through newLifecycleRuntime.
+func (r *lifecycleRuntime) ensureStages() {
+	if r.stages != nil {
+		return
+	}
+	r.stages = r.buildStages()
+	r.stopOrder = lifecycleStopOrder
+}
+
+func (r *lifecycleRuntime) stage(name string) *stage {
+	for _, s := range r.stages {
+		if s.name == name {
+			return s
+		}
+	}
+	return nil
+}
+
+func (r *lifecycleRuntime) stageStarted(name string) bool {
+	s := r.stage(name)
+	return s != nil && s.started
 }
 
 func (r *lifecycleRuntime) Start(ctx context.Context) error {
@@ -301,254 +336,12 @@ func (r *lifecycleRuntime) Start(ctx context.Context) error {
 		return errors.New("application is already started")
 	}
 	r.startAttempted = true
+	r.ensureStages()
 
-	if r.logSink != nil {
-		if err := r.logSink.Prepare(); err != nil {
-			return r.failStart(fmt.Errorf("prepare application log sink: %w", err))
-		}
-		// A file destination that could not be opened degrades to stderr instead of
-		// aborting the boot (see resilientSink), so the failure has to be reported
-		// here or it disappears. Health is cheap by contract: it must not touch the
-		// file, or /health would inherit the disk's latency.
-		if sinkErr, dropped := r.logSink.Health(); sinkErr != nil || dropped > 0 {
-			r.degradedStart("logging", sinkErr)
-		}
-	}
-	if err := r.database.OpenAndMigrate(ctx); err != nil {
-		startupErr := fmt.Errorf("open database and apply migrations: %w", err)
-		return r.failStart(startupErr, r.database.Close())
-	}
-	r.databaseReady = true
-
-	if r.configCache != nil {
-		if err := r.configCache.Reload(ctx); err != nil {
-			r.degradedStart("region_config_cache", err)
-		}
-	}
-	if r.clipPolicy != nil {
-		if err := r.clipPolicy.Reload(ctx); err != nil {
-			r.degradedStart("clip_policy_cache", err)
-		}
+	if err := r.startStages(ctx); err != nil {
+		return err
 	}
 
-	if r.audit != nil {
-		if err := r.audit.Start(ctx); err != nil {
-			startupErr := fmt.Errorf("start audit service: %w", err)
-			return r.failStart(startupErr, r.closeDatabase(ctx))
-		}
-		r.auditReady = true
-	}
-
-	// The remaining domains are optional at runtime: a failure downgrades the host
-	// instead of aborting the boot, because a broken algorithm supervisor must not
-	// cost the operator the whole web console.
-	//
-	// ready is set even when Start failed, on purpose: ready means "Stop must run",
-	// not "started cleanly". A subsystem that failed half way still owns a worker,
-	// a file handle or a socket, and only its own Stop releases them.
-	if r.network != nil {
-		if err := r.network.Start(ctx); err != nil {
-			r.degradedStart("network", err)
-		}
-		r.networkReady = true
-	}
-
-	if r.systemTime != nil {
-		if err := r.systemTime.Start(ctx); err != nil {
-			r.degradedStart("system_time", err)
-		}
-		r.systemTimeReady = true
-	}
-
-	if r.systemInfo != nil {
-		if err := r.systemInfo.Start(ctx); err != nil {
-			r.degradedStart("system_info", err)
-		}
-		r.systemInfoReady = true
-	}
-
-	if r.fileStore != nil {
-		r.fileStoreReady = true
-	}
-
-	if r.storage != nil {
-		// Registered before Start so a first probe that already finds the disk full
-		// still reaches the logger.
-		if observer, ok := r.storage.(writeStateObserver); ok {
-			observer.RegisterWriteObserver(r.applyStorageWriteState)
-		}
-		if err := r.storage.Start(ctx); err != nil {
-			r.degradedStart("storage", err)
-		}
-		r.storageReady = true
-	}
-
-	if r.person != nil {
-		if err := r.person.Start(ctx); err != nil {
-			r.degradedStart("person", err)
-		}
-		r.personReady = true
-	}
-
-	// The job queue starts after person: its handlers are registered at graph
-	// construction, and person's Start sweeps stale staging directories that a
-	// running worker would otherwise race. Any failure is degraded, not fatal —
-	// the console must still come up so the operator can see what is stuck.
-	if r.asyncJobs != nil {
-		if err := r.asyncJobs.Start(ctx); err != nil {
-			r.degradedStart("async_jobs", err)
-		}
-		r.asyncJobsReady = true
-	}
-
-	// 底图目录的创建属于 spatial 的启动职责（构造函数保持纯粹）。
-	// 失败降级而不是阻断：控制台仍要能起来，
-	// 上传与读图会各自返回 5xx 而不是整机不可用。
-	if r.spatial != nil {
-		if err := r.spatial.Start(ctx); err != nil {
-			r.degradedStart("spatial", err)
-		}
-		r.spatialReady = true
-	}
-
-	// 抓拍 worker 必须先于 record 启动：
-	// record 在 Start 之后就可能开始接收 AI 结果并登记抓拍任务，
-	// worker 未就绪会让队列迅速积满并持续丢弃。
-	if r.recording != nil {
-		if err := r.recording.Start(ctx); err != nil {
-			r.degradedStart("recording", err)
-		}
-		r.recordingReady = true
-	}
-
-	if r.snapshot != nil {
-		r.snapshot.Start()
-		r.snapshotReady = true
-	}
-
-	if r.record != nil {
-		recordCtx, cancel := context.WithCancel(context.Background())
-		r.recordCancel = cancel
-		if err := r.record.Start(recordCtx); err != nil {
-			r.degradedStart("record", err)
-		}
-		r.recordReady = true
-	}
-
-	if r.nativeLog != nil {
-		if err := r.nativeLog.Start(); err != nil {
-			return r.failStart(fmt.Errorf("start native log queue: %w", err), r.rollback(ctx)...)
-		}
-		r.nativeLogReady = true
-		logEngine, ok := r.native.(nativeLogEngineLifecycle)
-		if !ok {
-			return r.failStart(
-				errors.New("native engine does not support log callback lifecycle"),
-				r.rollback(ctx)...,
-			)
-		}
-		if err := logEngine.SetNativeLogSink(r.nativeLog); err != nil {
-			return r.failStart(fmt.Errorf("register native log callback: %w", err), r.rollback(ctx)...)
-		}
-		r.nativeLogRegistered = true
-	}
-
-	if err := r.native.Start(); err != nil {
-		return r.failStart(fmt.Errorf("start native engine: %w", err), r.rollback(ctx)...)
-	}
-	r.nativeReady = true
-
-	if r.camera != nil {
-		if err := r.camera.InitCipher(ctx); err != nil {
-			return r.failStart(fmt.Errorf("initialize camera cipher: %w", err), r.rollback(ctx)...)
-		}
-		if syncer, ok := r.storage.(remoteStoreSyncer); ok {
-			if err := syncer.SyncStore(ctx); err != nil {
-				r.degradedStart("storage_remote", err)
-			} else if rec, ok := r.recording.(pendingUploadRecoverer); ok {
-				if recErr := rec.RecoverPendingUploads(ctx); recErr != nil {
-					r.degradedStart("recording_recovery", recErr)
-				}
-			}
-		}
-		if err := r.camera.Start(ctx); err != nil {
-			return r.failStart(fmt.Errorf("start camera scheduler: %w", err), r.rollback(ctx)...)
-		}
-		r.cameraReady = true
-	}
-
-	// GB28181 接入属于可降级子系统：
-	// 配置无效或 listener bind 失败时只记录降级，
-	// 不能连带整个 Web 管理面起不来（现场只能通过 UI 修改该配置）。
-	// ready 置位表示「必须执行 Stop」，不是「启动成功」。
-	if r.gb28181 != nil {
-		if err := r.gb28181.Start(ctx); err != nil {
-			r.degradedStart("gb28181", err)
-		}
-		r.gb28181Ready = true
-	}
-
-	if r.alertPush != nil {
-		if err := r.alertPush.Start(ctx); err != nil {
-			r.degradedStart("alertpush", err)
-		}
-		r.alertPushReady = true
-	}
-
-	// 算法管理必须在 native 引擎启动与 camera 初始化之后启动：
-	// 这样开机自动拉起 active 算法时，能够成功解密 URI
-	// 并通过 Engine.AcquireStream 建立 AI 物理流。
-	if r.algorithm != nil {
-		if err := r.algorithm.Start(ctx); err != nil {
-			r.degradedStart("algorithm", err)
-		}
-		r.algorithmReady = true
-	}
-
-	// The schedule worker used to start from an Fx hook that raced the SQLite
-	// migration. Starting it here, after the database and algorithm service are
-	// up, makes its first tick observe a fully constructed host.
-	if r.taskWorker != nil {
-		r.taskWorker.Start()
-		r.taskWorkerReady = true
-	}
-
-	tlsConfig, err := BuildTLSConfig(r.config)
-	if err != nil {
-		return r.failStart(fmt.Errorf("configure TLS listener: %w", err), r.rollback(ctx)...)
-	}
-
-	listener, err := r.listen("tcp", r.server.Addr)
-	if err != nil {
-		return r.failStart(fmt.Errorf("listen on %s: %w", r.server.Addr, err), r.rollback(ctx)...)
-	}
-	if tlsConfig != nil {
-		listener = tls.NewListener(listener, tlsConfig)
-	}
-	r.listener = listener
-	r.serveDone = make(chan error, 1)
-	go func() {
-		serveErr := r.server.Serve(listener)
-		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			r.logger.Error("HTTP server stopped unexpectedly", zap.Error(serveErr))
-		}
-		r.serveDone <- serveErr
-		close(r.serveDone)
-	}()
-	r.httpReady = true
-	if r.config.ConfigPath != "" {
-		r.levelReload = newLogLevelReloader(r.config.ConfigPath, r.config, r.logLevel, r.logger)
-		r.levelReload.Start()
-	}
-	if tlsConfig != nil {
-		r.logger.Info(
-			"HTTPS (TLS) server started",
-			zap.String("address", listener.Addr().String()),
-			zap.String("tls_mode", r.config.TLSMode),
-		)
-	} else {
-		r.logger.Info("HTTP server started", zap.String("address", listener.Addr().String()))
-	}
 	// One aggregated line, because the per-subsystem warnings above are easy to
 	// lose in a long boot log and nothing else reports a degraded host at boot:
 	// /health names a degraded logger in its components map, but its status stays
@@ -561,59 +354,82 @@ func (r *lifecycleRuntime) Start(ctx context.Context) error {
 	return nil
 }
 
-// stopSequence is the single authoritative teardown order. Both Stop and the
-// startup rollback walk this one list, so the two paths cannot drift apart:
-// keeping two hand-maintained copies used to give a failed startup a different
-// order than a clean shutdown.
-//
-// The relative order is the contract in backend/host-runtime-contract.md §3: camera
-// before algorithm before native.Close, and record before the snapshot worker
-// drains before storage loses the media root. camera must precede native.Close
-// in particular because StreamHub.Close releases engine.AIResultSubscription
-// handles, which are backed by native state.
-//
-// Every close* self-checks its readiness flag, so walking the whole sequence is
-// equivalent to truncating it at the failure point and never closes twice.
-func (r *lifecycleRuntime) stopSequence() []func(context.Context) error {
-	return []func(context.Context) error{
-		// The schedule worker reads tasks and broadcasts to the algorithm service;
-		// its clip-policy listener can also call StreamHub.RefreshRecorders. Quiesce
-		// it before camera (StreamHub), algorithm and SQLite are torn down.
-		r.closeTaskWorker,
-		// GB28181 before camera: stop SIP ingress and release media leases while
-		// camera and the native engine are still alive to serve the teardown.
-		r.closeGB28181,
-		r.closeCamera,
-		// The job worker can call into person and the native engine; it must be
-		// quiesced before either is torn down.
-		r.closeAsyncJobs,
-		r.closeAlgorithm,
-		r.closePerson,
-		r.closeSpatial,
-		r.closeAlertPush,
-		r.closeRecordAndSnapshot,
-		r.closeRecording,
-		r.closeStorage,
-		r.closeFileStore,
-		r.closeSystemInfo,
-		r.closeSystemTime,
-		r.closeNetwork,
-		r.closeAudit,
-		r.closeAPIToken,
-		r.closeNative,
-		r.closeDatabase,
+// startStages walks the explicit startup list. Required failures abort and walk
+// the shared teardown order; degradable failures are recorded and still marked
+// started because only their own Stop releases half-acquired resources.
+func (r *lifecycleRuntime) startStages(ctx context.Context) error {
+	for _, s := range r.stages {
+		var err error
+		if s.start != nil {
+			err = s.start(ctx)
+		}
+		if err == nil {
+			s.started = true
+			continue
+		}
+		if s.required {
+			if s.stopOnStartError {
+				s.started = true
+			}
+			return r.failStart(err, r.rollback(ctx)...)
+		}
+		s.started = true
+		r.degradedStart(s.name, err)
 	}
+	return nil
 }
 
-// rollback releases whatever a failed Start acquired, in stop order.
+// rollback releases whatever a failed Start acquired, in the one stop order.
 func (r *lifecycleRuntime) rollback(ctx context.Context) []error {
-	var rollbackErrors []error
-	for _, stop := range r.stopSequence() {
-		if err := stop(ctx); err != nil {
-			rollbackErrors = append(rollbackErrors, err)
+	return r.runStops(ctx)
+}
+
+// runStops walks lifecycleStopOrder. Both a clean Stop and a failed Start's
+// rollback use this single list, so the two paths cannot drift apart: keeping
+// two hand-maintained copies used to give a failed startup a different order
+// than a clean shutdown.
+//
+// The relative order is the contract in backend/host-runtime-contract.md §3:
+// camera before algorithm before native.Close, and record before the snapshot
+// worker drains before storage loses the media root. camera must precede
+// native.Close in particular because StreamHub.Close releases
+// engine.AIResultSubscription handles, which are backed by native state.
+//
+// A stage clears started only after its Stop succeeds. A failed Stop therefore
+// stays "active" for the teardown tail's native-log retention check.
+func (r *lifecycleRuntime) runStops(ctx context.Context) []error {
+	r.ensureStages()
+	var stopErrors []error
+	for _, name := range r.stopOrder {
+		s := r.stage(name)
+		if s == nil || !s.started || s.stop == nil {
+			continue
+		}
+		if err := s.stop(ctx); err != nil {
+			stopErrors = append(stopErrors, err)
+			continue
+		}
+		s.started = false
+	}
+	return stopErrors
+}
+
+func (r *lifecycleRuntime) Stop(ctx context.Context) error {
+	stopErrors := r.runStops(ctx)
+	if r.nativeActive() {
+		stopErrors = append(
+			stopErrors,
+			errors.New("native logging may still be active; application logger retained"),
+		)
+	} else {
+		if err := r.syncLogger(); err != nil {
+			stopErrors = append(stopErrors, err)
+		}
+		if err := r.closeLogSink(); err != nil {
+			stopErrors = append(stopErrors, err)
 		}
 	}
-	return rollbackErrors
+	return errors.Join(stopErrors...)
 }
 
 // degradedStart records an optional subsystem that failed to start. The host
@@ -626,7 +442,7 @@ func (r *lifecycleRuntime) degradedStart(subsystem string, startErr error) {
 }
 
 func (r *lifecycleRuntime) failStart(startupErr error, cleanup ...error) error {
-	if r.nativeReady || r.nativeLogRegistered || r.nativeLogReady {
+	if r.nativeActive() {
 		cleanup = append(
 			cleanup,
 			errors.New("native logging may still be active; application logger retained"),
@@ -636,6 +452,13 @@ func (r *lifecycleRuntime) failStart(startupErr error, cleanup ...error) error {
 	}
 	allErrors := append([]error{startupErr}, cleanup...)
 	return errors.Join(allErrors...)
+}
+
+// nativeActive reports whether any native piece still needs its Stop to run.
+// It must be consulted before the teardown tail decides to close the logger.
+func (r *lifecycleRuntime) nativeActive() bool {
+	s := r.nativeState
+	return s != nil && (s.engineStarted || s.sinkRegistered || s.queueStarted)
 }
 
 // writeStateObserver is implemented by the storage lifecycle when the emergency
@@ -682,345 +505,6 @@ func (r *lifecycleRuntime) closeLogSink() error {
 	}
 	if closeErr != nil {
 		return fmt.Errorf("close application log sink: %w", closeErr)
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) Stop(ctx context.Context) error {
-	var stopErrors []error
-	if r.levelReload != nil {
-		r.levelReload.Stop()
-		r.levelReload = nil
-	}
-
-	if r.httpReady {
-		if err := r.shutdown(ctx); err != nil {
-			stopErrors = append(stopErrors, fmt.Errorf("shut down HTTP server: %w", err))
-			if closeErr := r.server.Close(); closeErr != nil {
-				stopErrors = append(stopErrors, fmt.Errorf("force close HTTP server: %w", closeErr))
-			}
-		}
-		select {
-		case serveErr := <-r.serveDone:
-			if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-				stopErrors = append(stopErrors, fmt.Errorf("HTTP server: %w", serveErr))
-			}
-		case <-ctx.Done():
-			if closeErr := r.server.Close(); closeErr != nil {
-				stopErrors = append(stopErrors, fmt.Errorf("force close HTTP server: %w", closeErr))
-			}
-		}
-		r.httpReady = false
-		r.listener = nil
-	}
-
-	for _, stop := range r.stopSequence() {
-		if err := stop(ctx); err != nil {
-			stopErrors = append(stopErrors, err)
-		}
-	}
-	if r.nativeReady || r.nativeLogRegistered || r.nativeLogReady {
-		stopErrors = append(
-			stopErrors,
-			errors.New("native logging may still be active; application logger retained"),
-		)
-	} else {
-		if err := r.syncLogger(); err != nil {
-			stopErrors = append(stopErrors, err)
-		}
-		if err := r.closeLogSink(); err != nil {
-			stopErrors = append(stopErrors, err)
-		}
-	}
-	return errors.Join(stopErrors...)
-}
-
-// closeCamera stops the health scheduler and the StreamHub. It runs before
-// closeAlgorithm per backend/host-runtime-contract.md §3.
-func (r *lifecycleRuntime) closeGB28181(ctx context.Context) error {
-	if !r.gb28181Ready {
-		return nil
-	}
-	r.gb28181Ready = false
-	if r.gb28181 == nil {
-		return nil
-	}
-	return r.gb28181.Stop(ctx)
-}
-
-func (r *lifecycleRuntime) closeCamera(context.Context) error {
-	if !r.cameraReady {
-		return nil
-	}
-	r.cameraReady = false
-	if r.camera != nil {
-		r.camera.Stop()
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeNetwork(ctx context.Context) error {
-	if !r.networkReady {
-		return nil
-	}
-	r.networkReady = false
-	if r.network != nil {
-		if err := r.network.Stop(ctx); err != nil {
-			return fmt.Errorf("stop network service: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeStorage(ctx context.Context) error {
-	if !r.storageReady {
-		return nil
-	}
-	r.storageReady = false
-	if r.storage != nil {
-		if err := r.storage.Stop(ctx); err != nil {
-			return fmt.Errorf("stop storage service: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeFileStore(context.Context) error {
-	if !r.fileStoreReady {
-		return nil
-	}
-	r.fileStoreReady = false
-	if r.fileStore != nil {
-		if err := r.fileStore.Close(); err != nil {
-			return fmt.Errorf("close filestore manager: %w", err)
-		}
-	}
-	return nil
-}
-
-// closeTaskWorker stops the periodic schedule evaluator before the algorithm
-// service and database are torn down. Start reports no error, so neither does Stop
-// beyond the readiness bookkeeping.
-func (r *lifecycleRuntime) closeTaskWorker(context.Context) error {
-	if !r.taskWorkerReady {
-		return nil
-	}
-	r.taskWorkerReady = false
-	if r.taskWorker != nil {
-		r.taskWorker.Stop()
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeAlgorithm(ctx context.Context) error {
-	if !r.algorithmReady {
-		return nil
-	}
-	r.algorithmReady = false
-	if r.algorithm != nil {
-		if err := r.algorithm.Stop(ctx); err != nil {
-			return fmt.Errorf("stop algorithm service: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeSpatial(ctx context.Context) error {
-	if !r.spatialReady {
-		return nil
-	}
-	r.spatialReady = false
-	if r.spatial != nil {
-		if err := r.spatial.Stop(ctx); err != nil {
-			return fmt.Errorf("stop spatial service: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeAlertPush(ctx context.Context) error {
-	if !r.alertPushReady {
-		return nil
-	}
-	r.alertPushReady = false
-	if r.alertPush != nil {
-		if err := r.alertPush.Stop(ctx); err != nil {
-			return fmt.Errorf("stop alert push dispatcher: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closePerson(ctx context.Context) error {
-	if !r.personReady {
-		return nil
-	}
-	r.personReady = false
-	if r.person != nil {
-		if err := r.person.Stop(ctx); err != nil {
-			return fmt.Errorf("stop person service: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeAsyncJobs(ctx context.Context) error {
-	if !r.asyncJobsReady {
-		return nil
-	}
-	r.asyncJobsReady = false
-	if r.asyncJobs != nil {
-		if err := r.asyncJobs.Stop(ctx); err != nil {
-			return fmt.Errorf("stop async job service: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeRecord(ctx context.Context) error {
-	if r.recordCancel != nil {
-		r.recordCancel()
-		r.recordCancel = nil
-	}
-	if !r.recordReady {
-		return nil
-	}
-	r.recordReady = false
-	if r.record != nil {
-		if err := r.record.Stop(ctx); err != nil {
-			return fmt.Errorf("stop record service: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeRecordAndSnapshot(ctx context.Context) error {
-	err := r.closeRecord(ctx)
-	r.closeSnapshot()
-	return err
-}
-
-// closeSnapshot 在 record 之后停止抓拍 worker，把已入队的写盘任务做完。
-func (r *lifecycleRuntime) closeSnapshot() {
-	if !r.snapshotReady {
-		return
-	}
-	r.snapshotReady = false
-	if r.snapshot != nil {
-		r.snapshot.Stop()
-	}
-}
-
-func (r *lifecycleRuntime) closeRecording(ctx context.Context) error {
-	if !r.recordingReady {
-		return nil
-	}
-	r.recordingReady = false
-	if r.recording != nil {
-		if err := r.recording.Stop(ctx); err != nil {
-			return fmt.Errorf("stop recording service: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeSystemInfo(ctx context.Context) error {
-	if !r.systemInfoReady {
-		return nil
-	}
-	r.systemInfoReady = false
-	if r.systemInfo != nil {
-		if err := r.systemInfo.Stop(ctx); err != nil {
-			return fmt.Errorf("stop system info service: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeSystemTime(ctx context.Context) error {
-	if !r.systemTimeReady {
-		return nil
-	}
-	r.systemTimeReady = false
-	if r.systemTime != nil {
-		if err := r.systemTime.Stop(ctx); err != nil {
-			return fmt.Errorf("stop system time service: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeAudit(ctx context.Context) error {
-	if !r.auditReady {
-		return nil
-	}
-	r.auditReady = false
-	if r.audit != nil {
-		if err := r.audit.Stop(ctx); err != nil {
-			return fmt.Errorf("stop audit service: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeAPIToken(context.Context) error {
-	if r.apiToken == nil {
-		return nil
-	}
-	r.logger.Info("draining API token in-flight updates")
-	if err := r.apiToken.Close(); err != nil {
-		r.logger.Warn("failed to close API token service gracefully", zap.Error(err))
-		return err
-	}
-	return nil
-}
-
-func (r *lifecycleRuntime) closeNative(ctx context.Context) error {
-	if r.nativeReady {
-		if native, ok := r.native.(nativeLogEngineLifecycle); ok {
-			if err := native.Stop(); err != nil {
-				return fmt.Errorf("stop native engine: %w", err)
-			}
-		}
-		if err := r.native.Close(); err != nil {
-			return fmt.Errorf("close native engine: %w", err)
-		}
-		r.nativeReady = false
-	}
-
-	if r.nativeLogRegistered {
-		native, ok := r.native.(nativeLogEngineLifecycle)
-		if !ok {
-			return errors.New("native engine lost native log callback lifecycle")
-		}
-		if err := native.CloseNativeLogSink(); err != nil {
-			return fmt.Errorf("unregister native log callback: %w", err)
-		}
-		r.nativeLogRegistered = false
-	}
-
-	if r.nativeLogReady {
-		pending, err := r.nativeLog.Stop(ctx)
-		if err != nil {
-			return fmt.Errorf("stop native log queue with %d pending records: %w", pending, err)
-		}
-		if pending != 0 {
-			return fmt.Errorf("stop native log queue left %d pending records", pending)
-		}
-		r.nativeLogReady = false
-	}
-	return nil
-}
-
-// closeDatabase ignores the shutdown context: closing SQLite is a local syscall,
-// and every domain that writes to it has already stopped by this stage.
-func (r *lifecycleRuntime) closeDatabase(context.Context) error {
-	if !r.databaseReady {
-		return nil
-	}
-	r.databaseReady = false
-	if err := r.database.Close(); err != nil {
-		return fmt.Errorf("close database: %w", err)
 	}
 	return nil
 }

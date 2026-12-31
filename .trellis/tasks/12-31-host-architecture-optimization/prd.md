@@ -51,7 +51,7 @@
 ### R4. 行为边界
 
 - 不改 HTTP 路由、信封、错误码、配置键、SQLite schema/迁移、原生 ABI、前端、端口。
-- 不改启动降级语义、`stopSequence` 相对顺序、60s Start/Stop 预算、单二进制交付。
+- 不改启动降级语义、`lifecycleStopOrder` 相对顺序、60s Start/Stop 预算、单二进制交付。
 - 唯一允许的行为变化：`ScheduleWorker` 首次 tick 不再早于数据库打开（F7），由新增测试守护。
 
 ### R5. 门禁

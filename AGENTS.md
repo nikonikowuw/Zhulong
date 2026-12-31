@@ -52,7 +52,7 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 
 - 业务包不依赖任何装配框架（无 `fx`/`wire`），只暴露纯构造函数（如 `New*Components(...)`）：不开文件、不分配原生状态、不绑 socket；
   `internal/app` 用一条 `New(config) (*App, error)` 直线装配（`wiring_*.go` 按子系统分组），
-  有资源依赖的启停与回滚统一接入 `lifecycleRuntime`（`stopSequence`），不各自挂无序钩子。
+  有资源依赖的启停与回滚统一接入 `lifecycleRuntime`（stage 列表与 `lifecycleStopOrder`），不各自挂无序钩子。
 - 装配目标是 Construct → Attach → Start 三段：当前 `New` 负责 Construct，跨域 `Set*` 仍随 provider 执行；
   **Attach 收敛是后续子任务**，新代码不要把新的跨域 setter 散布到装配点之外。
 - 路由走显式 `[]RouteRegistrar` 切片（public / protected / upload / openapi，固定顺序），不是反射 value group；

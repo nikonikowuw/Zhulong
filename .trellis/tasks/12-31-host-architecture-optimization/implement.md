@@ -33,7 +33,7 @@
 - [ ] 三个子任务提交均在 `dev` 上，`task.py list` 状态正确。
 - [ ] `grep -rn "go.uber.org/fx" internal cmd` 无结果；`go.mod` 无 fx/dig（`multierr` 由 zap 保留）。
 - [ ] 路由数量/路径与子任务 1 基线一致；`/api/v1/health`、SPA、404、SIGTERM 由 `make smoke` 覆盖。
-- [ ] `stopSequence` 顺序测试全绿；`make check` 全绿。
+- [ ] `lifecycleStopOrder` 顺序测试全绿；`make check` 全绿。
 - [ ] `AGENTS.md` 与三份规格不再宣称 Fx 装配；`host-runtime-contract.md` 描述 Construct/Attach/Start。
 - [ ] 用 `add_session.py` 记录会话，归档父任务。
 
