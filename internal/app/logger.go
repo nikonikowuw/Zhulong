@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/logsafe"
-	"go.uber.org/fx"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -18,7 +17,7 @@ const (
 	defaultLogOutput = "stderr"
 )
 
-// LoggerSink is prepared from the application lifecycle, not from an Fx provider.
+// LoggerSink is prepared from the application lifecycle, not from a constructor.
 type LoggerSink interface {
 	Prepare() error
 	Health() (error, uint64)
@@ -31,8 +30,6 @@ type loggerOutput interface {
 }
 
 type loggerProviderResult struct {
-	fx.Out
-
 	Logger *zap.Logger
 	Level  zap.AtomicLevel
 	Sink   loggerOutput
@@ -65,7 +62,7 @@ func parseLogLevel(value string) (zapcore.Level, error) {
 	}
 }
 
-// NewLogger constructs a configured logger for command modes outside the Fx host.
+// NewLogger constructs a configured logger for command modes outside the host assembly.
 // Callers that use file output must prepare the returned sink before doing work.
 func NewLogger(config Config) (*zap.Logger, zap.AtomicLevel, LoggerSink, error) {
 	built, err := buildLogger(config)

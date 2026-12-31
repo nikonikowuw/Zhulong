@@ -28,9 +28,8 @@ func (gbWiringCipher) Decrypt(ciphertext []byte, _ string) ([]byte, error) {
 // contract at the assembly level: a database whose only ciphertext is a GB28181
 // device password must still forbid regenerating a missing camera.key.
 //
-// A store unit test cannot cover this, and fx.ValidateApp only checks the
-// dependency graph — neither observes whether AddEncryptedDataProbe is actually
-// called during assembly.
+// A store unit test cannot cover this, and a construction-only test would not
+// observe whether AddEncryptedDataProbe is actually called during assembly.
 func TestProvideGB28181RegistersEncryptedDataProbe(t *testing.T) {
 	dataDir := t.TempDir()
 	dbStore := database.New(dataDir, zap.NewNop())

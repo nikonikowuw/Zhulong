@@ -12,7 +12,7 @@
 cmd/
   Zhulong/main.go             # 极简启动入口 (调用 internal/app 启动)
 internal/
-  app/                        # 应用全局装配、Fx 模块与生命周期编排 (app.go, router.go, runtime.go, adapters.go)
+  app/                        # 应用显式装配、wiring 分组与生命周期编排 (app.go, compose.go, wiring_*.go, router.go, runtime.go, adapters.go)
   apidocs/                    # swag 生成的 Swagger 产物 (由 make api-docs 覆盖，禁止手改)
   apperr/                     # 传输无关的领域语义错误 (Kind + 机器码 + cause)
   audit/                      # 操作与安全审计日志核心域 (无 HTTP/Gin 依赖)

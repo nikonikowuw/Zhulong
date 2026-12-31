@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/backend/host-runtime-contract.md", "reason": "复核装配与生命周期语义未因 Attach 改造改变"}
+{"file": ".trellis/spec/backend/record-guidelines.md", "reason": "复核保留期/emergency 策略搬移后行为等价"}
+{"file": ".trellis/spec/backend/storage-guidelines.md", "reason": "复核 storage hooks 的 fail-closed 与 remote prune 契约"}
+{"file": ".trellis/spec/backend/camera-guidelines.md", "reason": "复核 StreamHub 挂接与 AI 分发行为"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "复核没有新增 record → storage 依赖"}
+{"file": ".trellis/tasks/12-31-host-architecture-optimization/research/assembly-inventory.md", "reason": "按 Set* 清单核对分类与去向"}

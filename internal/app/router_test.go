@@ -20,21 +20,12 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/engine"
 	"github.com/nikonikowuw/Zhulong/internal/httpmiddleware"
 	"github.com/nikonikowuw/Zhulong/internal/httputil"
-	"go.uber.org/fx"
 	"go.uber.org/zap"
 )
 
 type readinessStub bool
 
 func (r readinessStub) Ready() bool { return bool(r) }
-
-func TestAppDependencyGraph(t *testing.T) {
-	restoreLogger := zap.ReplaceGlobals(zap.NewNop())
-	defer restoreLogger()
-	if err := fx.ValidateApp(fx.Supply(DefaultConfig()), Module, fx.NopLogger); err != nil {
-		t.Fatalf("validate Fx dependency graph: %v", err)
-	}
-}
 
 func TestRouterSeparatesAPIAndSPA(t *testing.T) {
 	gin.SetMode(gin.TestMode)

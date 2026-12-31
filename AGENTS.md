@@ -48,12 +48,15 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 
 只有下面这些是「写错就出事」的；完整拓扑与跨层契约看 [架构地图](.trellis/spec/architecture.md)与各领域规格。
 
-**Go 宿主（`internal/app`，Uber Fx）**
+**Go 宿主（`internal/app`，显式装配）**
 
-- 业务包零 `fx` 依赖，只暴露纯构造函数（如 `New*Components(...)`）：不开文件、不分配原生状态、不绑 socket；
-  有资源依赖的启停与回滚统一接入 `internal/app` 的 `lifecycleRuntime`（`stopSequence`），不各自挂无序 Fx 钩子。
-- 路由走 Fx value group（`public_routes` / `protected_routes` / `upload_routes` / `openapi_routes`），不是中央列表；
-  新增端点实现 `RegisterRoutes(*gin.RouterGroup)` 挂进对应 group，新增带端点的包须同步加入 `Makefile` 的 `api-docs --dir` 白名单。
+- 业务包不依赖任何装配框架（无 `fx`/`wire`），只暴露纯构造函数（如 `New*Components(...)`）：不开文件、不分配原生状态、不绑 socket；
+  `internal/app` 用一条 `New(config) (*App, error)` 直线装配（`wiring_*.go` 按子系统分组），
+  有资源依赖的启停与回滚统一接入 `lifecycleRuntime`（`stopSequence`），不各自挂无序钩子。
+- 装配目标是 Construct → Attach → Start 三段：当前 `New` 负责 Construct，跨域 `Set*` 仍随 provider 执行；
+  **Attach 收敛是后续子任务**，新代码不要把新的跨域 setter 散布到装配点之外。
+- 路由走显式 `[]RouteRegistrar` 切片（public / protected / upload / openapi，固定顺序），不是反射 value group；
+  新增端点实现 `RegisterRoutes(*gin.RouterGroup)` 加进对应切片，新增带端点的包须同步加入 `Makefile` 的 `api-docs --dir` 白名单。
 - 健康检查的 `ready` 只代表数据库**与**引擎就绪，与摄像头无关。
 
 **HTTP 层**

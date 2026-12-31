@@ -22,7 +22,7 @@
 
 1. **方案 A 单主程序交付**：前端构建产物 `//go:embed` 内嵌至 Go 二进制；C++ 引擎内联链接；允许依赖宿主 Linux 动态库（glibc/NPU 驱动）；SQLite 与录像外置。
 2. **Go 业务能力分包**：按业务域划分，遵循单向依赖且禁止循环依赖；具体模块见 [Go 后端规范](./backend/index.md)。
-3. **Fx 显式生命周期编排**：构造函数保持纯粹，由 Fx 统一装配；**启动时必须先自动执行版本化 SQLite 迁移**，成功后方可放行 HTTP 流量与启动 Pipeline。
+3. **显式装配与生命周期编排**：构造函数保持纯粹，由 `internal/app` 的 `New` 按依赖拓扑直线装配、`lifecycleRuntime` 统一启停；**启动时必须先自动执行版本化 SQLite 迁移**，成功后方可放行 HTTP 流量与启动 Pipeline。
 4. **统一响应信封与后端 i18n**：所有 JSON 响应必含 `{ code, message, data }`，HTTP 422 字段校验错误可附加 `details`；错误时 `data: null`。后端按 `Accept-Language` 翻译顶层与字段级消息；底层细节在服务端 Zap 日志中严格脱敏。
 5. **C ABI 绝对隔离**：CGO 仅通过 `include/Zhulong/engine.h` 交互（不透明句柄）；C++ 异常绝对禁止穿越 C ABI；内存遵循“谁分配谁释放”。
 6. **前端核心约定**：函数组件与 Hook、严格类型、服务端状态归 TanStack Query、表格 URL 状态同步及英/简中/繁中三语支持。

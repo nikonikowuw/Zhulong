@@ -12,7 +12,7 @@
 | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | [目录架构](./directory-structure.md)                       | 业务能力模块分包、包依赖方向与路径规划                                                                   |
 | [跨语言命名规范](../naming-guidelines.md)                  | 文件、CLI 命令/参数、Go 标识符及领域术语                                                                 |
-| [宿主启动、Fx 装配与运行合同](./host-runtime-contract.md)  | CLI、health/SPA/API 隔离、迁移、启动回滚与停机顺序（含原 `dependency-injection`）                        |
+| [宿主启动、显式装配与运行合同](./host-runtime-contract.md) | CLI、health/SPA/API 隔离、迁移、启动回滚与停机顺序（含原 `dependency-injection`）                        |
 | [HTTP API、Swagger 与中间件](./http-api-guidelines.md)     | Gin 路由、响应类型命名、Swaggo 文档、中间件分层与 1 MiB `MaxBodyLimit`（含原 `middleware-guidelines`）   |
 | [认证、OpenAPI 与异步任务](./authentication-guidelines.md) | 单用户认证/Session、M2M Bearer/上传并发限流、`asyncjob` 状态机（含原 `openapi-and-asyncjob-guidelines`） |
 | [数据库与版本化迁移](./database-guidelines.md)             | GORM+SQLite、WAL/Pragma、启动自动迁移、事务约束、`AutoMigrate` 禁令                                      |
@@ -36,8 +36,8 @@
 ## 2. 开发前检查清单 (Pre-Development Checklist)
 
 - [ ] **业务模块内聚与单向依赖**：归入对应 `internal/<module>`，不反向引用 `internal/app`，无循环依赖。
-- [ ] **Fx 纯粹性**：业务构造函数为纯函数，不侵入 `fx.App`。
-- [ ] **统一响应与中间件**：遵循 `{ code, message, data }`（仅 422 可带 `details`）；API 中间件仅挂 `/api/`；大体积上传走 `upload_routes` 而非 `protected_routes`（避开 1 MiB `MaxBodyLimit`）。
+- [ ] **装配纯粹性**：业务构造函数为纯函数；跨域 `Set*` 只经 `internal/app` 装配点接线，不侵入领域构造函数。
+- [ ] **统一响应与中间件**：遵循 `{ code, message, data }`（仅 422 可带 `details`）；API 中间件仅挂 `/api/`；大体积上传走 `upload` 路由切片而非 `protected`（避开 1 MiB `MaxBodyLimit`）。
 - [ ] **Context 类型安全与错误脱敏**：私有 key + Accessor；底层 SQLite/CGO cause 仅落服务端日志。
 - [ ] **严禁 `AutoMigrate`**：Schema 变更只追加递增迁移 SQL，绝不改已应用脚本（见 [database-guidelines.md](./database-guidelines.md)）。
 - [ ] **对外业务键与 Swagger 白名单**：对外业务键非空/唯一/不可变；新增带 `@Router` 包须同步 `Makefile` 的 `api-docs --dir`（见 [quality-and-gates.md](../quality-and-gates.md)）。

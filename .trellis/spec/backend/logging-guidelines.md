@@ -13,7 +13,7 @@
 
 - **禁用 `zap.NewProductionConfig()`**：zap v1.28 默认开启 `100:100` 采样会静默丢日志；必须显式组装 core，默认关闭采样（仅正数 `initial`/`thereafter` 时启用）。`logging.development` 已移除（显式设 `format = "console"`）。
 - **采样包裹顺序**：必须是 `logger → sampler → SanitizingCore → encoder`；反序会让 `SanitizingCore.Check` 短路导致采样**静默失效**（实测 1000 条写出 1000 而非 10）。
-- **强制依赖**：Fx 必须将 `*zap.Logger` 声明为必需依赖（测试静音显式传 `zap.NewNop()`）；模块子名用 `<domain>.<layer>`；请求级 `requestId` 勿跨到长生命周期流事件（流用 `streamId`）。
+- **强制依赖**：装配根把 `*zap.Logger` 作为必需参数传给每个 provider（测试静音显式传 `zap.NewNop()`）；日志子名用 `<domain>.<layer>`；请求级 `requestId` 勿跨到长生命周期流事件（流用 `streamId`）。
 - **SIGHUP 热重载**：仅重载 `logging.level`；其余字段（`format`/`output`/`rotation`/`sampling`）变更只打 Warn 提示需重启（防半生效）；容忍未知键以免阻塞运维降级排障。
 - **有界轮转**：文件输出必启内置轮转与正数 `max_total_size_mb`（含活动文件、归档与单个压缩 worker 临时预留）；预算冲突拒绝当前写入且不突破上限。`Sync()` 不承诺掉电零丢失。
 

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/fx"
 	"go.uber.org/zap"
 
 	"github.com/nikonikowuw/Zhulong/internal/algorithm"
@@ -50,34 +49,32 @@ type ServiceReadiness interface {
 }
 
 // RouteRegistrar defines a modular component that mounts its HTTP routes onto a Gin RouterGroup.
-// Any feature module (auth, camera, recording, ai, etc.) implementing this interface can be
-// automatically collected via Uber Fx Value Groups without modifying the router.
+// The assembly root groups the registrars into four explicit slices (public, protected,
+// upload and openapi); there is no reflection-based value group.
 type RouteRegistrar interface {
 	RegisterRoutes(rg *gin.RouterGroup)
 }
 
 // RouterParams specifies the dependencies needed to assemble the Gin HTTP router.
 type RouterParams struct {
-	fx.In
-
 	Logger        *zap.Logger
-	Config        Config              `optional:"true"`
-	Database      *database.Store     `optional:"true"`
-	Native        *engine.Engine      `optional:"true"`
-	DecodeStats   DecodeStatsProvider `optional:"true"`
-	DatabaseReady ServiceReadiness    `optional:"true" name:"db_ready"`
-	NativeReady   ServiceReadiness    `optional:"true" name:"native_ready"`
-	AuthService   auth.AuthService    `optional:"true"`
-	AuditService  *audit.Service      `optional:"true"`
+	Config        Config
+	Database      *database.Store
+	Native        *engine.Engine
+	DecodeStats   DecodeStatsProvider
+	DatabaseReady ServiceReadiness
+	NativeReady   ServiceReadiness
+	AuthService   auth.AuthService
+	AuditService  *audit.Service
 	Assets        http.FileSystem
 	// LogSink lets /health name a degraded log destination. Readiness itself stays
 	// database + engine: a host whose log file is unwritable still records video.
-	LogSink         loggerOutput      `optional:"true"`
-	PublicRoutes    []RouteRegistrar  `group:"public_routes"`
-	ProtectedRoutes []RouteRegistrar  `group:"protected_routes"`
-	UploadRoutes    []RouteRegistrar  `group:"upload_routes"`
-	APITokenService *apitoken.Service `optional:"true"`
-	OpenAPIRoutes   []RouteRegistrar  `group:"openapi_routes"`
+	LogSink         loggerOutput
+	PublicRoutes    []RouteRegistrar
+	ProtectedRoutes []RouteRegistrar
+	UploadRoutes    []RouteRegistrar
+	APITokenService *apitoken.Service
+	OpenAPIRoutes   []RouteRegistrar
 }
 
 func newRouter(p RouterParams) *gin.Engine {

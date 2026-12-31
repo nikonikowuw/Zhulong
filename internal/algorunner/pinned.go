@@ -16,8 +16,8 @@ import (
 // spawn that is not pinned therefore inherits the lifetime of whatever M happened
 // to run exec — when Go retires that thread, the kernel SIGKILLs a perfectly
 // healthy child. Pinning the caller's goroutine is equally wrong: an HTTP handler
-// or Fx hook is free to return at any time, and the runtime would then retire the
-// thread under a live child.
+// or lifecycle start hook is free to return at any time, and the runtime would
+// then retire the thread under a live child.
 //
 // The only safe shape is: pin a dedicated goroutine's thread, spawn there, and keep
 // that goroutine (and thus the thread) alive until the child has been reaped.

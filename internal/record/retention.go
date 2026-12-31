@@ -103,7 +103,7 @@ type RetentionPruner struct {
 // NewRetentionPruner 构造保留清理组件。零值 opts 表示全部使用默认值。
 //
 // ⚠️ 纯构造函数：不启动 goroutine、不读配置、不碰数据库。由 Start 拉起后台巡检，
-// 与 Fx「构造函数必须纯粹」的约定一致。
+// 与「构造函数必须纯粹」的装配约定一致。
 func NewRetentionPruner(
 	store *Store,
 	logger *zap.Logger,

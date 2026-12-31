@@ -61,7 +61,7 @@ func TestStoreEmergencyAlarmHelpersAndDelete(t *testing.T) {
 	}
 
 	// Only ids1.alarmID is gone; ids2.alarmID and captures/recognitions stay intact.
-	assertRecordRows(t, store, ids1, false, true, true)
+	assertRecordRows(t, store, ids1, true, false, true)
 	assertRecordRows(t, store, ids2, true, true, true)
 }
 

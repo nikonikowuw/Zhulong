@@ -208,6 +208,16 @@ func (a algorithmStub) Stop(context.Context) error {
 	return a.stopErr
 }
 
+// scheduleWorkerStub records the task schedule loop. Its first tick reads tasks
+// and broadcasts schedule changes, so it must start after SQLite and the
+// algorithm service, and stop before them.
+type scheduleWorkerStub struct {
+	events *eventLog
+}
+
+func (s scheduleWorkerStub) Start() { s.events.add("task.worker.start") }
+func (s scheduleWorkerStub) Stop()  { s.events.add("task.worker.stop") }
+
 // personLifecycleStub records person-domain start/stop so the shared shutdown
 // order test can tell it apart from the audit domain.
 type personLifecycleStub struct {
@@ -462,6 +472,61 @@ func TestAsyncJobWorkerBracketsPerson(t *testing.T) {
 	}
 	if index("asyncjobs.stop") > index("engine.close") {
 		t.Fatal("async jobs must stop before the native engine is destroyed")
+	}
+}
+
+// TestScheduleWorkerRunsAfterDatabaseAndStopsBeforeAlgorithm 守护任务调度 worker
+// 的边界。它曾挂在 Fx 生命周期上，首次 tick 可能早于 SQLite 迁移完成；
+// 现在由 runtime 在数据库与 algorithm 就绪后启动，并在 algorithm 之前停止。
+func TestScheduleWorkerRunsAfterDatabaseAndStopsBeforeAlgorithm(t *testing.T) {
+	events := &eventLog{}
+	server := &http.Server{Addr: "127.0.0.1:0"}
+	runtime := &lifecycleRuntime{
+		database:   databaseStub{events: events},
+		native:     engineStub{events: events},
+		camera:     cameraStub{events: events},
+		algorithm:  algorithmStub{events: events},
+		taskWorker: scheduleWorkerStub{events: events},
+		server:     server,
+		logger:     zap.NewNop(),
+		listen: func(network, address string) (net.Listener, error) {
+			events.add("http.listen")
+			return net.Listen(network, address)
+		},
+		shutdown: server.Shutdown,
+	}
+
+	if err := runtime.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := runtime.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	order := events.snapshot()
+	index := func(event string) int {
+		for i, got := range order {
+			if got == event {
+				return i
+			}
+		}
+		t.Fatalf("event %q missing from lifecycle order %v", event, order)
+		return -1
+	}
+	if index("task.worker.start") < index("database.open") {
+		t.Fatal("the schedule worker must start after SQLite is open")
+	}
+	if index("task.worker.start") < index("algorithm.start") {
+		t.Fatal("the schedule worker must start after the algorithm service")
+	}
+	if index("task.worker.stop") > index("algorithm.stop") {
+		t.Fatal("the schedule worker must stop before the algorithm service")
+	}
+	if index("task.worker.stop") > index("camera.stop") {
+		t.Fatal("the schedule worker must stop before the camera StreamHub it refreshes")
+	}
+	if index("task.worker.stop") > index("database.close") {
+		t.Fatal("the schedule worker must stop before SQLite is closed")
 	}
 }
 

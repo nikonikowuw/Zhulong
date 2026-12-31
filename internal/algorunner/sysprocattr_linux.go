@@ -22,8 +22,8 @@ func PackageSysProcAttr() *syscall.SysProcAttr { return runnerSysProcAttr() }
 // Pdeathsig asks the kernel to SIGKILL the runner when the OS thread that
 // created it dies. That is the only mechanism that survives host death modes in
 // which no Go code can run at all — SIGKILL, the OOM killer, or a SIGSEGV in
-// the C++ engine — all of which bypass every fx OnStop hook, leaving StopAll to
-// never run.
+// the C++ engine — all of which bypass the host's ordered Stop, leaving StopAll
+// to never run.
 //
 // ⚠️ SIGKILL, not SIGTERM. The runner installs no signal handler, so SIGTERM
 // would reach the kernel default action anyway (no graceful teardown either

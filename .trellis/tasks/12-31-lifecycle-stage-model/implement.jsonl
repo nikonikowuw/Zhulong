@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/host-runtime-contract.md", "reason": "启停顺序、required/degradable、回滚与 60s 预算的现状契约"}
+{"file": ".trellis/spec/architecture.md", "reason": "宿主生命周期与跨层职责边界"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "-race 测试、顺序回归测试与门禁惯例"}
+{"file": ".trellis/tasks/12-31-host-architecture-optimization/research/assembly-inventory.md", "reason": "生命周期现状、停机顺序与测试构造清单（§5/§6）"}

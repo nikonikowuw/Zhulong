@@ -23,7 +23,7 @@ Zhulong（烛龙）把四件事编译进**同一个二进制**：
 
 | 组成 | 说明 |
 | --- | --- |
-| **Go 宿主** | Gin + Uber Fx 的业务应用，按业务域分包 |
+| **Go 宿主** | Gin + 手写显式装配的业务应用，按业务域分包 |
 | **内嵌控制台** | React 19 SPA，经 `//go:embed` 打包，浏览器直接访问 `/` |
 | **版本化数据库** | SQLite + `golang-migrate`，启动时自动迁移，禁用 `AutoMigrate` |
 | **原生引擎** | C++17 + 静态链接 FFmpeg，经单一 C ABI（`engine.h`）暴露 |
@@ -67,7 +67,7 @@ flowchart TB
 
     subgraph BIN["Zhulong 单可执行文件"]
         direction TB
-        GO["Go 宿主 · Gin + Uber Fx<br/>auth · camera · person · algorithm<br/>storage · network · systemtime · audit"]
+        GO["Go 宿主 · Gin · 显式装配<br/>auth · camera · person · algorithm<br/>storage · network · systemtime · audit"]
         DB[("SQLite<br/>版本化迁移")]
         ENG["C++17 原生引擎<br/>C ABI · engine.h"]
     end
@@ -167,7 +167,7 @@ target = "onnx"                 # 必须匹配算法包 manifest.json 的 platfo
 > `8000`。改端口时需同步 `internal/app/config.go` 与 `web/vite.config.ts`，否则网络重配的
 > 确认链接会指向客户端连不上的端口。
 
-除紧急恢复参数 `-reset-network`（绕过 Fx 依赖图，将主网口重置为维护 IP）外，
+除紧急恢复参数 `-reset-network`（绕过宿主装配，将主网口重置为维护 IP）外，
 宿主没有任何启动开关：改配置请编辑 TOML 后重启服务。
 
 > **预览音频没有配置项**（刻意的）：能不能听由探测决定，听不听由用户手势决定，任何一环
@@ -181,7 +181,7 @@ target = "onnx"                 # 必须匹配算法包 manifest.json 的 platfo
 ```
 cmd/Zhulong/          入口：加载 config.toml，装配并运行
 internal/
-  app/                组合根：Fx 模块、路由挂载、启动/关闭顺序
+  app/                组合根：显式装配（wiring_*）、路由切片、启动/关闭顺序
   auth/ camera/ person/ algorithm/
   storage/ network/ systemtime/ audit/ mediafile/
                       各业务域，每个暴露一个 New*Components + RouteRegistrar

@@ -365,7 +365,7 @@ func (p *RunnerProcess) Start() error {
 	// and the reap must happen on the SAME goroutine — a separate watcher calling
 	// UnlockOSThread is a no-op on its own (unlocked) goroutine and leaves the
 	// caller's pin behind. Pinning the caller is also wrong because Start's caller
-	// (an HTTP handler, an Fx hook, a worker) is free to return at any time; when
+	// (an HTTP handler, a start hook, a worker) is free to return at any time; when
 	// that goroutine exits the runtime retires the M and the kernel SIGKILLs a
 	// perfectly healthy runner.
 	//

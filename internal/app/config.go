@@ -44,7 +44,7 @@ type DecodeConfig struct {
 	MaxSessions           int    `mapstructure:"max_sessions"`
 }
 
-// Config contains host-level settings supplied before Fx constructs the application.
+// Config contains host-level settings supplied before the host is assembled.
 type Config struct {
 	HTTPAddress     string
 	DataDir         string

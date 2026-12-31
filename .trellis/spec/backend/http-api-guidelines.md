@@ -62,7 +62,7 @@
 
 ## 6. 以图搜图边界（`POST /api/v1/persons/search-by-image`）
 
-- 挂载于 `upload_routes`（上限 10 MiB）；仅静态 JPEG/PNG/WebP 且单边 ≤ 4096 px（禁 GIF/SVG/BMP）。
+- 挂载于 `upload` 路由切片（上限 10 MiB）；仅静态 JPEG/PNG/WebP 且单边 ≤ 4096 px（禁 GIF/SVG/BMP）。
 - **零持久化隐私红线**：查询图仅在单次请求内存处理，512 维特征即用即弃，严禁落盘、入库或写日志/审计明细（审计仅记操作人、耗时、参数与命中数）。
 - **单人多模板聚合**：同人仅返一条最高分且 `matchedFaceId` 指向该最高分模板；丢弃 `len != 512` 或含 `NaN`/`Inf` 的异常向量；严禁在响应中暴露服务器磁盘路径。
 - 具体请求/响应字段与错误码见 `internal/person/` 实现及测试。
@@ -71,12 +71,12 @@
 
 ## 7. 中间件分层隔离与编排
 
-| 层级       | 路径 / 值组                            | 要点与禁忌                                                                                                     |
+| 层级       | 路径 / 路由切片                        | 要点与禁忌                                                                                                     |
 | ---------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | 全局引擎   | `/*`                                   | 仅 `Recovery`、`RequestID`；禁挂业务鉴权 / AccessLog / CORS                                                    |
-| 受保护 API | `protected_routes` (`/api/v1/*`)       | `CORS` → `AccessLog` → `MaxBodyLimit(1 MiB)` → `Auth`                                                          |
-| 上传组     | `upload_routes`（独立 Group）          | 使用放宽的 `MaxBodyLimitWithLimitAndCode`；**严禁**挂在受保护组下（Gin 在 `Group()` 求值，事后无法放宽 1 MiB） |
-| OpenAPI 组 | `openapi_routes` (`/api/v1/openapi/*`) | 根组 11 MiB + `RequireBearer`（禁 Cookie）；普通 JSON 子端点须叠 1 MiB `MaxBodyLimit`                          |
+| 受保护 API | `protected` 切片 (`/api/v1/*`)       | `CORS` → `AccessLog` → `MaxBodyLimit(1 MiB)` → `Auth`                                                          |
+| 上传组     | `upload` 切片（独立 Group）          | 使用放宽的 `MaxBodyLimitWithLimitAndCode`；**严禁**挂在受保护组下（Gin 在 `Group()` 求值，事后无法放宽 1 MiB） |
+| OpenAPI 组 | `openapi` 切片 (`/api/v1/openapi/*`) | 根组 11 MiB + `RequireBearer`（禁 Cookie）；普通 JSON 子端点须叠 1 MiB `MaxBodyLimit`                          |
 | 静态/文档  | `SPA`、`/swagger/*`                    | 仅专用 Handler，不挂日志/鉴权/限流                                                                             |
 
 - **执行序**：`Recovery` → `RequestID` → `CORS`（`OPTIONS` 直接 `204 Abort`）→ `AccessLog` → `MaxBodyLimit` → `Handler`。

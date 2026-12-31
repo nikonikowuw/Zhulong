@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/backend/host-runtime-contract.md", "reason": "装配原则、路由值组与生命周期契约；Attach 阶段需补入规格"}
+{"file": ".trellis/spec/architecture.md", "reason": "跨域边界与组合根职责"}
+{"file": ".trellis/spec/backend/camera-guidelines.md", "reason": "StreamHub、AI consumer、region/clip/crop provider 的契约与测试"}
+{"file": ".trellis/spec/backend/record-guidelines.md", "reason": "record 的 alarm/clip/snapshot、保留期与 emergency 清理契约"}
+{"file": ".trellis/spec/backend/storage-guidelines.md", "reason": "storage 的 remote prune、evidence guard、emergency eviction 与回调契约"}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "跨包单向依赖规则；record 不得新增对 storage 的 import"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "-race、装配测试与门禁惯例"}
+{"file": ".trellis/tasks/12-31-host-architecture-optimization/research/assembly-inventory.md", "reason": "32 个装配期 Set* 的完整清单、性质分类与迁移陷阱（§4/§6）"}

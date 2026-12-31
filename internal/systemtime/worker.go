@@ -26,8 +26,8 @@ func (s *TimeService) Start(ctx context.Context) error {
 		return nil
 	}
 
-	// The worker outlives the caller's context: Fx start hooks receive a context
-	// that ends with the hook, so the worker gets its own cancel scope bounded by
+	// The worker outlives the caller's context: Start receives a context that ends
+	// once startup completes, so the worker gets its own cancel scope bounded by
 	// Stop instead.
 	workerCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

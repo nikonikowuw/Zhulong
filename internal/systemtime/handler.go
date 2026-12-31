@@ -29,8 +29,8 @@ func NewHandler(service *TimeService, logger *zap.Logger) *Handler {
 }
 
 // RegisterRoutes mounts the time endpoints. It satisfies the package's
-// RouteRegistrar contract (module.go), which is what the Fx protected_routes
-// value group consumes.
+// RouteRegistrar contract (module.go), which is what the host's protected route
+// slice consumes.
 func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	group := rg.Group("/system/time")
 	{

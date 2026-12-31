@@ -120,7 +120,7 @@ type SnapshotStore struct {
 // NewSnapshotStore 构造抓拍落盘组件，quality 为 JPEG 质量（0 表示使用默认值）。
 //
 // ⚠️ 纯构造函数：不创建目录、不启动 goroutine。worker 由 Start 拉起，
-// 与 Fx「构造函数必须纯粹」的约定一致。
+// 与「构造函数必须纯粹」的装配约定一致。
 func NewSnapshotStore(
 	provider SnapshotProvider,
 	media MediaRootProvider,

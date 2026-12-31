@@ -1,0 +1,30 @@
+{
+  "id": "host-architecture-optimization",
+  "name": "host-architecture-optimization",
+  "title": "宿主架构优化：显式装配、生命周期模型与挂接阶段",
+  "description": "以可验证的三个子任务重构 internal/app：去 Fx 显式装配、生命周期 stage 模型、跨域 Attach 阶段，行为零变化",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": "backend",
+  "priority": "P2",
+  "creator": "nikoniko",
+  "assignee": "nikoniko",
+  "createdAt": "2026-12-31",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "dev",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-31-explicit-assembly",
+    "12-31-lifecycle-stage-model",
+    "12-31-attach-phase"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

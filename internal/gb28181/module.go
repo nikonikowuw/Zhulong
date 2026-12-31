@@ -7,7 +7,7 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/database"
 )
 
-// RouteRegistrar matches the host's protected_routes value-group contract.
+// RouteRegistrar matches the host's protected route slice contract.
 type RouteRegistrar interface {
 	RegisterRoutes(rg *gin.RouterGroup)
 }

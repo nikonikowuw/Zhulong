@@ -60,9 +60,8 @@ type Service struct {
 // NewService constructs an unstarted Service instance. Background workers are
 // started during the Start lifecycle hook.
 //
-// The logger must not be nil: it arrives through the Fx graph, which fails
-// assembly when it cannot supply one. Substituting a Nop logger here would hide
-// that wiring bug instead of surfacing it.
+// The logger must not be nil: the assembly root supplies it explicitly.
+// Substituting a Nop logger here would hide a wiring bug instead of surfacing it.
 func NewService(store JobStore, logger *zap.Logger) *Service {
 	return &Service{
 		store:    store,

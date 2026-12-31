@@ -13,7 +13,7 @@
 └───────────────────────────────▲──────────────────────────────────────┘
                                 │ HTTP / SSE / WebSocket
 ┌───────────────────────────────▼──────────────────────────────────────┐
-│ Go Host · Gin · Uber Fx · SQLite                                     │
+│ Go Host · Gin · explicit assembly · SQLite                           │
 │ 业务域、认证、配置、调度、API 与静态资源                               │
 └───────────────────────────────▲──────────────────────────────────────┘
                                 │ CGO · 纯 C ABI
@@ -47,7 +47,7 @@
 
 | 能力 | 当前边界 | 详细规范 |
 | --- | --- | --- |
-| Go Host | Fx 生命周期、版本化 SQLite 迁移、认证、摄像机、人员、算法 Runner、storage、audit、task、record 等业务域已实现。 | [Backend index](./backend/index.md) |
+| Go Host | 显式装配的 `New(config) (*App, error)` + `lifecycleRuntime`、版本化 SQLite 迁移、认证、摄像机、人员、算法 Runner、storage、audit、task、record 等业务域已实现。 | [Backend index](./backend/index.md) |
 | 媒体 Engine | C ABI 提供流探测、获取/释放、订阅、FrameBroker 和抓拍能力；原生实现包含 RTSP 接入与解码。不是单纯的生命周期 stub。 | [流水线与接入](./native/pipeline-guidelines.md)、[插件 SDK](./native/algo-plugin-contract.md)、[FrameBroker IPC](./native/frame-broker-ipc.md) |
 | 算法与底库 | Runner 支持启动时全量同步及运行期增量同步；推理后端由构建 profile 选择。 | [插件 SDK](./native/algo-plugin-contract.md)、[FrameBroker IPC](./native/frame-broker-ipc.md)、[硬件后端](./native/hardware-backends.md) |
 | DMA-BUF | 解码帧可经 FrameBroker 传递 DMA-BUF FD；支持路径依赖驱动、格式、设备权限与后端组合。CPU/共享内存路径仍可能复制，host 构建或单元测试不证明目标板上的硬件路径可用。 | [硬件后端](./native/hardware-backends.md)、[FrameBroker IPC](./native/frame-broker-ipc.md) |
@@ -72,6 +72,8 @@
 ## 5. 已确定的关键选型
 
 - C++17 与 CMake 管理原生静态 Engine；根级 `Makefile` 编排前端、Native、Swagger 与 Go 构建。
+- Go 宿主使用**手写显式装配**，不引入 Fx/Wire：构造函数保持纯粹，装配顺序由真实依赖拓扑决定，
+  启停与回滚只由 `internal/app/runtime.go` 的 `stopSequence()` 管理。
 - Go 通过 CGO `mattn/go-sqlite3` 访问 SQLite，schema 变更使用版本化 SQL migration，不用 GORM `AutoMigrate`。
 - 前端使用 `react-i18next` / `i18next`，语言为 `en`、`zh-Hans`、`zh-Hant`。
 - 硬件后端是否可用由目标平台 profile 与 SDK/BSP 决定；参阅 [原生硬件后端规范](./native/hardware-backends.md)，不要从通用架构图推断支持范围。

@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/nikonikowuw/Zhulong/internal/app"
 	"github.com/nikonikowuw/Zhulong/internal/network"
@@ -37,7 +39,19 @@ func main() {
 		return
 	}
 
-	app.New(config).Run()
+	application, err := app.New(config)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "application initialization failed: %v\n", err)
+		os.Exit(1)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := application.Run(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "application error: %v\n", err)
+		os.Exit(1)
+	}
 }
 
 func resetNetworkCommand(config app.Config) (resultErr error) {

@@ -27,7 +27,7 @@ type PersonLifecycle interface {
 	Stop(ctx context.Context) error
 }
 
-// personLifecycleImpl satisfies the Fx lifecycle contract for the person domain.
+// personLifecycleImpl satisfies the host lifecycle contract for the person domain.
 // Ephemeral directory creation and stale artifact cleanup are executed during Start.
 type personLifecycleImpl struct {
 	service *Service

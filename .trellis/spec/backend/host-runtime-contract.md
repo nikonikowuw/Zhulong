@@ -1,8 +1,8 @@
-# 宿主启动、Fx 装配与运行合同
+# 宿主启动、显式装配与运行合同
 
-> 构建、配置、启停顺序、降级语义、四路路由值组与验证边界。**代码权威源**：
+> 构建、配置、启停顺序、降级语义、四路路由切片与验证边界。**代码权威源**：
 >
-> - `internal/app/{app,config,router,runtime,adapters}.go`、`internal/app/{app_test,runtime_test,upload_router_test}.go`
+> - `internal/app/{app,compose,config,router,runtime,adapters}.go`、`internal/app/wiring_*.go`、`internal/app/{compose_test,runtime_test,upload_router_test}.go`
 > - `internal/database/`、`internal/engine/`、`native/include/Zhulong/engine.h`
 > - 全栈门禁与构建命令：[quality-and-gates.md](../quality-and-gates.md)
 
@@ -19,12 +19,17 @@
 
 ---
 
-## 2. Fx 装配原则与四路路由值组
+## 2. 显式装配原则与四路路由切片
 
-- **业务包零 `fx` 依赖**，只暴露纯构造函数（不开文件/不起 goroutine/不绑 socket）；装配全收敛在 `internal/app/`（按领域拆 `fx.Module`）。
+- **不引入 Fx/Wire**：`New(config) (*App, error)` 用一条依赖排序的直线调用构造全部领域；provider 纯函数与 `*Out`/`*Params` 结构保留。长期目标是把副作用收敛到构造后的 Attach 与 Start（现状见下条）。
+- **装配目标是 Construct → Attach → Start 三段**：当前 `New` 负责 Construct，跨域 `Set*` 仍随 provider 执行；**Attach 收敛是后续子任务**。业务构造函数必须保持纯粹（不开文件/不起 goroutine/不绑 socket）。
+- **装配顺序以真实依赖拓扑为准**，不得照抄历史模块顺序。三条必查边：
+  - `asyncjob` 先于 `storage`（否则 storage 的迁移 handler 静默丢失）；
+  - `task.Store` 先于 `algorithm`（supervisor 读取任务配置）；
+  - `record` 先于 `person`（person 的 record store 是必填项）。
 - **数据库接口**：领域 store 依赖 `database.DBProvider`（非裸闭包或 `*gorm.DB`）。
-- **长驻协程上下文**：必须基于应用根 Context，**严禁使用 `OnStart` 的 `ctx`**（启动后即取消）。
-- **路由值组**（`RouteRegistrar`）：`public_routes` / `protected_routes`（1 MiB `MaxBodyLimit`）/ `upload_routes`（独立放宽限额，**勿**混入 `protected_routes`）/ `openapi_routes`（Bearer 鉴权，根 11 MiB、JSON 子组 1 MiB）。同一 Handler 可同时注册多组。
+- **长驻协程上下文**：必须基于应用根 Context，**严禁使用启动 ctx**（启动后即取消）。任务调度 worker 由 `lifecycleRuntime` 在 database/algorithm 就绪后启动、在 camera/algorithm 之前停止（其 clip-policy 监听会刷新 StreamHub）。
+- **路由切片**（`RouteRegistrar`）：`public` / `protected`（1 MiB `MaxBodyLimit`）/ `upload`（独立放宽限额，**勿**混入 protected）/ `openapi`（Bearer 鉴权，根 11 MiB、JSON 子组 1 MiB）。装配根固定四组顺序并记录 4/15/3/1 的组长度（`App.routes`），由 `TestNewRegistersAllRouteGroups` 守护。同一 Handler 可同时注册多组。
 
 ---
 
@@ -38,7 +43,8 @@
   - `gb28181` → `camera`（先关信令并释租约）
   - `camera` → `algorithm` → `native`（先停 AI 消费者让 runner 经 `broker_disconnected` 优雅退出，再销毁 broker 宿主，防 UAF）
   - `asyncJobs` → `person` / `native`
+  - `task` schedule worker 最先停止（在 `gb28181`/`camera`/`algorithm` 之前；其 clip-policy 监听会刷新 StreamHub），启动则在 `algorithm` 就绪之后
   - `alertPush` → `record` → `snapshot` → `storage` / `fileStore`
   - HTTP 优雅排空 → `stopSequence()` → `logger.Sync()`
-- Fx `StartTimeout` / `StopTimeout` 显式设为 `60s`（覆盖迁移、冷启动与 worker 排空）。
-- 装配校验：`TestAppDependencyGraph`（`fx.ValidateApp`）与 `make smoke`（健康检查/SPA/404/SIGTERM）。
+- `App.Run` 的启动/停止预算显式设为 `60s`（覆盖迁移、冷启动与 worker 排空）；启动失败与停机失败返回 error，由 `main` 以退出码 1 结束。
+- 装配校验：`TestNewRegistersAllRouteGroups`（构造 + 四组路由基线）、`TestScheduleWorkerRunsAfterDatabaseAndStopsBeforeAlgorithm` 与 `make smoke`（健康检查/SPA/404/SIGTERM）。

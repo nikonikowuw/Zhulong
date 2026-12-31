@@ -10,8 +10,6 @@ import (
 	"syscall"
 
 	"github.com/nikonikowuw/Zhulong/internal/nativelog"
-	"github.com/nikonikowuw/Zhulong/internal/task"
-	"go.uber.org/fx"
 	"go.uber.org/zap"
 )
 
@@ -22,18 +20,9 @@ type regionConfigReloader interface {
 	Reload(ctx context.Context) error
 }
 
-// regionConfigReloaderProvider adapts the concrete cache to the narrow interface above.
-func regionConfigReloaderProvider(cache *task.RegionConfigCache) regionConfigReloader {
-	return cache
-}
-
 // clipPolicyReloader is the narrow view of the clip policy cache needed at startup.
 type clipPolicyReloader interface {
 	Reload(ctx context.Context) error
-}
-
-func clipPolicyReloaderProvider(cache *task.ClipPolicyCache) clipPolicyReloader {
-	return cache
 }
 
 type databaseLifecycle interface {
@@ -158,6 +147,16 @@ type recordingLifecycle interface {
 	Stop(context.Context) error
 }
 
+// scheduleWorkerLifecycle is the task scheduler loop. It must run after the
+// database is open and the algorithm service is up (its first tick reads tasks
+// and broadcasts schedule changes), and stop before the algorithm service and
+// SQLite go away. The worker reports no start error today; a future error-returning
+// implementation should be treated as a degradable subsystem by Start.
+type scheduleWorkerLifecycle interface {
+	Start()
+	Stop()
+}
+
 type lifecycleRuntime struct {
 	database    databaseLifecycle
 	native      engineLifecycle
@@ -179,6 +178,7 @@ type lifecycleRuntime struct {
 	spatial     spatialLifecycle
 	alertPush   alertPushLifecycle
 	apiToken    apiTokenLifecycle
+	taskWorker  scheduleWorkerLifecycle
 	configCache regionConfigReloader
 	clipPolicy  clipPolicyReloader
 	server      *http.Server
@@ -214,6 +214,7 @@ type lifecycleRuntime struct {
 	recordingReady      bool
 	spatialReady        bool
 	alertPushReady      bool
+	taskWorkerReady     bool
 	httpReady           bool
 	loggerSynced        bool
 	startAttempted      bool
@@ -224,30 +225,29 @@ type lifecycleRuntime struct {
 }
 
 type runtimeParams struct {
-	fx.In
-
 	Database    databaseLifecycle
 	Native      engineLifecycle
 	NativeLog   *nativelog.Queue
-	Camera      cameraLifecycle      `optional:"true"`
-	GB28181     gb28181Lifecycle     `optional:"true"`
-	Audit       auditLifecycle       `optional:"true"`
-	Network     networkLifecycle     `optional:"true"`
-	SystemTime  systemTimeLifecycle  `optional:"true"`
-	SystemInfo  systemInfoLifecycle  `optional:"true"`
-	Storage     storageLifecycle     `optional:"true"`
-	FileStore   fileStoreLifecycle   `optional:"true"`
-	Algorithm   algorithmLifecycle   `optional:"true"`
-	Person      personLifecycle      `optional:"true"`
-	AsyncJobs   asyncJobLifecycle    `optional:"true"`
-	Record      recordLifecycle      `optional:"true"`
-	Snapshot    snapshotLifecycle    `optional:"true"`
-	Recording   recordingLifecycle   `optional:"true"`
-	Spatial     spatialLifecycle     `optional:"true"`
-	AlertPush   alertPushLifecycle   `optional:"true"`
-	APIToken    apiTokenLifecycle    `optional:"true"`
-	ConfigCache regionConfigReloader `optional:"true"`
-	ClipPolicy  clipPolicyReloader   `optional:"true"`
+	Camera      cameraLifecycle
+	GB28181     gb28181Lifecycle
+	Audit       auditLifecycle
+	Network     networkLifecycle
+	SystemTime  systemTimeLifecycle
+	SystemInfo  systemInfoLifecycle
+	Storage     storageLifecycle
+	FileStore   fileStoreLifecycle
+	Algorithm   algorithmLifecycle
+	Person      personLifecycle
+	AsyncJobs   asyncJobLifecycle
+	Record      recordLifecycle
+	Snapshot    snapshotLifecycle
+	Recording   recordingLifecycle
+	Spatial     spatialLifecycle
+	AlertPush   alertPushLifecycle
+	APIToken    apiTokenLifecycle
+	TaskWorker  scheduleWorkerLifecycle
+	ConfigCache regionConfigReloader
+	ClipPolicy  clipPolicyReloader
 	Server      *http.Server
 	Logger      *zap.Logger
 	Config      Config
@@ -282,6 +282,7 @@ func newLifecycleRuntime(p runtimeParams) *lifecycleRuntime {
 		spatial:     p.Spatial,
 		alertPush:   p.AlertPush,
 		apiToken:    p.APIToken,
+		taskWorker:  p.TaskWorker,
 		configCache: p.ConfigCache,
 		clipPolicy:  p.ClipPolicy,
 		server:      p.Server,
@@ -504,6 +505,14 @@ func (r *lifecycleRuntime) Start(ctx context.Context) error {
 		r.algorithmReady = true
 	}
 
+	// The schedule worker used to start from an Fx hook that raced the SQLite
+	// migration. Starting it here, after the database and algorithm service are
+	// up, makes its first tick observe a fully constructed host.
+	if r.taskWorker != nil {
+		r.taskWorker.Start()
+		r.taskWorkerReady = true
+	}
+
 	tlsConfig, err := BuildTLSConfig(r.config)
 	if err != nil {
 		return r.failStart(fmt.Errorf("configure TLS listener: %w", err), r.rollback(ctx)...)
@@ -557,7 +566,7 @@ func (r *lifecycleRuntime) Start(ctx context.Context) error {
 // keeping two hand-maintained copies used to give a failed startup a different
 // order than a clean shutdown.
 //
-// The relative order is the contract in dependency-injection.md §2: camera
+// The relative order is the contract in backend/host-runtime-contract.md §3: camera
 // before algorithm before native.Close, and record before the snapshot worker
 // drains before storage loses the media root. camera must precede native.Close
 // in particular because StreamHub.Close releases engine.AIResultSubscription
@@ -567,8 +576,12 @@ func (r *lifecycleRuntime) Start(ctx context.Context) error {
 // equivalent to truncating it at the failure point and never closes twice.
 func (r *lifecycleRuntime) stopSequence() []func(context.Context) error {
 	return []func(context.Context) error{
-		// GB28181 first: stop SIP ingress and release media leases while camera and
-		// the native engine are still alive to serve the teardown.
+		// The schedule worker reads tasks and broadcasts to the algorithm service;
+		// its clip-policy listener can also call StreamHub.RefreshRecorders. Quiesce
+		// it before camera (StreamHub), algorithm and SQLite are torn down.
+		r.closeTaskWorker,
+		// GB28181 before camera: stop SIP ingress and release media leases while
+		// camera and the native engine are still alive to serve the teardown.
 		r.closeGB28181,
 		r.closeCamera,
 		// The job worker can call into person and the native engine; it must be
@@ -723,7 +736,7 @@ func (r *lifecycleRuntime) Stop(ctx context.Context) error {
 }
 
 // closeCamera stops the health scheduler and the StreamHub. It runs before
-// closeAlgorithm per dependency-injection.md §2.
+// closeAlgorithm per backend/host-runtime-contract.md §3.
 func (r *lifecycleRuntime) closeGB28181(ctx context.Context) error {
 	if !r.gb28181Ready {
 		return nil
@@ -781,6 +794,20 @@ func (r *lifecycleRuntime) closeFileStore(context.Context) error {
 		if err := r.fileStore.Close(); err != nil {
 			return fmt.Errorf("close filestore manager: %w", err)
 		}
+	}
+	return nil
+}
+
+// closeTaskWorker stops the periodic schedule evaluator before the algorithm
+// service and database are torn down. Start reports no error, so neither does Stop
+// beyond the readiness bookkeeping.
+func (r *lifecycleRuntime) closeTaskWorker(context.Context) error {
+	if !r.taskWorkerReady {
+		return nil
+	}
+	r.taskWorkerReady = false
+	if r.taskWorker != nil {
+		r.taskWorker.Stop()
 	}
 	return nil
 }

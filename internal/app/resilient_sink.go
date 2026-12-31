@@ -79,7 +79,7 @@ type resilientSink struct {
 }
 
 // newResilientSink wraps a file destination. Prepare, not construction, starts
-// the worker: Fx providers must stay free of lifecycle side effects.
+// the worker: assembly providers must stay free of lifecycle side effects.
 func newResilientSink(primary loggerOutput, fallback loggerOutput) *resilientSink {
 	if fallback == nil {
 		fallback = &streamLogSink{writer: zapcore.Lock(os.Stderr)}
