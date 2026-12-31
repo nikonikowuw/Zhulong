@@ -10,7 +10,7 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 
-func setupTestStore(t *testing.T) (*spatial.Store, database.DBProvider, func()) {
+func setupTestStore(t *testing.T) (*spatial.Store, database.SQLProvider, func()) {
 	t.Helper()
 	tempDir := t.TempDir()
 
@@ -95,7 +95,7 @@ func TestStore_Positions(t *testing.T) {
 		('cam_1', '相机1', 1),
 		('cam_2', '相机2', 1),
 		('cam_3', '相机3', 1)`
-	if err := dbProvider.DB().Exec(seedCameras).Error; err != nil {
+	if _, err := dbProvider.SQLDB().Exec(seedCameras); err != nil {
 		t.Fatalf("seed cameras failed: %v", err)
 	}
 

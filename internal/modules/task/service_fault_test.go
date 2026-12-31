@@ -3,6 +3,7 @@ package task_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,6 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/modules/task"
 	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 func TestServiceUpdateTaskPropagatesWriteFailure(t *testing.T) {
@@ -102,13 +102,9 @@ func TestHandlerListTasksReportsStoreFailure(t *testing.T) {
 }
 
 // closeUnderlyingDB 关掉底层连接池，模拟"数据库已关闭但进程仍在服务"的运行期故障。
-func closeUnderlyingDB(t *testing.T, db *gorm.DB) {
+func closeUnderlyingDB(t *testing.T, db *sql.DB) {
 	t.Helper()
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("unwrap sql.DB: %v", err)
-	}
-	if err := sqlDB.Close(); err != nil {
+	if err := db.Close(); err != nil {
 		t.Fatalf("close sql.DB: %v", err)
 	}
 }

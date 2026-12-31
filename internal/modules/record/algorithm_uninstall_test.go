@@ -40,9 +40,16 @@ func TestEvidenceSurvivesAlgorithmUninstall(t *testing.T) {
 		t.Fatalf("ProcessInferenceResult: %v", err)
 	}
 
+	alarms := listAlarmsTest(t, dbStore, record.AlarmFilter{})
 	var before record.Alarm
-	if err := dbStore.DB().Where("algorithm_id = ?", "algo_01").First(&before).Error; err != nil {
-		t.Fatalf("load alarm before uninstall: %v", err)
+	for _, a := range alarms {
+		if a.AlgorithmID != nil && *a.AlgorithmID == "algo_01" {
+			before = a
+			break
+		}
+	}
+	if before.ID == "" {
+		t.Fatal("alarm with algorithm_id algo_01 not found before uninstall")
 	}
 	if before.AlgorithmName != "FaceReID" {
 		t.Fatalf("expected algorithm name snapshot %q, got %q", "FaceReID", before.AlgorithmName)
@@ -52,14 +59,12 @@ func TestEvidenceSurvivesAlgorithmUninstall(t *testing.T) {
 	}
 
 	// 2. 卸载算法（等价于 algorithm.Service.DeleteAlgorithm 的最后一步）
-	if err := dbStore.DB().Exec(`DELETE FROM algorithms WHERE id = 'algo_01'`).Error; err != nil {
-		t.Fatalf("uninstall algorithm: %v", err)
-	}
+	execTestSQL(t, dbStore, `DELETE FROM algorithms WHERE id = 'algo_01'`)
 
 	// 3. 证据必须还在
-	var after record.Alarm
-	if err := dbStore.DB().Where("id = ?", before.ID).First(&after).Error; err != nil {
-		t.Fatalf("alarm disappeared after algorithm uninstall: %v", err)
+	after, err := store.GetAlarmByID(ctx, before.ID)
+	if err != nil || after == nil {
+		t.Fatalf("alarm disappeared after algorithm uninstall: err=%v after=%v", err, after)
 	}
 
 	// 4. 引用被置空，但快照仍能回答「谁产生的」

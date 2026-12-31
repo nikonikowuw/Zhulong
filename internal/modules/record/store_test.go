@@ -122,9 +122,7 @@ func TestStoreRecognitionCRUDAndFilters(t *testing.T) {
 
 	// 6. Weak Foreign Key ON DELETE SET NULL test
 	// Delete person_alice from persons table
-	if err := dbStore.DB().Exec("DELETE FROM persons WHERE id = 'person_alice'").Error; err != nil {
-		t.Fatalf("delete person_alice failed: %v", err)
-	}
+	execTestSQL(t, dbStore, "DELETE FROM persons WHERE id = 'person_alice'")
 	afterDelete, err := store.GetRecognitionByID(ctx, r1.ID)
 	if err != nil || afterDelete == nil {
 		t.Fatalf("GetRecognitionByID after person delete failed: %v", err)
@@ -293,16 +291,14 @@ func TestStore_VehiclePlateSearchEscapesWildcards(t *testing.T) {
 	ctx := context.Background()
 
 	now := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-	if err := dbStore.DB().Exec(`
+	execTestSQL(t, dbStore, `
 		INSERT INTO captures (
 			id, camera_id, target_type, score, crop_path,
 			image_path, attributes_json, pts, captured_at
 		) VALUES
 		('k1', 'cam_01', 'vehicle', 0.9, 'snapshots/a.jpg', 'snapshots/b.jpg', '{"plate_number":"粤B88888"}', 1, ?),
 		('k2', 'cam_01', 'vehicle', 0.9, 'snapshots/c.jpg', 'snapshots/d.jpg', '{"plate_number":"粤B12345"}', 2, ?)
-	`, now, now.Add(time.Second)).Error; err != nil {
-		t.Fatalf("seed captures: %v", err)
-	}
+	`, now, now.Add(time.Second))
 
 	start, end := now.Add(-time.Hour), now.Add(time.Hour)
 

@@ -679,14 +679,10 @@ func TestServiceListTasksWrapsStoreFailure(t *testing.T) {
 		nil,
 		zap.NewNop(),
 	)
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("unwrap sql.DB: %v", err)
-	}
-	if err := sqlDB.Close(); err != nil {
+	if err := db.Close(); err != nil {
 		t.Fatalf("close sql.DB: %v", err)
 	}
 
-	_, err = svc.ListTasks(context.Background(), "", "")
+	_, err := svc.ListTasks(context.Background(), "", "")
 	assertAppErrCode(t, err, "INTERNAL_ERROR")
 }

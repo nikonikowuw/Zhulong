@@ -170,10 +170,8 @@ func TestTrackDeduplication_TwoLevelCooldown(t *testing.T) {
 	ctx := context.Background()
 
 	// Register dummy face for existing person_alice
-	if err := dbStore.DB().Exec(`INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
-		VALUES ('face_alice_01', 'person_alice', 'faces/alice.jpg', X'00', CURRENT_TIMESTAMP)`).Error; err != nil {
-		t.Fatalf("insert dummy person_face: %v", err)
-	}
+	execTestSQL(t, dbStore, `INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
+		VALUES ('face_alice_01', 'person_alice', 'faces/alice.jpg', X'00', CURRENT_TIMESTAMP)`)
 
 	svc := record.NewService(store, zap.NewNop())
 	svc.SetCooldownWindow(3 * time.Second)
@@ -584,20 +582,16 @@ func TestTrackDeduplication_RecognitionUnmatchedToMatchedUpgrade(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	if err := dbStore.DB().Exec(`INSERT INTO persons (id, name, created_at, updated_at)
-		VALUES ('person_bob', 'Bob', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).Error; err != nil {
-		t.Fatalf("insert person_bob: %v", err)
-	}
+	execTestSQL(t, dbStore, `INSERT INTO persons (id, name, created_at, updated_at)
+		VALUES ('person_bob', 'Bob', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
 	for _, row := range []struct {
 		faceID, personID, path string
 	}{
 		{faceID: "face_alice_01", personID: "person_alice", path: "faces/alice.jpg"},
 		{faceID: "face_bob_01", personID: "person_bob", path: "faces/bob.jpg"},
 	} {
-		if err := dbStore.DB().Exec(`INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
-			VALUES (?, ?, ?, X'00', CURRENT_TIMESTAMP)`, row.faceID, row.personID, row.path).Error; err != nil {
-			t.Fatalf("insert person_face %s: %v", row.faceID, err)
-		}
+		execTestSQL(t, dbStore, `INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
+			VALUES (?, ?, ?, X'00', CURRENT_TIMESTAMP)`, row.faceID, row.personID, row.path)
 	}
 
 	svc := record.NewService(store, zap.NewNop())

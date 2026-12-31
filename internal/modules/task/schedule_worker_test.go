@@ -2,13 +2,13 @@ package task
 
 import (
 	"context"
+	"database/sql"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 type recordedListener struct {
@@ -34,7 +34,7 @@ func (l *recordedListener) reset() {
 	l.events = nil
 }
 
-func setupScheduleWorkerStore(t *testing.T) (*Store, *gorm.DB) {
+func setupScheduleWorkerStore(t *testing.T) (*Store, *sql.DB) {
 	t.Helper()
 	dbStore := database.New(t.TempDir(), zap.NewNop())
 	if err := dbStore.OpenAndMigrate(context.Background()); err != nil {
@@ -46,29 +46,29 @@ func setupScheduleWorkerStore(t *testing.T) (*Store, *gorm.DB) {
 		}
 	})
 	for _, camID := range []string{"cam_sched_1", "cam_cancel_1", "cam_bad_sched"} {
-		if err := dbStore.DB().Exec(
+		if _, err := dbStore.SQLDB().Exec(
 			`INSERT INTO cameras (id, name, enabled, revision, created_at, updated_at)
 			 VALUES (?, ?, 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 			camID, camID,
-		).Error; err != nil {
+		); err != nil {
 			t.Fatalf("seed camera %s: %v", camID, err)
 		}
 	}
-	return NewStore(dbStore), dbStore.DB()
+	return NewStore(dbStore), dbStore.SQLDB()
 }
 
 func TestScheduleWorkerTransition(t *testing.T) {
 	store, db := setupScheduleWorkerStore(t)
 	ctx := context.Background()
 
-	err := db.Exec(`INSERT INTO algorithms (
+	_, err := db.Exec(`INSERT INTO algorithms (
 		id, name, version, task_type, category, target_arch, target_device,
 		compute_cost, memory_mb, description, manifest_json, config_schema_json,
 		status, previous_version, created_at, updated_at
 	) VALUES (
 		'algo_sched', 'scheduled_detector', '1.0.0', 'detection', 'safety', 'x86_64', 'cpu', 10, 64,
 		'', '{}', '{}', 'ACTIVE', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-	)`).Error
+	)`)
 	if err != nil {
 		t.Fatalf("insert mock algorithm: %v", err)
 	}
@@ -190,14 +190,14 @@ func TestScheduleWorkerStopCancelsInFlightCheck(t *testing.T) {
 	store, db := setupScheduleWorkerStore(t)
 	ctx := context.Background()
 
-	err := db.Exec(`INSERT INTO algorithms (
+	_, err := db.Exec(`INSERT INTO algorithms (
 		id, name, version, task_type, category, target_arch, target_device,
 		compute_cost, memory_mb, description, manifest_json, config_schema_json,
 		status, previous_version, created_at, updated_at
 	) VALUES (
 		'algo_cancel', 'cancel_detector', '1.0.0', 'detection', 'safety', 'x86_64', 'cpu', 10, 64,
 		'', '{}', '{}', 'ACTIVE', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-	)`).Error
+	)`)
 	if err != nil {
 		t.Fatalf("insert mock algorithm: %v", err)
 	}
@@ -277,14 +277,14 @@ func TestScheduleWorkerInvalidScheduleTreatedAsActive(t *testing.T) {
 	store, db := setupScheduleWorkerStore(t)
 	ctx := context.Background()
 
-	err := db.Exec(`INSERT INTO algorithms (
+	_, err := db.Exec(`INSERT INTO algorithms (
 		id, name, version, task_type, category, target_arch, target_device,
 		compute_cost, memory_mb, description, manifest_json, config_schema_json,
 		status, previous_version, created_at, updated_at
 	) VALUES (
 		'algo_bad_sched', 'bad_sched_detector', '1.0.0', 'detection', 'safety', 'x86_64', 'cpu', 10, 64,
 		'', '{}', '{}', 'ACTIVE', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-	)`).Error
+	)`)
 	if err != nil {
 		t.Fatalf("insert mock algorithm: %v", err)
 	}

@@ -53,10 +53,7 @@ func TestProcessVehicleStructureCapture(t *testing.T) {
 		t.Fatalf("ProcessInferenceResult vehicle_structure failed: %v", err)
 	}
 
-	var captures []record.Capture
-	if err := dbStore.DB().Where("target_type = ?", "vehicle").Find(&captures).Error; err != nil {
-		t.Fatalf("query captures failed: %v", err)
-	}
+	captures := listCapturesTest(t, dbStore, record.CaptureFilter{TargetType: "vehicle"})
 
 	if len(captures) != 1 {
 		t.Fatalf("expected 1 vehicle capture, got %d", len(captures))

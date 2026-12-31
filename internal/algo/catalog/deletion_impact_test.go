@@ -1,28 +1,28 @@
 package algorithm_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 
 	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
 )
 
 // mustExec 执行一条 SQL，失败即终止测试。
-func mustExec(t *testing.T, db *gorm.DB, sql string, args ...any) {
+func mustExec(t *testing.T, db *sql.DB, query string, args ...any) {
 	t.Helper()
-	if err := db.Exec(sql, args...).Error; err != nil {
-		t.Fatalf("exec %q: %v", sql, err)
+	if _, err := db.Exec(query, args...); err != nil {
+		t.Fatalf("exec %q: %v", query, err)
 	}
 }
 
-// setupRouterWithDB 在 setupTestRouter 的基础上额外返回 *gorm.DB，方便
+// setupRouterWithDB 在 setupTestRouter 的基础上额外返回 *sql.DB，方便
 // 测试直接播种数据（Service 刻意不暴露 Store）。
-func setupRouterWithDB(t *testing.T) (*gin.Engine, *gorm.DB) {
+func setupRouterWithDB(t *testing.T) (*gin.Engine, *sql.DB) {
 	t.Helper()
 	router, _, db := newAlgorithmTestApp(t)
 	return router, db
@@ -121,15 +121,21 @@ func TestDeletionImpactReportsBindingsAndEvidence(t *testing.T) {
 
 	// 4. 关键断言：这个接口是只读的，不能有任何副作用。
 	var remaining int64
-	db.Table("algorithms").Where("id = ?", algoID).Count(&remaining)
+	if err := db.QueryRow("SELECT COUNT(*) FROM algorithms WHERE id = ?", algoID).Scan(&remaining); err != nil {
+		t.Fatalf("count algorithms: %v", err)
+	}
 	if remaining != 1 {
 		t.Errorf("impact query must not delete the algorithm, %d rows left", remaining)
 	}
-	db.Table("task_algorithms").Where("algorithm_id = ?", algoID).Count(&remaining)
+	if err := db.QueryRow("SELECT COUNT(*) FROM task_algorithms WHERE algorithm_id = ?", algoID).Scan(&remaining); err != nil {
+		t.Fatalf("count task_algorithms: %v", err)
+	}
 	if remaining != 2 {
 		t.Errorf("impact query must not detach tasks, %d bindings left", remaining)
 	}
-	db.Table("recognitions").Where("algorithm_id = ?", algoID).Count(&remaining)
+	if err := db.QueryRow("SELECT COUNT(*) FROM recognitions WHERE algorithm_id = ?", algoID).Scan(&remaining); err != nil {
+		t.Fatalf("count recognitions: %v", err)
+	}
 	if remaining != 2 {
 		t.Errorf("impact query must not touch evidence, %d recognitions left", remaining)
 	}
@@ -214,13 +220,17 @@ func TestDeleteAlgorithmKeepsEvidenceAfterImpact(t *testing.T) {
 
 	// 任务绑定被解除（这是提示里说的「2 路任务会失去该算法」）
 	var bindings int64
-	db.Table("task_algorithms").Where("algorithm_id = ?", algoID).Count(&bindings)
+	if err := db.QueryRow("SELECT COUNT(*) FROM task_algorithms WHERE algorithm_id = ?", algoID).Scan(&bindings); err != nil {
+		t.Fatalf("count bindings: %v", err)
+	}
 	if bindings != 0 {
 		t.Errorf("expected task bindings removed, %d left", bindings)
 	}
 	// 但主任务本身保留（其他算法不受影响）
 	var tasks int64
-	db.Table("analysis_tasks").Where("id = ?", "task_x").Count(&tasks)
+	if err := db.QueryRow("SELECT COUNT(*) FROM analysis_tasks WHERE id = ?", "task_x").Scan(&tasks); err != nil {
+		t.Fatalf("count tasks: %v", err)
+	}
 	if tasks != 1 {
 		t.Errorf("analysis task must survive algorithm uninstall, %d left", tasks)
 	}
@@ -231,8 +241,8 @@ func TestDeleteAlgorithmKeepsEvidenceAfterImpact(t *testing.T) {
 		AlgorithmName    string
 		AlgorithmVersion string
 	}
-	if err := db.Table("alarms").Select("algorithm_id, algorithm_name, algorithm_version").
-		Where("id = ?", "alm_x").Scan(&alarm).Error; err != nil {
+	if err := db.QueryRow("SELECT algorithm_id, algorithm_name, algorithm_version FROM alarms WHERE id = ?", "alm_x").
+		Scan(&alarm.AlgorithmID, &alarm.AlgorithmName, &alarm.AlgorithmVersion); err != nil {
 		t.Fatalf("load alarm: %v", err)
 	}
 	if alarm.AlgorithmID != nil {

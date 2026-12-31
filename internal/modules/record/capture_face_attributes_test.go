@@ -70,20 +70,21 @@ func TestProcessFaceAttributesStayOnTheirOwnItem(t *testing.T) {
 		t.Fatalf("ProcessInferenceResult failed: %v", err)
 	}
 
-	var captures []record.Capture
-	if err := dbStore.DB().Order("target_type, id").Find(&captures).Error; err != nil {
-		t.Fatalf("query captures failed: %v", err)
-	}
+	captures := listCapturesTest(t, dbStore, record.CaptureFilter{})
 	if len(captures) != 2 {
 		t.Fatalf("expected 2 captures (1 face + 1 person), got %d", len(captures))
 	}
-
-	// 排序后 face < person
-	// GORM 模型只有 AttributesJSON 列；属性 map 由 ToResponse 解出来
-	// （与 API 消费者看到的完全一致，避免测试自己另写一套解析）。
-	faceCap, personCap := captures[0].ToResponse(), captures[1].ToResponse()
+	var faceCap, personCap record.CaptureResponse
+	for _, c := range captures {
+		switch c.TargetType {
+		case "face":
+			faceCap = c.ToResponse()
+		case "person":
+			personCap = c.ToResponse()
+		}
+	}
 	if faceCap.TargetType != "face" || personCap.TargetType != "person" {
-		t.Fatalf("unexpected capture order: %q, %q", faceCap.TargetType, personCap.TargetType)
+		t.Fatalf("unexpected capture types: %q, %q", faceCap.TargetType, personCap.TargetType)
 	}
 
 	if _, ok := faceCap.Attributes["Male"]; !ok {
@@ -99,12 +100,12 @@ func TestProcessFaceAttributesStayOnTheirOwnItem(t *testing.T) {
 		t.Errorf("person capture must not carry face attributes, got %+v", personCap.Attributes)
 	}
 
-	var recs []record.Recognition
-	if err := dbStore.DB().Order("id").Find(&recs).Error; err != nil {
-		t.Fatalf("query recognitions failed: %v", err)
-	}
+	recs := listRecognitionsTest(t, dbStore, record.RecognitionFilter{})
 	if len(recs) != 2 {
 		t.Fatalf("expected 2 recognitions, got %d", len(recs))
+	}
+	if recs[0].ID > recs[1].ID {
+		recs[0], recs[1] = recs[1], recs[0]
 	}
 
 	// 关联人脸：两条通道合并，同名 "Female" 保留两份证据。
@@ -156,14 +157,16 @@ func TestProcessSceneStructureFaceAttributesAreNotPersonAttributes(t *testing.T)
 		t.Fatalf("ProcessInferenceResult failed: %v", err)
 	}
 
-	var captures []record.Capture
-	if err := dbStore.DB().Order("target_type, id").Find(&captures).Error; err != nil {
-		t.Fatalf("query captures failed: %v", err)
-	}
+	captures := listCapturesTest(t, dbStore, record.CaptureFilter{})
 	if len(captures) != 2 {
 		t.Fatalf("expected 2 captures, got %d", len(captures))
 	}
-	personCap := captures[1].ToResponse()
+	var personCap record.CaptureResponse
+	for _, c := range captures {
+		if c.TargetType == "person" {
+			personCap = c.ToResponse()
+		}
+	}
 	if personCap.TargetType != "person" {
 		t.Fatalf("unexpected capture: %+v", personCap)
 	}

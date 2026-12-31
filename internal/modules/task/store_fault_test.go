@@ -2,27 +2,27 @@ package task_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/nikonikowuw/Zhulong/internal/modules/task"
-	"gorm.io/gorm"
 )
 
 // 本文件通过真实 SQLite 触发器（RAISE(ABORT/IGNORE)）或关闭连接来注入数据库故障，
 // 断言写路径和读路径的错误正确向上传播。
 
-func execSQLTrigger(t *testing.T, db *gorm.DB, name, ddl string) {
+func execSQLTrigger(t *testing.T, db *sql.DB, name, ddl string) {
 	t.Helper()
-	if err := db.Exec("DROP TRIGGER IF EXISTS " + name).Error; err != nil {
+	if _, err := db.Exec("DROP TRIGGER IF EXISTS " + name); err != nil {
 		t.Fatalf("drop trigger %s: %v", name, err)
 	}
-	if err := db.Exec(ddl).Error; err != nil {
+	if _, err := db.Exec(ddl); err != nil {
 		t.Fatalf("create trigger %s: %v", name, err)
 	}
 	t.Cleanup(func() {
-		_ = db.Exec("DROP TRIGGER IF EXISTS " + name).Error
+		_, _ = db.Exec("DROP TRIGGER IF EXISTS " + name)
 	})
 }
 
@@ -49,12 +49,12 @@ func seedTask(t *testing.T, store *task.Store, cameraID string, algorithmIDs ...
 	return tsk
 }
 
-func seedCamera(t *testing.T, db *gorm.DB, cameraID string) {
+func seedCamera(t *testing.T, db *sql.DB, cameraID string) {
 	t.Helper()
-	if err := db.Exec(
+	if _, err := db.Exec(
 		"INSERT OR IGNORE INTO cameras (id, name, enabled, revision, created_at, updated_at) VALUES (?, ?, 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
 		cameraID, cameraID,
-	).Error; err != nil {
+	); err != nil {
 		t.Fatalf("seed camera %s: %v", cameraID, err)
 	}
 }

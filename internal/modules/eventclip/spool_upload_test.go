@@ -71,12 +71,12 @@ func openSpoolTestStore(t *testing.T) *eventclip.Store {
 			t.Logf("close test db: %v", err)
 		}
 	})
-	if err := dbStore.DB().Exec(insertCameraSQL, "cam-spool", "SpoolCam").Error; err != nil {
+	if _, err := dbStore.SQLDB().Exec(insertCameraSQL, "cam-spool", "SpoolCam"); err != nil {
 		t.Fatalf("seed camera: %v", err)
 	}
-	if err := dbStore.DB().Exec(`
+	if _, err := dbStore.SQLDB().Exec(`
 		INSERT INTO alarms (id, camera_id, alarm_type, score, pts, captured_at, created_at)
-		VALUES ('alm-spool', 'cam-spool', 'intrusion', 0.9, 1000, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).Error; err != nil {
+		VALUES ('alm-spool', 'cam-spool', 'intrusion', 0.9, 1000, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`); err != nil {
 		t.Fatalf("seed alarm: %v", err)
 	}
 	return eventclip.NewStore(dbStore)

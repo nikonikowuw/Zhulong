@@ -3,6 +3,7 @@ package gb28181
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 
 	"github.com/nikonikowuw/Zhulong/internal/modules/audit"
 	audithttp "github.com/nikonikowuw/Zhulong/internal/modules/audit/http"
@@ -581,7 +581,7 @@ func TestHandlerAuditRecordsConcreteDeviceTarget(t *testing.T) {
 }
 
 type mockCameraCreator struct {
-	db        *gorm.DB
+	db        *sql.DB
 	createdID string
 	calls     int
 	deleted   []string
@@ -596,7 +596,7 @@ func (m *mockCameraCreator) CreateGB28181Camera(
 	if m.db != nil {
 		const insertSQL = "INSERT INTO cameras (id, name, revision, created_at, updated_at) " +
 			"VALUES (?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
-		if err := m.db.Exec(insertSQL, m.createdID, params.Name).Error; err != nil {
+		if _, err := m.db.Exec(insertSQL, m.createdID, params.Name); err != nil {
 			return nil, fmt.Errorf("insert camera fixture: %w", err)
 		}
 	}
@@ -617,7 +617,8 @@ func (m *mockCameraCreator) Delete(ctx context.Context, id string) error {
 	if m.db == nil {
 		return nil
 	}
-	return m.db.Exec("DELETE FROM cameras WHERE id = ?", id).Error
+	_, err := m.db.Exec("DELETE FROM cameras WHERE id = ?", id)
+	return err
 }
 
 type mockCatalogSyncer struct {
@@ -649,7 +650,7 @@ func TestHandlerChannelAndCatalogEndpoints(t *testing.T) {
 		}
 	}()
 
-	camCreator := &mockCameraCreator{db: dbStore.DB()}
+	camCreator := &mockCameraCreator{db: dbStore.SQLDB()}
 	catSyncer := &mockCatalogSyncer{}
 
 	comp := NewComponents(ComponentsOptions{

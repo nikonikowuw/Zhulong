@@ -61,7 +61,7 @@ func TestServiceDeleteAlgorithmCleansUpTasks(t *testing.T) {
 	}
 
 	// 2. Seed cameras and analysis tasks referencing this algorithm directly in DB
-	if err := dbStore.DB().Exec(`
+	if _, err := dbStore.SQLDB().Exec(`
 		INSERT INTO cameras (id, name, enabled, revision, created_at, updated_at) VALUES
 			('cam_01', 'Camera 1', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 			('cam_02', 'Camera 2', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
@@ -71,7 +71,7 @@ func TestServiceDeleteAlgorithmCleansUpTasks(t *testing.T) {
 		INSERT INTO task_algorithms (id, task_id, algorithm_id, enabled, sample_fps, config_json, created_at, updated_at) VALUES 
 			('sub_cam1_fire', 'task_cam1', 'algo_fire_01', 1, 5, '{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 			('sub_cam2_fire', 'task_cam2', 'algo_fire_01', 1, 5, '{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
-	`).Error; err != nil {
+	`); err != nil {
 		t.Fatalf("insert test tasks failed: %v", err)
 	}
 
@@ -88,7 +88,9 @@ func TestServiceDeleteAlgorithmCleansUpTasks(t *testing.T) {
 
 	// 5. Verify task_algorithms for this algorithm are also gone
 	var count int64
-	dbStore.DB().Table("task_algorithms").Where("algorithm_id = ?", "algo_fire_01").Count(&count)
+	if err := dbStore.SQLDB().QueryRow("SELECT COUNT(*) FROM task_algorithms WHERE algorithm_id = ?", "algo_fire_01").Scan(&count); err != nil {
+		t.Fatalf("count task_algorithms: %v", err)
+	}
 	if count != 0 {
 		t.Errorf("expected 0 task_algorithms remaining, got: %d", count)
 	}

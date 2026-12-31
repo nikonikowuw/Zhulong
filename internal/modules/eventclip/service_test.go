@@ -125,7 +125,7 @@ func newEnv(t *testing.T) *env {
 		}
 	})
 	for _, cam := range []string{"cam_01", "cam_02"} {
-		if err := dbStore.DB().Exec(insertCameraSQL, cam, cam).Error; err != nil {
+		if _, err := dbStore.SQLDB().Exec(insertCameraSQL, cam, cam); err != nil {
 			t.Fatalf("insert camera: %v", err)
 		}
 	}
@@ -158,14 +158,18 @@ func (a sqlEventClipAttacher) AttachClip(_ context.Context, kind eventclip.Event
 	if kind == eventclip.EventKindRecognition {
 		table = "recognitions"
 	}
-	res := a.db.DB().Table(table).Where("id = ?", eventID).Updates(map[string]any{
-		"clip_id":        clipID,
-		"clip_offset_ms": offsetMs,
-	})
-	if res.Error != nil {
-		return res.Error
+	res, err := a.db.SQLDB().Exec(
+		"UPDATE "+table+" SET clip_id = ?, clip_offset_ms = ? WHERE id = ?",
+		clipID, offsetMs, eventID,
+	)
+	if err != nil {
+		return err
 	}
-	if res.RowsAffected == 0 {
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
 		return fmt.Errorf("%w: %s %q", eventclip.ErrEventNotFound, table, eventID)
 	}
 	return nil
@@ -173,18 +177,16 @@ func (a sqlEventClipAttacher) AttachClip(_ context.Context, kind eventclip.Event
 
 func (e *env) insertAlarm(id, cameraID string) {
 	e.t.Helper()
-	err := e.db.DB().Exec(`INSERT INTO alarms (id, camera_id, alarm_type, pts, captured_at)
-		VALUES (?, ?, 'fire', 1, ?)`, id, cameraID, e.now).Error
-	if err != nil {
+	if _, err := e.db.SQLDB().Exec(`INSERT INTO alarms (id, camera_id, alarm_type, pts, captured_at)
+		VALUES (?, ?, 'fire', 1, ?)`, id, cameraID, e.now); err != nil {
 		e.t.Fatalf("insert alarm: %v", err)
 	}
 }
 
 func (e *env) insertRecognition(id, cameraID string) {
 	e.t.Helper()
-	err := e.db.DB().Exec(`INSERT INTO recognitions (id, camera_id, pts, captured_at)
-		VALUES (?, ?, 1, ?)`, id, cameraID, e.now).Error
-	if err != nil {
+	if _, err := e.db.SQLDB().Exec(`INSERT INTO recognitions (id, camera_id, pts, captured_at)
+		VALUES (?, ?, 1, ?)`, id, cameraID, e.now); err != nil {
 		e.t.Fatalf("insert recognition: %v", err)
 	}
 }
@@ -197,7 +199,7 @@ type eventClipRef struct {
 func (e *env) eventClip(table, id string) eventClipRef {
 	e.t.Helper()
 	var ref eventClipRef
-	row := e.db.DB().Raw("SELECT clip_id, clip_offset_ms FROM "+table+" WHERE id = ?", id).Row()
+	row := e.db.SQLDB().QueryRow("SELECT clip_id, clip_offset_ms FROM "+table+" WHERE id = ?", id)
 	if err := row.Scan(&ref.ClipID, &ref.OffsetMS); err != nil {
 		e.t.Fatalf("scan %s clip: %v", table, err)
 	}
@@ -363,7 +365,7 @@ func TestTriggerExtendsActiveClip(t *testing.T) {
 		}
 	}
 	var count int64
-	if err := e.db.DB().Raw("SELECT COUNT(*) FROM event_clips").Scan(&count).Error; err != nil {
+	if err := e.db.SQLDB().QueryRow("SELECT COUNT(*) FROM event_clips").Scan(&count); err != nil {
 		t.Fatalf("count: %v", err)
 	}
 	if count != 1 {
@@ -678,10 +680,10 @@ func TestCleanupOnce(t *testing.T) {
 	mk("C4FAILOLD", eventclip.ClipStatusFailed, e.now.Add(-40*24*time.Hour))
 	mk("C5FAILNEW", eventclip.ClipStatusFailed, e.now.Add(-time.Hour))
 
-	if err := e.db.DB().Table("recognitions").Where("id = ?", "rec_gone").Updates(map[string]any{"clip_id": gone.ID, "clip_offset_ms": 100}).Error; err != nil {
+	if _, err := e.db.SQLDB().Exec("UPDATE recognitions SET clip_id = ?, clip_offset_ms = 100 WHERE id = 'rec_gone'", gone.ID); err != nil {
 		t.Fatalf("attach: %v", err)
 	}
-	if err := e.db.DB().Table("recognitions").Where("id = ?", "rec_keep").Updates(map[string]any{"clip_id": kept.ID, "clip_offset_ms": 200}).Error; err != nil {
+	if _, err := e.db.SQLDB().Exec("UPDATE recognitions SET clip_id = ?, clip_offset_ms = 200 WHERE id = 'rec_keep'", kept.ID); err != nil {
 		t.Fatalf("attach: %v", err)
 	}
 

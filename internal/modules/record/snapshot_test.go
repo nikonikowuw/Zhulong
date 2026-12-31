@@ -386,10 +386,7 @@ func TestServiceEnqueuesSnapshotOnRecord(t *testing.T) {
 	}
 
 	// 记录必须已经落库（抓拍是异步的，但落库是同步的）。
-	var alarms []record.Alarm
-	if err := dbStore.DB().Find(&alarms).Error; err != nil {
-		t.Fatalf("query alarms: %v", err)
-	}
+	alarms := listAlarmsTest(t, dbStore, record.AlarmFilter{})
 	if len(alarms) != 1 {
 		t.Fatalf("expected 1 alarm, got %d", len(alarms))
 	}
@@ -468,8 +465,8 @@ func TestSnapshotStoreClearsPathsOnSnapshotFailure(t *testing.T) {
 
 	// 等待异步抓拍失败后清空路径
 	waitFor(t, "capture snapshot paths cleared on failure", func() bool {
-		var caps []record.Capture
-		if err := dbStore.DB().Find(&caps).Error; err != nil || len(caps) != 1 {
+		caps := listCapturesTest(t, dbStore, record.CaptureFilter{})
+		if len(caps) != 1 {
 			return false
 		}
 		return caps[0].ImagePath == "" && caps[0].CropPath == ""

@@ -9,23 +9,23 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/modules/record"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
-func pendingCount(t *testing.T, dbStore interface{ DB() *gorm.DB }) int64 {
+func pendingCount(t *testing.T, dbStore database.SQLProvider) int64 {
 	t.Helper()
 	var count int64
-	if err := dbStore.DB().Table("pending_media_deletes").Where("kind = ?", record.PendingMediaDeleteSnapshot).Count(&count).Error; err != nil {
+	if err := dbStore.SQLDB().QueryRow("SELECT COUNT(*) FROM pending_media_deletes WHERE kind = ?", record.PendingMediaDeleteSnapshot).Scan(&count); err != nil {
 		t.Fatalf("count pending: %v", err)
 	}
 	return count
 }
 
-func pendingKindCount(t *testing.T, dbStore interface{ DB() *gorm.DB }, kind string) int64 {
+func pendingKindCount(t *testing.T, dbStore database.SQLProvider, kind string) int64 {
 	t.Helper()
 	var count int64
-	if err := dbStore.DB().Table("pending_media_deletes").Where("kind = ?", kind).Count(&count).Error; err != nil {
+	if err := dbStore.SQLDB().QueryRow("SELECT COUNT(*) FROM pending_media_deletes WHERE kind = ?", kind).Scan(&count); err != nil {
 		t.Fatalf("count pending %s: %v", kind, err)
 	}
 	return count

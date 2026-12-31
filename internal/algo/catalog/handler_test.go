@@ -3,6 +3,7 @@ package algorithm_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 
 	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
 	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
@@ -29,7 +29,7 @@ func setupTestRouter(t *testing.T) (*gin.Engine, *algorithm.Service) {
 
 // newAlgorithmTestApp 是测试装配的内核：除 router 与 service 外还回传 *gorm.DB，
 // 让需要直接播种数据的用例（如影响面统计）不必穿透 Service 的内部字段。
-func newAlgorithmTestApp(t *testing.T) (*gin.Engine, *algorithm.Service, *gorm.DB) {
+func newAlgorithmTestApp(t *testing.T) (*gin.Engine, *algorithm.Service, *sql.DB) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	tempDir := t.TempDir()
@@ -58,7 +58,7 @@ func newAlgorithmTestApp(t *testing.T) (*gin.Engine, *algorithm.Service, *gorm.D
 	comp.Handler.RegisterRoutes(api)
 	comp.Handler.RegisterUploadRoutes(api)
 
-	return r, comp.Service, dbStore.DB()
+	return r, comp.Service, dbStore.SQLDB()
 }
 
 func TestHandlerListAndInstall(t *testing.T) {

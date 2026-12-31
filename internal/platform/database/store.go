@@ -10,14 +10,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-	"time"
 
 	// Register SQLite3 driver for database/sql and goose.
 	_ "github.com/mattn/go-sqlite3"
 	"go.uber.org/zap"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
-	gormlog "gorm.io/gorm/logger"
 )
 
 // ErrClosed is the shared sentinel every domain store returns when the database
@@ -25,23 +21,17 @@ import (
 // do not each declare their own equivalent error.
 var ErrClosed = errors.New("database connection is not available")
 
-// DBProvider abstracts access to the underlying *gorm.DB.
-type DBProvider interface {
-	DB() *gorm.DB
-}
-
-// Store owns the GORM connection pool and applies versioned SQL migrations before use.
+// Store owns the SQLite connection pool and applies versioned SQL migrations before use.
 type Store struct {
 	dataDirectory string
 	logger        *zap.Logger
 	migrator      migrationRunner
 
 	mu    sync.RWMutex
-	db    *gorm.DB
 	sqlDB *sql.DB
 }
 
-var _ DBProvider = (*Store)(nil)
+var _ SQLProvider = (*Store)(nil)
 
 // SQLite 连接参数集中定义，供生产 DSN 与测试断言共用，避免魔法字符串散落。
 const (
@@ -76,7 +66,7 @@ func (s *Store) OpenAndMigrate(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.db != nil {
+	if s.sqlDB != nil {
 		return errors.New("database is already open")
 	}
 	if err := ctx.Err(); err != nil {
@@ -90,22 +80,19 @@ func (s *Store) OpenAndMigrate(ctx context.Context) error {
 		return fmt.Errorf("build SQLite DSN: %w", err)
 	}
 
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
-		Logger:  gormlog.Default.LogMode(gormlog.Silent),
-		NowFunc: func() time.Time { return time.Now().UTC() },
-	})
+	sqlDB, err := sql.Open("sqlite3", dsn)
 	if err != nil {
-		return fmt.Errorf("open GORM SQLite connection: %w", err)
+		return fmt.Errorf("open SQLite connection: %w", err)
 	}
-	sqlDB, err := configureConnection(ctx, db)
-	if err != nil {
-		return errors.Join(err, closeGORM(db))
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
+	if err := sqlDB.PingContext(ctx); err != nil {
+		return errors.Join(fmt.Errorf("ping SQLite: %w", err), sqlDB.Close())
 	}
 	if err := s.migrator.up(ctx, sqlDB); err != nil {
-		return errors.Join(fmt.Errorf("apply SQLite migrations: %w", err), closeGORM(db))
+		return errors.Join(fmt.Errorf("apply SQLite migrations: %w", err), sqlDB.Close())
 	}
 
-	s.db = db
 	s.sqlDB = sqlDB
 	s.logger.Info("database ready")
 	return nil
@@ -115,17 +102,10 @@ func (s *Store) OpenAndMigrate(ctx context.Context) error {
 func (s *Store) Ready() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.db != nil
+	return s.sqlDB != nil
 }
 
-// DB returns the active GORM database instance or nil when unready.
-func (s *Store) DB() *gorm.DB {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.db
-}
-
-// SQLDB returns the underlying *sql.DB sharing the same connection pool, or nil when unready.
+// SQLDB returns the active *sql.DB connection pool, or nil when unready.
 func (s *Store) SQLDB() *sql.DB {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -137,38 +117,16 @@ func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.db == nil {
+	if s.sqlDB == nil {
 		return nil
 	}
-	db := s.db
-	s.db = nil
+	sqlDB := s.sqlDB
 	s.sqlDB = nil
-	if err := closeGORM(db); err != nil {
+	if err := sqlDB.Close(); err != nil {
 		return fmt.Errorf("close SQLite connection: %w", err)
 	}
 	s.logger.Info("database closed")
 	return nil
-}
-
-func configureConnection(ctx context.Context, db *gorm.DB) (*sql.DB, error) {
-	sqlDB, err := db.DB()
-	if err != nil {
-		return nil, fmt.Errorf("get SQL connection pool: %w", err)
-	}
-	sqlDB.SetMaxOpenConns(1)
-	sqlDB.SetMaxIdleConns(1)
-	if err := sqlDB.PingContext(ctx); err != nil {
-		return nil, fmt.Errorf("ping SQLite: %w", err)
-	}
-	return sqlDB, nil
-}
-
-func closeGORM(db *gorm.DB) error {
-	sqlDB, err := db.DB()
-	if err != nil {
-		return err
-	}
-	return sqlDB.Close()
 }
 
 func sqliteDSN(dataDirectory string) (string, error) {

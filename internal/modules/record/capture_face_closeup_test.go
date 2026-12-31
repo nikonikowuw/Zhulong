@@ -62,16 +62,18 @@ func TestProcessFaceCloseupCapture(t *testing.T) {
 		t.Fatalf("ProcessInferenceResult failed: %v", err)
 	}
 
-	var captures []record.Capture
-	if err := dbStore.DB().Order("target_type").Find(&captures).Error; err != nil {
-		t.Fatalf("query captures failed: %v", err)
-	}
+	captures := listCapturesTest(t, dbStore, record.CaptureFilter{})
 	if len(captures) != 2 {
 		t.Fatalf("expected 2 captures (face + person), got %d", len(captures))
 	}
-
-	// 排序后：face < person
-	closeup := captures[0]
+	var closeup, realPerson record.Capture
+	for _, c := range captures {
+		if c.TargetType == "face" {
+			closeup = c
+		} else {
+			realPerson = c
+		}
+	}
 	if closeup.TargetType != "face" {
 		t.Errorf("退化项应记为 TargetType 'face'，实际 %q", closeup.TargetType)
 	}
@@ -82,7 +84,6 @@ func TestProcessFaceCloseupCapture(t *testing.T) {
 		t.Errorf("退化项应由宿主分配正数 TrackID，实际 %d", closeup.TrackID)
 	}
 
-	realPerson := captures[1]
 	if realPerson.TargetType != "person" {
 		t.Errorf("真人体项应记为 TargetType 'person'，实际 %q", realPerson.TargetType)
 	}
@@ -180,10 +181,7 @@ func TestProcessMultipleFaceCloseupsDistinctCooldown(t *testing.T) {
 		t.Fatalf("ProcessInferenceResult failed: %v", err)
 	}
 
-	var captures []record.Capture
-	if err := dbStore.DB().Where("target_type = ?", "face").Find(&captures).Error; err != nil {
-		t.Fatalf("query captures failed: %v", err)
-	}
+	captures := listCapturesTest(t, dbStore, record.CaptureFilter{TargetType: "face"})
 	if len(captures) != 2 {
 		t.Fatalf("expected 2 face captures, got %d", len(captures))
 	}
@@ -242,15 +240,18 @@ func TestProcessSceneStructureDecoupledObjects(t *testing.T) {
 	}
 
 	// 1. 验证 captures 表
-	var captures []record.Capture
-	if err := dbStore.DB().Order("target_type").Find(&captures).Error; err != nil {
-		t.Fatalf("query captures failed: %v", err)
-	}
+	captures := listCapturesTest(t, dbStore, record.CaptureFilter{})
 	if len(captures) != 2 {
 		t.Fatalf("expected 2 captures (1 face + 1 person), got %d", len(captures))
 	}
-
-	faceCap := captures[0]
+	var faceCap, personCap record.Capture
+	for _, c := range captures {
+		if c.TargetType == "face" {
+			faceCap = c
+		} else {
+			personCap = c
+		}
+	}
 	if faceCap.TargetType != "face" || faceCap.Score != 0.89 {
 		t.Errorf("unexpected face capture: %+v", faceCap)
 	}
@@ -258,7 +259,6 @@ func TestProcessSceneStructureDecoupledObjects(t *testing.T) {
 		t.Errorf("isolated face must be assigned positive host TrackID, got %d", faceCap.TrackID)
 	}
 
-	personCap := captures[1]
 	if personCap.TargetType != "person" || personCap.Score != 0.93 {
 		t.Errorf("unexpected person capture: %+v", personCap)
 	}
@@ -267,10 +267,7 @@ func TestProcessSceneStructureDecoupledObjects(t *testing.T) {
 	}
 
 	// 2. 验证 recognitions 表
-	var recs []record.Recognition
-	if err := dbStore.DB().Order("id").Find(&recs).Error; err != nil {
-		t.Fatalf("query recognitions failed: %v", err)
-	}
+	recs := listRecognitionsTest(t, dbStore, record.RecognitionFilter{})
 	if len(recs) != 2 {
 		t.Fatalf("expected 2 recognition records, got %d", len(recs))
 	}

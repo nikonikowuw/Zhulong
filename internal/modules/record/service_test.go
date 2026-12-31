@@ -17,11 +17,9 @@ func TestServiceProcessPersonStructureAndCooldown(t *testing.T) {
 	ctx := context.Background()
 
 	// Insert dummy person face photo in person_faces for gallery resolution
-	if err := dbStore.DB().Exec(`INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
+	execTestSQL(t, dbStore, `INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
 		VALUES ('face_alice_01', 'person_alice',
-		        'faces/person_alice_face_alice_01.jpg', X'00', CURRENT_TIMESTAMP)`).Error; err != nil {
-		t.Fatalf("insert dummy person_face: %v", err)
-	}
+		        'faces/person_alice_face_alice_01.jpg', X'00', CURRENT_TIMESTAMP)`)
 
 	svc := record.NewService(store, zap.NewNop())
 	attachTestReaders(t, svc, dbStore)
@@ -282,18 +280,14 @@ func TestProcessPersonStructureResolvesIdentityThroughMatchedFace(t *testing.T) 
 		internalID  = "01J8ZK3M9P4T7Q2R5S8V0X1Y2Z"
 		businessKey = "EMP-9527"
 	)
-	if err := dbStore.DB().Exec(
+	execTestSQL(t, dbStore,
 		`INSERT INTO persons (id, person_id, name, created_at, updated_at)
 		 VALUES (?, ?, 'Bob', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-		internalID, businessKey).Error; err != nil {
-		t.Fatalf("insert keyed person: %v", err)
-	}
-	if err := dbStore.DB().Exec(
+		internalID, businessKey)
+	execTestSQL(t, dbStore,
 		`INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
 		 VALUES ('face_bob_01', ?, 'faces/bob.jpg', X'00', CURRENT_TIMESTAMP)`,
-		internalID).Error; err != nil {
-		t.Fatalf("insert keyed person face: %v", err)
-	}
+		internalID)
 
 	svc := record.NewService(store, zap.NewNop())
 	attachTestReaders(t, svc, dbStore)
@@ -399,9 +393,7 @@ func TestProcessPersonStructureResolvesIdentityThroughMatchedFace(t *testing.T) 
 
 	// Proof the foreign key is satisfied: deleting the person nulls the FK and keeps
 	// the business-key snapshot, which is what makes old evidence still reportable.
-	if err := dbStore.DB().Exec(`DELETE FROM persons WHERE id = ?`, internalID).Error; err != nil {
-		t.Fatalf("delete person: %v", err)
-	}
+	execTestSQL(t, dbStore, `DELETE FROM persons WHERE id = ?`, internalID)
 	after, err := svc.GetRecognition(ctx, matched.ID)
 	if err != nil {
 		t.Fatalf("GetRecognition failed: %v", err)

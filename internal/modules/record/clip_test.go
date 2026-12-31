@@ -46,9 +46,9 @@ func (f *fakeClipTrigger) TriggerClip(_ context.Context, req record.ClipTriggerR
 	if !ok {
 		clipID = "CLIP" + req.CameraID
 		f.clips[req.CameraID] = clipID
-		if err := f.db.DB().Exec(`INSERT INTO event_clips (id, camera_id, path, codec, status, started_at)
+		if _, err := f.db.SQLDB().Exec(`INSERT INTO event_clips (id, camera_id, path, codec, status, started_at)
 			VALUES (?, ?, ?, 'h264', 'recording', CURRENT_TIMESTAMP)`,
-			clipID, req.CameraID, "recordings/"+req.CameraID+"/2026-10-16/evt-"+clipID+".mp4").Error; err != nil {
+			clipID, req.CameraID, "recordings/"+req.CameraID+"/2026-10-16/evt-"+clipID+".mp4"); err != nil {
 			f.t.Errorf("insert clip: %v", err)
 		}
 	}
@@ -57,8 +57,8 @@ func (f *fakeClipTrigger) TriggerClip(_ context.Context, req record.ClipTriggerR
 	if req.Kind == record.ClipEventRecognition {
 		table = "recognitions"
 	}
-	if err := f.db.DB().Exec("UPDATE "+table+" SET clip_id = ?, clip_offset_ms = ? WHERE id = ?",
-		clipID, f.next, req.EventID).Error; err != nil {
+	if _, err := f.db.SQLDB().Exec("UPDATE "+table+" SET clip_id = ?, clip_offset_ms = ? WHERE id = ?",
+		clipID, f.next, req.EventID); err != nil {
 		f.t.Errorf("attach clip: %v", err)
 	}
 	return clipID, f.next, nil
@@ -68,14 +68,16 @@ func (f *fakeClipTrigger) ClipsByIDs(_ context.Context, ids []string) (map[strin
 	out := make(map[string]record.ClipMeta, len(ids))
 	for _, id := range ids {
 		var row struct {
-			ID         string `gorm:"column:id"`
-			Path       string `gorm:"column:path"`
-			Codec      string `gorm:"column:codec"`
-			Status     string `gorm:"column:status"`
-			Partial    bool   `gorm:"column:partial"`
-			DurationMS int64  `gorm:"column:duration_ms"`
+			ID         string
+			Path       string
+			Codec      string
+			Status     string
+			Partial    int64
+			DurationMS int64
 		}
-		err := f.db.DB().Table("event_clips").Where("id = ?", id).First(&row).Error
+		err := f.db.SQLDB().QueryRow(
+			"SELECT id, path, codec, status, partial, duration_ms FROM event_clips WHERE id = ?", id,
+		).Scan(&row.ID, &row.Path, &row.Codec, &row.Status, &row.Partial, &row.DurationMS)
 		if err != nil {
 			continue
 		}
@@ -84,7 +86,7 @@ func (f *fakeClipTrigger) ClipsByIDs(_ context.Context, ids []string) (map[strin
 			Path:       row.Path,
 			Codec:      row.Codec,
 			Status:     row.Status,
-			Partial:    row.Partial,
+			Partial:    row.Partial != 0,
 			DurationMS: row.DurationMS,
 		}
 	}
@@ -346,9 +348,9 @@ func TestClipTriggerFailureDoesNotAffectEvents(t *testing.T) {
 		}
 	}
 	var nonNull int64
-	if err := dbStore.DB().Raw(`SELECT
+	if err := dbStore.SQLDB().QueryRow(`SELECT
 		(SELECT COUNT(*) FROM alarms WHERE clip_id IS NOT NULL) +
-		(SELECT COUNT(*) FROM recognitions WHERE clip_id IS NOT NULL)`).Scan(&nonNull).Error; err != nil {
+		(SELECT COUNT(*) FROM recognitions WHERE clip_id IS NOT NULL)`).Scan(&nonNull); err != nil {
 		t.Fatalf("count: %v", err)
 	}
 	if nonNull != 0 {

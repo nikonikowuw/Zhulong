@@ -18,7 +18,7 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 
-func setupTestHandler(t *testing.T) (*gin.Engine, *spatial.Service, database.DBProvider, func()) {
+func setupTestHandler(t *testing.T) (*gin.Engine, *spatial.Service, database.SQLProvider, func()) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	tempDir := t.TempDir()
@@ -65,10 +65,10 @@ func doJSON(t *testing.T, router *gin.Engine, method, url, body string) *httptes
 }
 
 // seedCamera inserts the camera every position test calibrates.
-func seedCamera(t *testing.T, dbProvider database.DBProvider) {
+func seedCamera(t *testing.T, dbProvider database.SQLProvider) {
 	t.Helper()
 	seed := "INSERT INTO cameras (id, name, enabled) VALUES ('cam-test', '测试相机', 1)"
-	if err := dbProvider.DB().Exec(seed).Error; err != nil {
+	if _, err := dbProvider.SQLDB().Exec(seed); err != nil {
 		t.Fatalf("seed camera: %v", err)
 	}
 }

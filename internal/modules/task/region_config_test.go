@@ -313,11 +313,7 @@ func TestRegionConfigCacheOnTaskChangedLogsReloadFailure(t *testing.T) {
 
 	cache := task.NewRegionConfigCache(store, zap.NewNop())
 
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("unwrap sql.DB: %v", err)
-	}
-	if err := sqlDB.Close(); err != nil {
+	if err := db.Close(); err != nil {
 		t.Fatalf("close sql.DB: %v", err)
 	}
 

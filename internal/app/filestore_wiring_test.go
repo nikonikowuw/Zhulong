@@ -233,15 +233,15 @@ func TestAppRemotePruneProviderAndReconciler(t *testing.T) {
 		}
 	})
 
-	db := dbStore.DB()
+	db := dbStore.SQLDB()
 	now := time.Now().UTC()
 	oldTime := now.Add(-20 * 24 * time.Hour)
 	freshTime := now.Add(-2 * time.Hour)
 
-	exec := func(sql string, args ...any) {
+	exec := func(query string, args ...any) {
 		t.Helper()
-		if err := db.WithContext(ctx).Exec(sql, args...).Error; err != nil {
-			t.Fatalf("exec %q: %v", sql, err)
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("exec %q: %v", query, err)
 		}
 	}
 	exec(`INSERT INTO cameras (id, name, enabled) VALUES ('cam-1', 'Cam1', 1)`)
@@ -324,41 +324,41 @@ func TestSQLiteStorageMigrationSource(t *testing.T) {
 		}
 	}()
 
-	db := dbStore.DB()
+	db := dbStore.SQLDB()
 	now := time.Now().UTC()
-	if err := db.Exec(`INSERT INTO cameras (id, name, enabled) VALUES ('cam-mig', 'Cam Mig', 1)`).Error; err != nil {
+	if _, err := db.Exec(`INSERT INTO cameras (id, name, enabled) VALUES ('cam-mig', 'Cam Mig', 1)`); err != nil {
 		t.Fatalf("insert camera: %v", err)
 	}
-	if err := db.Exec(`INSERT INTO recognitions (id, camera_id, pts, image_path, face_image_path, captured_at, created_at, storage_backend)
+	if _, err := db.Exec(`INSERT INTO recognitions (id, camera_id, pts, image_path, face_image_path, captured_at, created_at, storage_backend)
 		VALUES ('rec-1', 'cam-mig', 1, 'snapshots/cam-mig/2026-11-22/rec.jpg', 'snapshots/cam-mig/2026-11-22/face.jpg', ?, ?, 'local')`,
-		now, now).Error; err != nil {
+		now, now); err != nil {
 		t.Fatalf("insert recognition: %v", err)
 	}
-	if err := db.Exec(`INSERT INTO captures (id, camera_id, target_type, pts, image_path, crop_path, captured_at, created_at, storage_backend)
+	if _, err := db.Exec(`INSERT INTO captures (id, camera_id, target_type, pts, image_path, crop_path, captured_at, created_at, storage_backend)
 		VALUES ('cap-1', 'cam-mig', 'person', 1, 'snapshots/cam-mig/2026-11-22/cap.jpg', '', ?, ?, 'local')`,
-		now, now).Error; err != nil {
+		now, now); err != nil {
 		t.Fatalf("insert capture: %v", err)
 	}
-	if err := db.Exec(`INSERT INTO alarms (id, camera_id, alarm_type, pts, image_path, crop_path, captured_at, created_at, storage_backend)
+	if _, err := db.Exec(`INSERT INTO alarms (id, camera_id, alarm_type, pts, image_path, crop_path, captured_at, created_at, storage_backend)
 		VALUES ('alm-1', 'cam-mig', 'intrusion', 1, 'snapshots/cam-mig/2026-11-22/alm.jpg', '', ?, ?, 'local')`,
-		now, now).Error; err != nil {
+		now, now); err != nil {
 		t.Fatalf("insert alarm: %v", err)
 	}
-	if err := db.Exec(`INSERT INTO event_clips (id, camera_id, path, codec, status, partial, started_at, duration_ms, size_bytes, created_at, storage_backend, upload_status)
+	if _, err := db.Exec(`INSERT INTO event_clips (id, camera_id, path, codec, status, partial, started_at, duration_ms, size_bytes, created_at, storage_backend, upload_status)
 		VALUES ('clip-1', 'cam-mig', 'recordings/cam-mig/2026-11-22/evt-1.mp4', 'h264', 'completed', 0, ?, 1000, 100, ?, 'local', 'local')`,
-		now, now).Error; err != nil {
+		now, now); err != nil {
 		t.Fatalf("insert event_clip: %v", err)
 	}
-	if err := db.Exec(`INSERT INTO persons (id, name, source, created_at, updated_at)
-		VALUES ('p-1', 'Alice', 'manual', ?, ?)`, now, now).Error; err != nil {
+	if _, err := db.Exec(`INSERT INTO persons (id, name, source, created_at, updated_at)
+		VALUES ('p-1', 'Alice', 'manual', ?, ?)`, now, now); err != nil {
 		t.Fatalf("insert person: %v", err)
 	}
-	if err := db.Exec(`INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at, storage_backend)
-		VALUES ('pf-1', 'p-1', 'alice.jpg', X'0102', ?, 'local')`, now).Error; err != nil {
+	if _, err := db.Exec(`INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at, storage_backend)
+		VALUES ('pf-1', 'p-1', 'alice.jpg', X'0102', ?, 'local')`, now); err != nil {
 		t.Fatalf("insert person_face: %v", err)
 	}
-	if err := db.Exec(`INSERT INTO canvas_maps (id, name, image_path, width, height, created_at, updated_at, storage_backend)
-		VALUES ('map-1', 'Floor 1', 'map-1.svg', 100, 100, ?, ?, 'local')`, now, now).Error; err != nil {
+	if _, err := db.Exec(`INSERT INTO canvas_maps (id, name, image_path, width, height, created_at, updated_at, storage_backend)
+		VALUES ('map-1', 'Floor 1', 'map-1.svg', 100, 100, ?, ?, 'local')`, now, now); err != nil {
 		t.Fatalf("insert canvas_map: %v", err)
 	}
 
@@ -399,7 +399,7 @@ func TestSQLiteStorageMigrationSource(t *testing.T) {
 	}
 
 	var uploadStatus string
-	if err := db.Table("event_clips").Select("upload_status").Where("id = 'clip-1'").Scan(&uploadStatus).Error; err != nil {
+	if err := db.QueryRow("SELECT upload_status FROM event_clips WHERE id = 'clip-1'").Scan(&uploadStatus); err != nil {
 		t.Fatalf("query event_clips upload_status: %v", err)
 	}
 	if uploadStatus != "uploaded" {

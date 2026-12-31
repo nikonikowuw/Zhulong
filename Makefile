@@ -247,6 +247,7 @@ api-docs:
 
 go-check: native-build
 	test -z "$$(gofmt -l cmd internal)"
+	if command -v sqlc >/dev/null 2>&1; then sqlc diff; fi
 	$(NATIVE_BUILD) go vet ./cmd/... ./internal/...
 	$(NATIVE_BUILD) go test -race ./cmd/... ./internal/...
 	python3 native/tests/run_go_bridge_tests.py

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func createTestPNG(t *testing.T, width, height int) []byte {
 	return buf.Bytes()
 }
 
-func setupTestService(t *testing.T) (*spatial.Service, database.DBProvider, func()) {
+func setupTestService(t *testing.T) (*spatial.Service, database.SQLProvider, func()) {
 	t.Helper()
 	svc, dbProvider, _, cleanup := setupTestServiceWithDir(t)
 	return svc, dbProvider, cleanup
@@ -41,7 +42,7 @@ func setupTestService(t *testing.T) (*spatial.Service, database.DBProvider, func
 
 // setupTestServiceWithDir also exposes the maps directory, so a test can assert
 // that a rejected upload leaves no file behind.
-func setupTestServiceWithDir(t *testing.T) (*spatial.Service, database.DBProvider, string, func()) {
+func setupTestServiceWithDir(t *testing.T) (*spatial.Service, database.SQLProvider, string, func()) {
 	t.Helper()
 	tempDir := t.TempDir()
 
@@ -73,20 +74,37 @@ func setupTestServiceWithDir(t *testing.T) (*spatial.Service, database.DBProvide
 }
 
 type testCameraChecker struct {
-	db database.DBProvider
+	db database.SQLProvider
 }
 
 func (c testCameraChecker) FindMissingIDs(ctx context.Context, cameraIDs []string) ([]string, error) {
 	if len(cameraIDs) == 0 {
 		return []string{}, nil
 	}
-	var found []string
-	if err := c.db.DB().WithContext(ctx).Table("cameras").Where("id IN (?)", cameraIDs).Pluck("id", &found).Error; err != nil {
+	placeholders := make([]string, len(cameraIDs))
+	args := make([]any, len(cameraIDs))
+	for i, id := range cameraIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := c.db.SQLDB().QueryContext(ctx,
+		"SELECT id FROM cameras WHERE id IN ("+strings.Join(placeholders, ",")+")",
+		args...,
+	)
+	if err != nil {
 		return nil, err
 	}
-	existing := make(map[string]struct{}, len(found))
-	for _, id := range found {
+	defer func() { _ = rows.Close() }()
+	existing := make(map[string]struct{}, len(cameraIDs))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
 		existing[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	var missing []string
 	for _, id := range cameraIDs {
@@ -208,12 +226,12 @@ func TestService_PositionsAndTrajectory(t *testing.T) {
 	defer cleanup()
 
 	// Seed cameras
-	if err := dbProvider.DB().Exec(`
+	if _, err := dbProvider.SQLDB().Exec(`
 		INSERT INTO cameras (id, name, enabled) VALUES 
 		('cam_a', '东门入口', 1),
 		('cam_b', '园区环道', 1),
 		('cam_c', '地库闸机', 1)
-	`).Error; err != nil {
+	`); err != nil {
 		t.Fatalf("seed cameras failed: %v", err)
 	}
 
@@ -252,7 +270,7 @@ func TestService_PositionsAndTrajectory(t *testing.T) {
 	t2 := t1.Add(10 * time.Second) // same camera, within dwell window (10s <= 30s)
 	t3 := t1.Add(2 * time.Minute)  // next camera cam_b
 
-	if err := dbProvider.DB().Exec(
+	if _, err := dbProvider.SQLDB().Exec(
 		`
 		INSERT INTO captures (
 			id, camera_id, target_type, score, crop_path,
@@ -265,7 +283,7 @@ func TestService_PositionsAndTrajectory(t *testing.T) {
 		t1,
 		t2,
 		t3,
-	).Error; err != nil {
+	); err != nil {
 		t.Fatalf("seed captures failed: %v", err)
 	}
 
@@ -307,16 +325,16 @@ func TestService_PositionsAndTrajectory(t *testing.T) {
 	}
 
 	// Seed person recognitions
-	if err := dbProvider.DB().Exec(`
+	if _, err := dbProvider.SQLDB().Exec(`
 		INSERT INTO algorithms (id, name, version, task_type, category, target_arch, target_device) 
 		VALUES ('algo_face', '人脸识别算法', '1.0.0', 'perception', 'face', 'x86_64', 'cpu')
-	`).Error; err != nil {
+	`); err != nil {
 		t.Fatalf("seed algorithm failed: %v", err)
 	}
-	if err := dbProvider.DB().Exec(`
+	if _, err := dbProvider.SQLDB().Exec(`
 		INSERT INTO persons (id, person_id, name) 
 		VALUES ('p_007', 'EMP_007', '张三')
-	`).Error; err != nil {
+	`); err != nil {
 		t.Fatalf("seed person failed: %v", err)
 	}
 
@@ -324,7 +342,7 @@ func TestService_PositionsAndTrajectory(t *testing.T) {
 	pTime2 := pTime1.Add(15 * time.Second) // same camera within dwell
 	pTime3 := pTime1.Add(3 * time.Minute)  // cam_c
 
-	if err := dbProvider.DB().Exec(
+	if _, err := dbProvider.SQLDB().Exec(
 		`
 		INSERT INTO recognitions (
 			id, camera_id, algorithm_id, pts, person_id,
@@ -339,7 +357,7 @@ func TestService_PositionsAndTrajectory(t *testing.T) {
 		pTime2,
 		pTime3,
 		pTime3,
-	).Error; err != nil {
+	); err != nil {
 		t.Fatalf("seed recognitions failed: %v", err)
 	}
 
@@ -435,7 +453,7 @@ func TestService_SavePositionsSemantics(t *testing.T) {
 	defer cleanup()
 
 	seedCameras := `INSERT INTO cameras (id, name, enabled) VALUES ('cam_a', '东门', 1), ('cam_b', '西门', 1)`
-	if err := db.DB().Exec(seedCameras).Error; err != nil {
+	if _, err := db.SQLDB().Exec(seedCameras); err != nil {
 		t.Fatalf("seed cameras: %v", err)
 	}
 	m, err := svc.CreateMap(
@@ -525,7 +543,7 @@ func TestService_DwellWindowIsStrictlyBelowThreshold(t *testing.T) {
 	svc, db, cleanup := setupTestService(t)
 	defer cleanup()
 
-	if err := db.DB().Exec(`INSERT INTO cameras (id, name, enabled) VALUES ('cam_a', '东门', 1)`).Error; err != nil {
+	if _, err := db.SQLDB().Exec(`INSERT INTO cameras (id, name, enabled) VALUES ('cam_a', '东门', 1)`); err != nil {
 		t.Fatalf("seed camera: %v", err)
 	}
 	m, err := svc.CreateMap(
@@ -546,17 +564,17 @@ func TestService_DwellWindowIsStrictlyBelowThreshold(t *testing.T) {
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	seed := func(t1, t2 time.Time) {
 		t.Helper()
-		if err := db.DB().Exec(`DELETE FROM captures`).Error; err != nil {
+		if _, err := db.SQLDB().Exec(`DELETE FROM captures`); err != nil {
 			t.Fatalf("clear captures: %v", err)
 		}
-		if err := db.DB().Exec(`
+		if _, err := db.SQLDB().Exec(`
 			INSERT INTO captures (
 				id, camera_id, target_type, score, crop_path,
 				image_path, attributes_json, pts, captured_at
 			) VALUES
 			('d1', 'cam_a', 'vehicle', 0.8, 'snapshots/a1.jpg', 'snapshots/img1.jpg', '{"plate_number":"粤B88888"}', 1, ?),
 			('d2', 'cam_a', 'vehicle', 0.9, 'snapshots/a2.jpg', 'snapshots/img2.jpg', '{"plate_number":"粤B88888"}', 2, ?)
-		`, t1, t2).Error; err != nil {
+		`, t1, t2); err != nil {
 			t.Fatalf("seed captures: %v", err)
 		}
 	}

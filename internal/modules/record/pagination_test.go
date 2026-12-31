@@ -176,7 +176,7 @@ func TestListPaginationKeepsCountAndPageConsistent(t *testing.T) {
 	}
 
 	var count int64
-	if err := dbStore.DB().Table("recognitions").Count(&count).Error; err != nil {
+	if err := dbStore.SQLDB().QueryRow("SELECT COUNT(*) FROM recognitions").Scan(&count); err != nil {
 		t.Fatalf("count all: %v", err)
 	}
 	if count != 55 {
@@ -192,7 +192,7 @@ func TestListPaginationKeepsCountAndPageConsistent(t *testing.T) {
 func TestListQueryPlanUsesOrderedIndex(t *testing.T) {
 	_, dbStore, cleanup := setupTestStore(t)
 	defer cleanup()
-	db := dbStore.DB()
+	db := dbStore.SQLDB()
 
 	cases := []struct{ name, sql string }{
 		{
@@ -223,22 +223,31 @@ func TestListQueryPlanUsesOrderedIndex(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var rows []struct {
-				Detail string
-			}
-			if err := db.Raw("EXPLAIN QUERY PLAN " + tc.sql).Scan(&rows).Error; err != nil {
+			rows, err := db.Query("EXPLAIN QUERY PLAN " + tc.sql)
+			if err != nil {
 				t.Fatalf("explain query plan: %v", err)
 			}
-			if len(rows) == 0 {
-				t.Fatal("empty query plan")
-			}
+			defer func() { _ = rows.Close() }()
 
-			plan := make([]string, 0, len(rows))
-			for _, r := range rows {
-				plan = append(plan, r.Detail)
-				if strings.Contains(strings.ToUpper(r.Detail), "TEMP B-TREE") {
+			var plan []string
+			for rows.Next() {
+				var (
+					id, parent, notUsed int
+					detail              string
+				)
+				if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+					t.Fatalf("scan query plan: %v", err)
+				}
+				plan = append(plan, detail)
+				if strings.Contains(strings.ToUpper(detail), "TEMP B-TREE") {
 					t.Fatalf("query plan sorts in a temporary b-tree: %v", plan)
 				}
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("query plan rows: %v", err)
+			}
+			if len(plan) == 0 {
+				t.Fatal("empty query plan")
 			}
 			t.Logf("plan: %v", plan)
 		})
@@ -260,9 +269,9 @@ func TestMigration021IndexesExist(t *testing.T) {
 	}
 	for _, name := range want {
 		var count int64
-		if err := dbStore.DB().
-			Raw("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?", name).
-			Scan(&count).Error; err != nil {
+		if err := dbStore.SQLDB().
+			QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?", name).
+			Scan(&count); err != nil {
 			t.Fatalf("query sqlite_master for %s: %v", name, err)
 		}
 		if count != 1 {
@@ -281,9 +290,9 @@ func TestMigration021IndexesExist(t *testing.T) {
 	}
 	for _, name := range gone {
 		var count int64
-		if err := dbStore.DB().
-			Raw("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?", name).
-			Scan(&count).Error; err != nil {
+		if err := dbStore.SQLDB().
+			QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?", name).
+			Scan(&count); err != nil {
 			t.Fatalf("query sqlite_master for %s: %v", name, err)
 		}
 		if count != 0 {

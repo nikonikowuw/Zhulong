@@ -41,23 +41,23 @@ func setupTestStore(t *testing.T) (*record.Store, *database.Store, func()) {
 	if err := dbStore.OpenAndMigrate(context.Background()); err != nil {
 		t.Fatalf("OpenAndMigrate failed: %v", err)
 	}
-	db := dbStore.DB()
+	db := dbStore.SQLDB()
 
 	for _, camera := range []struct{ id, name string }{
 		{id: "cam_01", name: "Test Camera 1"},
 		{id: "cam_02", name: "Test Camera 2"},
 	} {
-		if err := db.Exec(insertCameraSQL, camera.id, camera.name).Error; err != nil {
+		if _, err := db.Exec(insertCameraSQL, camera.id, camera.name); err != nil {
 			t.Fatalf("insert camera %s: %v", camera.id, err)
 		}
 	}
 
-	if err := db.Exec(insertAlgorithmSQL, "algo_01", "FaceReID").Error; err != nil {
+	if _, err := db.Exec(insertAlgorithmSQL, "algo_01", "FaceReID"); err != nil {
 		t.Fatalf("insert algorithm: %v", err)
 	}
 
-	if err := db.Exec(`INSERT INTO persons (id, name, created_at, updated_at)
-		VALUES ('person_alice', 'Alice', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).Error; err != nil {
+	if _, err := db.Exec(`INSERT INTO persons (id, name, created_at, updated_at)
+		VALUES ('person_alice', 'Alice', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`); err != nil {
 		t.Fatalf("insert person: %v", err)
 	}
 
@@ -67,6 +67,40 @@ func setupTestStore(t *testing.T) (*record.Store, *database.Store, func()) {
 		}
 	}
 	return record.NewStore(dbStore), dbStore, cleanup
+}
+
+func execTestSQL(t *testing.T, dbStore database.SQLProvider, query string, args ...any) {
+	t.Helper()
+	if _, err := dbStore.SQLDB().Exec(query, args...); err != nil {
+		t.Fatalf("exec %q: %v", query, err)
+	}
+}
+
+func listCapturesTest(t *testing.T, dbStore database.SQLProvider, filter record.CaptureFilter) []record.Capture {
+	t.Helper()
+	items, _, err := record.NewStore(dbStore).ListCaptures(context.Background(), filter)
+	if err != nil {
+		t.Fatalf("list captures: %v", err)
+	}
+	return items
+}
+
+func listAlarmsTest(t *testing.T, dbStore database.SQLProvider, filter record.AlarmFilter) []record.Alarm {
+	t.Helper()
+	items, _, err := record.NewStore(dbStore).ListAlarms(context.Background(), filter)
+	if err != nil {
+		t.Fatalf("list alarms: %v", err)
+	}
+	return items
+}
+
+func listRecognitionsTest(t *testing.T, dbStore database.SQLProvider, filter record.RecognitionFilter) []record.Recognition {
+	t.Helper()
+	items, _, err := record.NewStore(dbStore).ListRecognitions(context.Background(), filter)
+	if err != nil {
+		t.Fatalf("list recognitions: %v", err)
+	}
+	return items
 }
 
 // strPtr / boolPtr 是可选列的构造器：两者在测试里用来表达「这一列有值」。

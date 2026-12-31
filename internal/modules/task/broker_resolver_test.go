@@ -15,9 +15,9 @@ func (stubAIStreamHub) ResolveAIStreamID(context.Context, string) (uint64, error
 func (stubAIStreamHub) ResolveAIStreamBrokerPath(context.Context, string) (string, error) {
 	return "", nil
 }
-func (stubAIStreamHub) ReleaseUnsubscribedAIStream(string)     {}
-func (stubAIStreamHub) AICameraIDs() []string                  { return nil }
-func (stubAIStreamHub) AttachAIStreamSubscriber(string, string) {}
+func (stubAIStreamHub) ReleaseUnsubscribedAIStream(string)       {}
+func (stubAIStreamHub) AICameraIDs() []string                    { return nil }
+func (stubAIStreamHub) AttachAIStreamSubscriber(string, string)  {}
 func (stubAIStreamHub) ReleaseAIStreamSubscriber(string, string) {}
 func (stubAIStreamHub) SetAIPublishRate(context.Context, string, uint32) error {
 	return nil
@@ -79,23 +79,23 @@ func TestPublishRateUsesCrossPackageMax(t *testing.T) {
 	ctx := context.Background()
 
 	for _, id := range []string{"algo_fast", "algo_slow"} {
-		if err := dbStore.DB().Exec(
+		if _, err := dbStore.SQLDB().Exec(
 			`INSERT INTO algorithms (
 				id, name, version, task_type, category, target_arch, target_device,
 				compute_cost, memory_mb, status, created_at, updated_at
 			) VALUES (?, ?, '1.0.0', 'detection', 'safety', 'x86_64', 'onnx', 1, 64, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 			id, id,
-		).Error; err != nil {
+		); err != nil {
 			t.Fatalf("seed algorithm %s: %v", id, err)
 		}
 	}
 
 	for _, camID := range []string{"cam_1", "cam_2"} {
-		if err := dbStore.DB().Exec(
+		if _, err := dbStore.SQLDB().Exec(
 			`INSERT INTO cameras (id, name, enabled, revision, created_at, updated_at)
 			 VALUES (?, ?, 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 			camID, camID,
-		).Error; err != nil {
+		); err != nil {
 			t.Fatalf("seed camera %s: %v", camID, err)
 		}
 	}

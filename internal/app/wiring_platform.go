@@ -24,7 +24,6 @@ import (
 
 type databaseOut struct {
 	Store       *database.Store
-	Provider    database.DBProvider
 	SQLProvider database.SQLProvider
 	Lifecycle   databaseLifecycle
 }
@@ -33,7 +32,6 @@ func provideDatabase(config Config, logger *zap.Logger) databaseOut {
 	store := database.New(config.DataDir, logger)
 	return databaseOut{
 		Store:       store,
-		Provider:    store,
 		SQLProvider: store,
 		Lifecycle:   store,
 	}

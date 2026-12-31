@@ -9,10 +9,9 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/modules/task"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
-func setupTestStore(t *testing.T) (*task.Store, *gorm.DB, func()) {
+func setupTestStore(t *testing.T) (*task.Store, *sql.DB, func()) {
 	t.Helper()
 	tempDir := t.TempDir()
 	dbStore := database.New(tempDir, zap.NewNop())
@@ -23,16 +22,16 @@ func setupTestStore(t *testing.T) (*task.Store, *gorm.DB, func()) {
 	store := task.NewStore(dbStore)
 	// Seed cameras referenced by existing task unit tests so SQLite keeps
 	// PRAGMA foreign_keys=ON enabled across the entire suite.
-	seedTestCameras(t, dbStore.DB())
+	seedTestCameras(t, dbStore.SQLDB())
 	cleanup := func() {
 		if err := dbStore.Close(); err != nil {
 			t.Errorf("close test database: %v", err)
 		}
 	}
-	return store, dbStore.DB(), cleanup
+	return store, dbStore.SQLDB(), cleanup
 }
 
-func seedTestCameras(t *testing.T, db *gorm.DB) {
+func seedTestCameras(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ids := []string{
 		"cam_01", "cam_02", "cam_1", "cam_100", "cam_101", "cam_102",
@@ -55,13 +54,13 @@ func seedTestCameras(t *testing.T, db *gorm.DB) {
 		"cam_snake", "cam_sync", "cam_unknown_algo", "cam_update",
 		"cam_update_fault", "cam_x",
 	}
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err := database.WithTx(context.Background(), db, func(tx *sql.Tx) error {
 		for _, id := range ids {
-			if err := tx.Exec(
+			if _, err := tx.Exec(
 				`INSERT OR IGNORE INTO cameras (id, name, enabled, revision, created_at, updated_at)
 				 VALUES (?, ?, 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 				id, id,
-			).Error; err != nil {
+			); err != nil {
 				return err
 			}
 		}
@@ -74,13 +73,13 @@ func seedTestCameras(t *testing.T, db *gorm.DB) {
 
 func insertMockAlgorithm(
 	t *testing.T,
-	db *gorm.DB,
+	db *sql.DB,
 	id string,
 	name string,
 	computeCost int,
 ) {
 	t.Helper()
-	err := db.Exec(
+	_, err := db.Exec(
 		`INSERT INTO algorithms (
 			id, name, version, task_type, category, target_arch, target_device,
 			compute_cost, memory_mb, description, manifest_json, config_schema_json,
@@ -92,7 +91,7 @@ func insertMockAlgorithm(
 		id,
 		name,
 		computeCost,
-	).Error
+	)
 	if err != nil {
 		t.Fatalf("failed to insert mock algorithm: %v", err)
 	}

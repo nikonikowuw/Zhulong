@@ -28,8 +28,8 @@ func TestStoreReconcileDeletedClips(t *testing.T) {
 		}
 	})
 
-	db := dbStore.DB()
-	if err := db.Exec(`INSERT INTO cameras (id, name, enabled) VALUES ('cam-r', 'Cam', 1)`).Error; err != nil {
+	db := dbStore.SQLDB()
+	if _, err := db.Exec(`INSERT INTO cameras (id, name, enabled) VALUES ('cam-r', 'Cam', 1)`); err != nil {
 		t.Fatalf("seed camera: %v", err)
 	}
 	now := time.Now().UTC()
@@ -37,21 +37,21 @@ func TestStoreReconcileDeletedClips(t *testing.T) {
 	ids := make([]string, 0, totalCompleted+3)
 	for i := range totalCompleted {
 		id := fmt.Sprintf("clip-%03d", i)
-		if err := db.Exec(
+		if _, err := db.Exec(
 			`INSERT INTO event_clips (id, camera_id, path, status, started_at, storage_backend, upload_status)
 			 VALUES (?, 'cam-r', ?, 'completed', ?, 's3', 'uploaded')`,
 			id, "recordings/"+id+".mp4", now,
-		).Error; err != nil {
+		); err != nil {
 			t.Fatalf("seed clip %s: %v", id, err)
 		}
 		ids = append(ids, id)
 	}
 	// Duplicates and empty IDs must be ignored; active recording rows must survive.
-	if err := db.Exec(
+	if _, err := db.Exec(
 		`INSERT INTO event_clips (id, camera_id, path, status, started_at, storage_backend, upload_status)
 		 VALUES ('clip-active', 'cam-r', 'recordings/active.mp4', 'recording', ?, 'local', 'local')`,
 		now,
-	).Error; err != nil {
+	); err != nil {
 		t.Fatalf("seed active clip: %v", err)
 	}
 	ids = append(ids, "", "clip-000", "clip-active")
@@ -66,7 +66,7 @@ func TestStoreReconcileDeletedClips(t *testing.T) {
 	}
 
 	var activeCount int64
-	if err := db.Table("event_clips").Where("id = 'clip-active'").Count(&activeCount).Error; err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM event_clips WHERE id = 'clip-active'").Scan(&activeCount); err != nil {
 		t.Fatalf("count active clip: %v", err)
 	}
 	if activeCount != 1 {

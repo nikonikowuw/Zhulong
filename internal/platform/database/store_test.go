@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/pressly/goose/v3"
 	"go.uber.org/zap"
@@ -85,7 +84,7 @@ func TestOpenAndMigrateCreatesVersionedSchema(t *testing.T) {
 	tableQuery := "SELECT name FROM sqlite_master WHERE type = ? AND name = ?"
 
 	var metadataTable string
-	if err := store.db.Raw(tableQuery, "table", "system_metadata").Scan(&metadataTable).Error; err != nil {
+	if err := store.sqlDB.QueryRow(tableQuery, "table", "system_metadata").Scan(&metadataTable); err != nil {
 		t.Fatalf("query migrated table system_metadata: %v", err)
 	}
 	if metadataTable != "system_metadata" {
@@ -93,7 +92,7 @@ func TestOpenAndMigrateCreatesVersionedSchema(t *testing.T) {
 	}
 
 	var usersTable string
-	if err := store.db.Raw(tableQuery, "table", "users").Scan(&usersTable).Error; err != nil {
+	if err := store.sqlDB.QueryRow(tableQuery, "table", "users").Scan(&usersTable); err != nil {
 		t.Fatalf("query migrated table users: %v", err)
 	}
 	if usersTable != "users" {
@@ -101,7 +100,7 @@ func TestOpenAndMigrateCreatesVersionedSchema(t *testing.T) {
 	}
 
 	var camerasTable string
-	if err := store.db.Raw(tableQuery, "table", "cameras").Scan(&camerasTable).Error; err != nil {
+	if err := store.sqlDB.QueryRow(tableQuery, "table", "cameras").Scan(&camerasTable); err != nil {
 		t.Fatalf("query migrated table cameras: %v", err)
 	}
 	if camerasTable != "cameras" {
@@ -109,7 +108,7 @@ func TestOpenAndMigrateCreatesVersionedSchema(t *testing.T) {
 	}
 
 	var streamsTable string
-	if err := store.db.Raw(tableQuery, "table", "camera_streams").Scan(&streamsTable).Error; err != nil {
+	if err := store.sqlDB.QueryRow(tableQuery, "table", "camera_streams").Scan(&streamsTable); err != nil {
 		t.Fatalf("query migrated table camera_streams: %v", err)
 	}
 	if streamsTable != "camera_streams" {
@@ -117,7 +116,7 @@ func TestOpenAndMigrateCreatesVersionedSchema(t *testing.T) {
 	}
 
 	var auditLogsTable string
-	if err := store.db.Raw(tableQuery, "table", "audit_logs").Scan(&auditLogsTable).Error; err != nil {
+	if err := store.sqlDB.QueryRow(tableQuery, "table", "audit_logs").Scan(&auditLogsTable); err != nil {
 		t.Fatalf("query migrated table audit_logs: %v", err)
 	}
 	if auditLogsTable != "audit_logs" {
@@ -128,22 +127,6 @@ func TestOpenAndMigrateCreatesVersionedSchema(t *testing.T) {
 	}
 	if store.Ready() {
 		t.Fatal("database should not be ready after Close")
-	}
-}
-
-func TestGORMClockUsesUTC(t *testing.T) {
-	store := New(t.TempDir(), zap.NewNop())
-	if err := store.OpenAndMigrate(context.Background()); err != nil {
-		t.Fatalf("OpenAndMigrate: %v", err)
-	}
-	defer func() {
-		if err := store.Close(); err != nil {
-			t.Errorf("Close: %v", err)
-		}
-	}()
-
-	if got := store.db.NowFunc(); got.Location() != time.UTC {
-		t.Fatalf("expected GORM clock in UTC, got %s", got.Location())
 	}
 }
 
@@ -159,11 +142,11 @@ func TestSystemMetadataTimestampDefaults(t *testing.T) {
 	}()
 
 	const key = "test.setting"
-	if err := store.db.Exec("INSERT INTO system_metadata (key, value) VALUES (?, ?)", key, "before").Error; err != nil {
+	if _, err := store.sqlDB.Exec("INSERT INTO system_metadata (key, value) VALUES (?, ?)", key, "before"); err != nil {
 		t.Fatalf("insert setting: %v", err)
 	}
 	var createdAt, updatedAt string
-	row := store.db.Raw("SELECT created_at, updated_at FROM system_metadata WHERE key = ?", key).Row()
+	row := store.sqlDB.QueryRow("SELECT created_at, updated_at FROM system_metadata WHERE key = ?", key)
 	if err := row.Scan(&createdAt, &updatedAt); err != nil {
 		t.Fatalf("read timestamps: %v", err)
 	}
@@ -183,8 +166,8 @@ func TestMigrationFailureClosesDatabase(t *testing.T) {
 	if store.Ready() {
 		t.Fatal("database must not become ready after migration failure")
 	}
-	if store.db != nil {
-		t.Fatal("GORM connection must be closed after migration failure")
+	if store.sqlDB != nil {
+		t.Fatal("SQLite connection must be closed after migration failure")
 	}
 }
 
@@ -1435,9 +1418,9 @@ func TestOpenAndMigrateAppliesConnectionPragmas(t *testing.T) {
 		}
 	})
 
-	sqlDB, err := store.DB().DB()
-	if err != nil {
-		t.Fatalf("get SQL connection pool: %v", err)
+	sqlDB := store.SQLDB()
+	if sqlDB == nil {
+		t.Fatal("expected initialized SQL connection pool")
 	}
 
 	// 驱动会静默忽略不认识的 DSN 参数；只有读回 PRAGMA 才能证明配置生效。

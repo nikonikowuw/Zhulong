@@ -45,10 +45,7 @@ func TestCaptureCarriesAlgorithmAttribution(t *testing.T) {
 		t.Fatalf("process detection: %v", err)
 	}
 
-	var captures []record.Capture
-	if err := dbStore.DB().Order("target_type").Find(&captures).Error; err != nil {
-		t.Fatalf("load captures: %v", err)
-	}
+	captures := listCapturesTest(t, dbStore, record.CaptureFilter{})
 	if len(captures) != 2 {
 		t.Fatalf("expected 2 captures (person + car), got %d", len(captures))
 	}

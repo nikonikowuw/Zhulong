@@ -154,8 +154,20 @@ func TestOpenAPIAndTokenWiring(t *testing.T) {
 		t.Fatalf("auditSvc.Stop: %v", err)
 	}
 	actions := []string{}
-	if err := dbStore.DB().Table("audit_logs").Pluck("action", &actions).Error; err != nil {
-		t.Fatalf("pluck audit_logs actions: %v", err)
+	rows, err := dbStore.SQLDB().Query("SELECT action FROM audit_logs")
+	if err != nil {
+		t.Fatalf("query audit_logs actions: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			t.Fatalf("scan audit_logs action: %v", err)
+		}
+		actions = append(actions, a)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate audit_logs actions: %v", err)
 	}
 	// Step 1's unauthenticated call emits 1 api_token.auth_rejected; the 3 valid status polls emit 0!
 	if len(actions) != 1 || actions[0] != "api_token.auth_rejected" {

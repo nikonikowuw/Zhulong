@@ -118,16 +118,12 @@ func TestEnrichRecognitionCandidatesResolvesPersonRowID(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	if err := dbStore.DB().Exec(`INSERT INTO persons (id, person_id, name, created_at, updated_at)
-		VALUES ('person_bob', 'EMP-BOB', 'Bob', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).Error; err != nil {
-		t.Fatalf("insert bob: %v", err)
-	}
-	if err := dbStore.DB().Exec(`INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
+	execTestSQL(t, dbStore, `INSERT INTO persons (id, person_id, name, created_at, updated_at)
+		VALUES ('person_bob', 'EMP-BOB', 'Bob', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	execTestSQL(t, dbStore, `INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
 		VALUES
 			('face_alice_01', 'person_alice', 'alice.jpg', X'00', CURRENT_TIMESTAMP),
-			('face_bob_01', 'person_bob', 'bob.jpg', X'00', CURRENT_TIMESTAMP)`).Error; err != nil {
-		t.Fatalf("insert person_faces: %v", err)
-	}
+			('face_bob_01', 'person_bob', 'bob.jpg', X'00', CURRENT_TIMESTAMP)`)
 
 	rec := &record.Recognition{
 		ID:          "rec_cand_enrich_1",

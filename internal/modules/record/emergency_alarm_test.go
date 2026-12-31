@@ -15,18 +15,14 @@ func TestStoreEmergencyAlarmHelpersAndDelete(t *testing.T) {
 	ids2 := seedRecordRows(t, store, "cam_01", time.Now().UTC().Add(-24*time.Hour))
 
 	// Insert matching event_clips rows so FK constraints pass when setting clip_id.
-	if err := dbStore.DB().Exec(
+	execTestSQL(t, dbStore,
 		`INSERT INTO event_clips (id, camera_id, path, status, started_at) VALUES (?, ?, ?, 'completed', ?)`,
 		"clip-shared", "cam_01", "recordings/cam_01/2026-11-04/evt-clip-shared.mp4", time.Now().UTC(),
-	).Error; err != nil {
-		t.Fatalf("insert clip: %v", err)
-	}
-	if err := dbStore.DB().Exec(
+	)
+	execTestSQL(t, dbStore,
 		`UPDATE alarms SET clip_id = ? WHERE id IN (?, ?)`,
 		"clip-shared", ids1.alarmID, ids2.alarmID,
-	).Error; err != nil {
-		t.Fatalf("link alarms to clip: %v", err)
-	}
+	)
 
 	clipMap, err := store.AlarmClipIDs(ctx, []string{ids1.alarmID, ids2.alarmID, "missing"})
 	if err != nil {
@@ -71,18 +67,14 @@ func TestStoreReferencedClipIDsProtectsRecognitionClips(t *testing.T) {
 	ctx := context.Background()
 
 	ids := seedRecordRows(t, store, "cam_01", time.Now().UTC())
-	if err := dbStore.DB().Exec(
+	execTestSQL(t, dbStore,
 		`INSERT INTO event_clips (id, camera_id, path, status, started_at) VALUES (?, ?, ?, 'completed', ?)`,
 		"clip-rec-only", "cam_01", "recordings/cam_01/2026-11-04/evt-clip-rec-only.mp4", time.Now().UTC(),
-	).Error; err != nil {
-		t.Fatalf("insert clip: %v", err)
-	}
-	if err := dbStore.DB().Exec(
+	)
+	execTestSQL(t, dbStore,
 		`UPDATE recognitions SET clip_id = ? WHERE id = ?`,
 		"clip-rec-only", ids.recID,
-	).Error; err != nil {
-		t.Fatalf("link recognition to clip: %v", err)
-	}
+	)
 
 	refs, err := store.ReferencedClipIDs(ctx, []string{"clip-rec-only"}, map[string]bool{ids.alarmID: true})
 	if err != nil {
@@ -112,18 +104,14 @@ func TestStoreEmergencyAlarmHelpersBatchingAndEmptyClipIDs(t *testing.T) {
 		}
 		clipID := ids.alarmID + "-clip"
 		clipIDs = append(clipIDs, clipID)
-		if err := dbStore.DB().Exec(
+		execTestSQL(t, dbStore,
 			`INSERT INTO event_clips (id, camera_id, path, status, started_at) VALUES (?, ?, ?, 'completed', ?)`,
 			clipID, "cam_01", "recordings/cam-01/2026-11-04/evt-"+clipID+".mp4", now,
-		).Error; err != nil {
-			t.Fatalf("insert clip %d: %v", i, err)
-		}
-		if err := dbStore.DB().Exec(
+		)
+		execTestSQL(t, dbStore,
 			`UPDATE alarms SET clip_id = ? WHERE id = ?`,
 			clipID, ids.alarmID,
-		).Error; err != nil {
-			t.Fatalf("link alarm %d: %v", i, err)
-		}
+		)
 	}
 
 	clipMap, err := store.AlarmClipIDs(ctx, alarmIDs)
