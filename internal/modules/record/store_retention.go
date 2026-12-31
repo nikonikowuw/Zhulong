@@ -2,11 +2,12 @@ package record
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 )
 
 type retentionCursor struct {
@@ -29,34 +30,49 @@ func (s *Store) retentionCandidatesBatch(
 	after *retentionCursor,
 	limit int,
 ) ([]retentionCandidate, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
 
-	query := db.Table(table)
+	var selectCols string
 	switch table {
 	case tableRecognitions:
-		query = query.Select("id, captured_at, image_path, face_image_path AS secondary_path")
+		selectCols = "id, captured_at, image_path, face_image_path"
 	case tableCaptures:
-		query = query.Select("id, captured_at, image_path, crop_path AS secondary_path")
+		selectCols = "id, captured_at, image_path, crop_path"
 	default:
 		return nil, fmt.Errorf("unsupported retention table %q", table)
 	}
 
-	query = query.Where("captured_at < ?", cutoff.UTC())
+	query := "SELECT " + selectCols + " FROM " + table + " WHERE captured_at < ?"
+	args := []any{cutoff.UTC()}
 	if after != nil {
-		query = query.Where(
-			"((captured_at > ?) OR (captured_at = ? AND id > ?))",
-			after.CapturedAt.UTC(), after.CapturedAt.UTC(), after.ID,
-		)
+		ts := after.CapturedAt.UTC()
+		query += " AND ((captured_at > ?) OR (captured_at = ? AND id > ?))"
+		args = append(args, ts, ts, after.ID)
 	}
+	query += " ORDER BY captured_at ASC, id ASC LIMIT ?"
+	args = append(args, limit)
 
-	rows := []retentionCandidate{}
-	if err := query.Order("captured_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
 		return nil, err
 	}
-	return rows, nil
+	defer func() { _ = rows.Close() }()
+
+	out := []retentionCandidate{}
+	for rows.Next() {
+		var c retentionCandidate
+		if err := rows.Scan(&c.ID, &c.CapturedAt, &c.ImagePath, &c.SecondaryPath); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Pending media delete kinds stored in pending_media_deletes.
@@ -66,58 +82,51 @@ const (
 	PendingMediaDeleteClip     = "clip"
 )
 
-// pendingMediaDelete is the durable outbox entry for a snapshot, alarm, or
-// event clip whose media files were deleted by the storage cleaner. The row is
-// removed only after the corresponding DB reconciliation succeeds.
-type pendingMediaDelete struct {
-	Kind     string    `gorm:"primaryKey;column:kind"`
-	ID       string    `gorm:"primaryKey;column:id"`
-	QueuedAt time.Time `gorm:"column:queued_at;not null;default:CURRENT_TIMESTAMP"`
-}
-
-func (pendingMediaDelete) TableName() string {
-	return "pending_media_deletes"
-}
-
 func (s *Store) enqueuePendingMediaDeletes(ctx context.Context, kind string, ids []string) (int64, error) {
 	unique := uniqueNonEmpty(ids)
 	if len(unique) == 0 {
 		return 0, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
-
-	rows := make([]pendingMediaDelete, 0, len(unique))
-	for _, id := range unique {
-		rows = append(rows, pendingMediaDelete{Kind: kind, ID: id})
+	now := time.Now().UTC()
+	var total int64
+	err = database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		for _, id := range unique {
+			affected, err := q.EnqueuePendingMediaDelete(ctx, sqlcgen.EnqueuePendingMediaDeleteParams{
+				Kind:     kind,
+				ID:       id,
+				QueuedAt: now,
+			})
+			if err != nil {
+				return err
+			}
+			total += affected
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
-
-	res := db.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, pendingSnapshotDeleteBatchSize)
-	if res.Error != nil {
-		return 0, res.Error
-	}
-
-	return res.RowsAffected, nil
+	return total, nil
 }
 
 func (s *Store) pendingMediaDeleteIDs(ctx context.Context, kind string, limit int) ([]string, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-
-	ids := []string{}
-	query := db.Model(&pendingMediaDelete{}).Where("kind = ?", kind).Order("queued_at ASC, id ASC")
+	q := sqlcgen.New(db)
 	if limit > 0 {
-		query = query.Limit(limit)
+		return q.ListPendingMediaDeleteIDsLimit(ctx, sqlcgen.ListPendingMediaDeleteIDsLimitParams{
+			Kind:  kind,
+			Limit: int64(limit),
+		})
 	}
-	if err := query.Pluck("id", &ids).Error; err != nil {
-		return nil, err
-	}
-
-	return ids, nil
+	return q.ListPendingMediaDeleteIDs(ctx, kind)
 }
 
 func (s *Store) clearPendingMediaDeletes(ctx context.Context, kind string, ids []string) (int64, error) {
@@ -125,21 +134,16 @@ func (s *Store) clearPendingMediaDeletes(ctx context.Context, kind string, ids [
 	if len(unique) == 0 {
 		return 0, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
-
-	res := db.Where("kind = ? AND id IN ?", kind, unique).Delete(&pendingMediaDelete{})
-	if res.Error != nil {
-		return 0, res.Error
-	}
-
-	return res.RowsAffected, nil
+	return sqlcgen.New(db).ClearPendingMediaDeletes(ctx, sqlcgen.ClearPendingMediaDeletesParams{
+		Kind: kind,
+		Ids:  unique,
+	})
 }
 
-// enqueuePendingSnapshotDeletes records deleted snapshot IDs before the DB
-// cascade is attempted. Duplicate IDs are ignored, so retries are idempotent.
 func (s *Store) enqueuePendingSnapshotDeletes(ctx context.Context, ids []string) (int64, error) {
 	return s.enqueuePendingMediaDeletes(ctx, PendingMediaDeleteSnapshot, ids)
 }
@@ -228,74 +232,54 @@ func (s *Store) ProcessPendingClipDeletes(
 	}
 }
 
-// deleteRecordsByIDs removes captures and recognitions rows by primary key.
-// The two deletes share one transaction so a failure cannot leave only one
-// table cleaned.
+// deleteRecordsByIDs removes captures and recognitions rows by primary key in one transaction.
 func (s *Store) deleteRecordsByIDs(ctx context.Context, ids []string) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
 
 	var total int64
-	err = db.Transaction(func(tx *gorm.DB) error {
-		for _, table := range []string{tableCaptures, tableRecognitions} {
-			stmt := fmt.Sprintf("DELETE FROM %s WHERE id IN ?", table)
-			res := tx.Exec(stmt, ids)
-			if res.Error != nil {
-				return res.Error
-			}
-			total += res.RowsAffected
+	err = database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		c, err := q.DeleteCapturesByIDs(ctx, ids)
+		if err != nil {
+			return err
 		}
+		r, err := q.DeleteRecognitionsByIDs(ctx, ids)
+		if err != nil {
+			return err
+		}
+		total = c + r
 		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
-
 	return total, nil
 }
 
-// ExistingAlarmIDs reports which IDs belong to alarm records. The storage
-// evidence guard uses this to protect historical alarm images that predate the
-// .lock sidecar convention.
+// ExistingAlarmIDs reports which IDs belong to alarm records.
 func (s *Store) ExistingAlarmIDs(ctx context.Context, ids []string) (map[string]bool, error) {
-	if len(ids) == 0 {
-		return map[string]bool{}, nil
-	}
-	db, err := s.db(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	unique := make([]string, 0, len(ids))
-	seen := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		unique = append(unique, id)
-	}
+	unique := uniqueNonEmpty(ids)
 	if len(unique) == 0 {
 		return map[string]bool{}, nil
 	}
-
-	found := make(map[string]bool, len(unique))
-	rows := []string{}
-	if err := db.Model(&Alarm{}).Where("id IN ?", unique).Pluck("id", &rows).Error; err != nil {
+	db, err := s.db()
+	if err != nil {
 		return nil, err
 	}
+	rows, err := sqlcgen.New(db).ExistingAlarmIDs(ctx, unique)
+	if err != nil {
+		return nil, err
+	}
+	found := make(map[string]bool, len(rows))
 	for _, id := range rows {
 		found[id] = true
 	}
-
 	return found, nil
 }
 
@@ -305,27 +289,21 @@ func (s *Store) AlarmClipIDs(ctx context.Context, alarmIDs []string) (map[string
 	if len(unique) == 0 {
 		return map[string]string{}, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-
+	q := sqlcgen.New(db)
 	result := make(map[string]string, len(unique))
 	for start := 0; start < len(unique); start += pendingSnapshotDeleteBatchSize {
 		end := min(start+pendingSnapshotDeleteBatchSize, len(unique))
-		var rows []struct {
-			ID     string  `gorm:"column:id"`
-			ClipID *string `gorm:"column:clip_id"`
-		}
-		if err := db.Model(&Alarm{}).
-			Select("id, clip_id").
-			Where("id IN ? AND clip_id IS NOT NULL AND clip_id <> ''", unique[start:end]).
-			Find(&rows).Error; err != nil {
+		rows, err := q.ListAlarmClipIDs(ctx, unique[start:end])
+		if err != nil {
 			return nil, err
 		}
 		for _, row := range rows {
-			if row.ClipID != nil && *row.ClipID != "" {
-				result[row.ID] = *row.ClipID
+			if row.ClipID.Valid && row.ClipID.String != "" {
+				result[row.ID] = row.ClipID.String
 			}
 		}
 	}
@@ -333,9 +311,7 @@ func (s *Store) AlarmClipIDs(ctx context.Context, alarmIDs []string) (map[string
 }
 
 // ReferencedClipIDs reports which clip IDs are still referenced by at least one
-// alarm outside excludedAlarmIDs or by any recognition row. Filtering alarm
-// exclusions in memory keeps SQL parameter counts bounded regardless of how
-// many alarms were evicted.
+// alarm outside excludedAlarmIDs or by any recognition row.
 func (s *Store) ReferencedClipIDs(
 	ctx context.Context,
 	clipIDs []string,
@@ -345,69 +321,69 @@ func (s *Store) ReferencedClipIDs(
 	if len(unique) == 0 {
 		return map[string]bool{}, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-
+	q := sqlcgen.New(db)
 	referenced := make(map[string]bool, len(unique))
 	for start := 0; start < len(unique); start += pendingSnapshotDeleteBatchSize {
 		end := min(start+pendingSnapshotDeleteBatchSize, len(unique))
 		batch := unique[start:end]
 
-		var alarmRows []struct {
-			ID     string `gorm:"column:id"`
-			ClipID string `gorm:"column:clip_id"`
-		}
-		if err := db.Model(&Alarm{}).
-			Select("id, clip_id").
-			Where("clip_id IN ?", batch).
-			Find(&alarmRows).Error; err != nil {
+		alarmRows, err := q.ListAlarmsByClipIDs(ctx, toNullStrings(batch))
+		if err != nil {
 			return nil, err
 		}
 		for _, row := range alarmRows {
 			if excludedAlarmIDs[row.ID] {
 				continue
 			}
-			referenced[row.ClipID] = true
+			if row.ClipID.Valid {
+				referenced[row.ClipID.String] = true
+			}
 		}
 
-		var recClipIDs []string
-		if err := db.Model(&Recognition{}).
-			Where("clip_id IN ?", batch).
-			Pluck("clip_id", &recClipIDs).Error; err != nil {
+		recClipIDs, err := q.ListRecognitionClipIDsByClipIDs(ctx, toNullStrings(batch))
+		if err != nil {
 			return nil, err
 		}
 		for _, clipID := range recClipIDs {
-			if clipID != "" {
-				referenced[clipID] = true
+			if clipID.Valid && clipID.String != "" {
+				referenced[clipID.String] = true
 			}
 		}
 	}
 	return referenced, nil
 }
 
+func toNullStrings(ss []string) []sql.NullString {
+	out := make([]sql.NullString, len(ss))
+	for i, s := range ss {
+		out[i] = sql.NullString{String: s, Valid: true}
+	}
+	return out
+}
+
 // DeleteAlarmsByIDs deletes alarm rows by primary key in bounded batches.
-// It is intentionally separate from deleteRecordsByIDs so normal TTL/watermark
-// pruning can never delete alarms.
 func (s *Store) DeleteAlarmsByIDs(ctx context.Context, ids []string) (int64, error) {
 	unique := uniqueNonEmpty(ids)
 	if len(unique) == 0 {
 		return 0, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
-
+	q := sqlcgen.New(db)
 	var total int64
 	for start := 0; start < len(unique); start += pendingSnapshotDeleteBatchSize {
 		end := min(start+pendingSnapshotDeleteBatchSize, len(unique))
-		res := db.WithContext(ctx).Exec("DELETE FROM alarms WHERE id IN ?", unique[start:end])
-		if res.Error != nil {
-			return total, res.Error
+		affected, err := q.DeleteAlarmsByIDs(ctx, unique[start:end])
+		if err != nil {
+			return total, err
 		}
-		total += res.RowsAffected
+		total += affected
 	}
 	return total, nil
 }
@@ -431,14 +407,13 @@ func uniqueNonEmpty(ids []string) []string {
 	return unique
 }
 
-// AlarmEvidencePaths returns every non-empty alarm image/crop path, for the
-// one-time lock backfill on upgrade. Uses cursor-based pagination so historical
-// alarms do not exhaust memory on edge devices.
+// AlarmEvidencePaths returns every non-empty alarm image/crop path using cursor pagination.
 func (s *Store) AlarmEvidencePaths(ctx context.Context) ([]string, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
+	q := sqlcgen.New(db)
 
 	const batchSize = 1000
 	seen := map[string]struct{}{}
@@ -446,22 +421,39 @@ func (s *Store) AlarmEvidencePaths(ctx context.Context) ([]string, error) {
 	var lastID string
 
 	for {
-		var rows []struct {
-			ID        string `gorm:"column:id"`
-			ImagePath string `gorm:"column:image_path"`
-			CropPath  string `gorm:"column:crop_path"`
+		var (
+			rows []struct {
+				ID        string
+				ImagePath string
+				CropPath  string
+			}
+			err error
+		)
+		if lastID == "" {
+			first, qErr := q.ListAlarmEvidencePathsFirst(ctx, batchSize)
+			err = qErr
+			for _, r := range first {
+				rows = append(rows, struct {
+					ID        string
+					ImagePath string
+					CropPath  string
+				}{ID: r.ID, ImagePath: r.ImagePath, CropPath: r.CropPath})
+			}
+		} else {
+			next, qErr := q.ListAlarmEvidencePathsAfter(ctx, sqlcgen.ListAlarmEvidencePathsAfterParams{
+				ID:    lastID,
+				Limit: batchSize,
+			})
+			err = qErr
+			for _, r := range next {
+				rows = append(rows, struct {
+					ID        string
+					ImagePath string
+					CropPath  string
+				}{ID: r.ID, ImagePath: r.ImagePath, CropPath: r.CropPath})
+			}
 		}
-
-		query := db.Model(&Alarm{}).
-			Select("id, image_path, crop_path").
-			Order("id ASC").
-			Limit(batchSize)
-
-		if lastID != "" {
-			query = query.Where("id > ?", lastID)
-		}
-
-		if err := query.Find(&rows).Error; err != nil {
+		if err != nil {
 			return nil, err
 		}
 		if len(rows) == 0 {
@@ -494,18 +486,23 @@ func (s *Store) deleteRetentionRows(ctx context.Context, table string, cutoff ti
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
-	if table != tableRecognitions && table != tableCaptures {
+	q := sqlcgen.New(db)
+	switch table {
+	case tableRecognitions:
+		return q.DeleteExpiredRecognitionsByIDs(ctx, sqlcgen.DeleteExpiredRecognitionsByIDsParams{
+			CapturedAt: cutoff.UTC(),
+			Ids:        ids,
+		})
+	case tableCaptures:
+		return q.DeleteExpiredCapturesByIDs(ctx, sqlcgen.DeleteExpiredCapturesByIDsParams{
+			CapturedAt: cutoff.UTC(),
+			Ids:        ids,
+		})
+	default:
 		return 0, fmt.Errorf("unsupported retention table %q", table)
 	}
-
-	stmt := fmt.Sprintf("DELETE FROM %s WHERE captured_at < ? AND id IN ?", table)
-	res := db.Exec(stmt, cutoff.UTC(), ids)
-	if res.Error != nil {
-		return 0, res.Error
-	}
-	return res.RowsAffected, nil
 }

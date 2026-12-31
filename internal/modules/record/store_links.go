@@ -2,18 +2,18 @@ package record
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
-	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
-	"gorm.io/gorm"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 )
 
 // GalleryFaceRef is the local identity behind one enrolled face, resolved from the
-// person domain via GalleryFaceReader. A zero value means the face is not (or no
-// longer) in the local gallery.
+// person domain via GalleryFaceReader.
 type GalleryFaceRef struct {
 	ImagePath        string
 	PersonRowID      string
@@ -23,25 +23,22 @@ type GalleryFaceRef struct {
 
 // BackfillPersonExternalID fills in the business-key snapshot of recognitions that
 // were captured before their person had one.
-//
-// Only empty snapshots are written: a non-empty value records the identity as it was
-// at capture time, and the person domain makes the business key immutable once set,
-// so rewriting it is never legitimate. Returns the number of rows touched.
 func (s *Store) BackfillPersonExternalID(ctx context.Context, personRowID, externalID string) (int64, error) {
 	if personRowID == "" || externalID == "" {
 		return 0, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return 0, err
 	}
-	rows, err := gorm.G[Recognition](db).
-		Where("person_id = ? AND person_external_id = ?", personRowID, "").
-		Update(ctx, "person_external_id", externalID)
+	rows, err := sqlcgen.New(db).BackfillRecognitionPersonExternalID(ctx, sqlcgen.BackfillRecognitionPersonExternalIDParams{
+		PersonExternalID: externalID,
+		PersonID:         sql.NullString{String: personRowID, Valid: true},
+	})
 	if err != nil {
 		return 0, fmt.Errorf("backfill recognition person_external_id: %w", err)
 	}
-	return int64(rows), nil
+	return rows, nil
 }
 
 // ClearRecordSnapshotPaths clears image_path, crop_path, and face_image_path for a
@@ -50,60 +47,61 @@ func (s *Store) ClearRecordSnapshotPaths(ctx context.Context, table, id string) 
 	if id == "" {
 		return nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
+	q := sqlcgen.New(db)
 	switch table {
 	case tableCaptures:
-		return db.Model(&Capture{}).Where("id = ?", id).Updates(map[string]any{
-			"image_path": "",
-			"crop_path":  "",
-		}).Error
+		return q.ClearCaptureSnapshotPaths(ctx, id)
 	case tableAlarms:
-		return db.Model(&Alarm{}).Where("id = ?", id).Updates(map[string]any{
-			"image_path": "",
-			"crop_path":  "",
-		}).Error
+		return q.ClearAlarmSnapshotPaths(ctx, id)
 	case tableRecognitions:
-		return db.Model(&Recognition{}).Where("id = ?", id).Updates(map[string]any{
-			"image_path":      "",
-			"face_image_path": "",
-		}).Error
+		return q.ClearRecognitionSnapshotPaths(ctx, id)
 	default:
-		// 未知表名曾经静默返回 nil，等于「路径清空成功了」；调用方据此认为
-		// 已没有悬空引用。这里必须报错，让误传的表名在日志里暴露。
 		return fmt.Errorf("clear snapshot paths: unsupported table %q", table)
 	}
 }
 
-// ClearRecordSnapshotColumn clears a single failed output column on a record
-// row when snapshot capture partially succeeds (e.g., full frame saved, crop
-// failed) so no dangling path remains in SQLite.
+// ClearRecordSnapshotColumn clears a single failed output column on a record row.
 func (s *Store) ClearRecordSnapshotColumn(ctx context.Context, table, id, column string) error {
 	if id == "" {
 		return nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
+	q := sqlcgen.New(db)
 	switch table {
 	case tableCaptures:
-		if column != "image_path" && column != "crop_path" {
+		switch column {
+		case "image_path":
+			return q.ClearCaptureImagePath(ctx, id)
+		case "crop_path":
+			return q.ClearCaptureCropPath(ctx, id)
+		default:
 			return fmt.Errorf("clear snapshot column: unsupported column %q for %s", column, table)
 		}
-		return db.Model(&Capture{}).Where("id = ?", id).Update(column, "").Error
 	case tableAlarms:
-		if column != "image_path" && column != "crop_path" {
+		switch column {
+		case "image_path":
+			return q.ClearAlarmImagePath(ctx, id)
+		case "crop_path":
+			return q.ClearAlarmCropPath(ctx, id)
+		default:
 			return fmt.Errorf("clear snapshot column: unsupported column %q for %s", column, table)
 		}
-		return db.Model(&Alarm{}).Where("id = ?", id).Update(column, "").Error
 	case tableRecognitions:
-		if column != "image_path" && column != "face_image_path" {
+		switch column {
+		case "image_path":
+			return q.ClearRecognitionImagePath(ctx, id)
+		case "face_image_path":
+			return q.ClearRecognitionFaceImagePath(ctx, id)
+		default:
 			return fmt.Errorf("clear snapshot column: unsupported column %q for %s", column, table)
 		}
-		return db.Model(&Recognition{}).Where("id = ?", id).Update(column, "").Error
 	default:
 		return fmt.Errorf("clear snapshot column: unsupported table %q", table)
 	}
@@ -115,29 +113,35 @@ var ErrClipEventNotFound = errors.New("record: clip event not found")
 
 // AttachClip binds an event_clips ID and offset to an alarm or recognition row.
 func (s *Store) AttachClip(ctx context.Context, kind, eventID, clipID string, offsetMS int64) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
-	var res *gorm.DB
+	q := sqlcgen.New(db)
+	var (
+		affected int64
+		execErr  error
+	)
 	switch kind {
 	case tableAlarms, "alarm":
-		res = db.Model(&Alarm{}).Where("id = ?", eventID).Updates(map[string]any{
-			"clip_id":        clipID,
-			"clip_offset_ms": offsetMS,
+		affected, execErr = q.AttachAlarmClip(ctx, sqlcgen.AttachAlarmClipParams{
+			ClipID:       sql.NullString{String: clipID, Valid: true},
+			ClipOffsetMs: sql.NullInt64{Int64: offsetMS, Valid: true},
+			ID:           eventID,
 		})
 	case tableRecognitions, "recognition":
-		res = db.Model(&Recognition{}).Where("id = ?", eventID).Updates(map[string]any{
-			"clip_id":        clipID,
-			"clip_offset_ms": offsetMS,
+		affected, execErr = q.AttachRecognitionClip(ctx, sqlcgen.AttachRecognitionClipParams{
+			ClipID:       sql.NullString{String: clipID, Valid: true},
+			ClipOffsetMs: sql.NullInt64{Int64: offsetMS, Valid: true},
+			ID:           eventID,
 		})
 	default:
 		return fmt.Errorf("attach clip: unknown event kind %q", kind)
 	}
-	if res.Error != nil {
-		return fmt.Errorf("attach clip to %s %q: %w", kind, eventID, res.Error)
+	if execErr != nil {
+		return fmt.Errorf("attach clip to %s %q: %w", kind, eventID, execErr)
 	}
-	if res.RowsAffected == 0 {
+	if affected == 0 {
 		return fmt.Errorf("%w: %s %q", ErrClipEventNotFound, kind, eventID)
 	}
 	return nil
@@ -145,112 +149,150 @@ func (s *Store) AttachClip(ctx context.Context, kind, eventID, clipID string, of
 
 // ListRemoteRecognitions returns recognitions stored on backend, optionally captured before before.
 func (s *Store) ListRemoteRecognitions(ctx context.Context, backend string, before *time.Time, limit int) ([]Recognition, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	query := db.Model(&Recognition{}).
-		Select("id, image_path, face_image_path, captured_at").
-		Where("storage_backend = ?", backend)
+	q := sqlcgen.New(db)
 	if before != nil {
-		query = query.Where("captured_at < ?", *before)
+		rows, err := q.ListRemoteRecognitionsBefore(ctx, sqlcgen.ListRemoteRecognitionsBeforeParams{
+			StorageBackend: backend,
+			CapturedAt:     *before,
+			Limit:          int64(limit),
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]Recognition, len(rows))
+		for i, r := range rows {
+			out[i] = Recognition{ID: r.ID, ImagePath: r.ImagePath, FaceImagePath: r.FaceImagePath, CapturedAt: r.CapturedAt}
+		}
+		return out, nil
 	}
-	var rows []Recognition
-	if err := query.Order("captured_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
+	rows, err := q.ListRemoteRecognitions(ctx, sqlcgen.ListRemoteRecognitionsParams{
+		StorageBackend: backend,
+		Limit:          int64(limit),
+	})
+	if err != nil {
 		return nil, err
 	}
-	return rows, nil
+	out := make([]Recognition, len(rows))
+	for i, r := range rows {
+		out[i] = Recognition{ID: r.ID, ImagePath: r.ImagePath, FaceImagePath: r.FaceImagePath, CapturedAt: r.CapturedAt}
+	}
+	return out, nil
 }
 
 // ListRemoteCaptures returns captures stored on backend, optionally captured before before.
 func (s *Store) ListRemoteCaptures(ctx context.Context, backend string, before *time.Time, limit int) ([]Capture, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	query := db.Model(&Capture{}).
-		Select("id, image_path, crop_path, captured_at").
-		Where("storage_backend = ?", backend)
+	q := sqlcgen.New(db)
 	if before != nil {
-		query = query.Where("captured_at < ?", *before)
+		rows, err := q.ListRemoteCapturesBefore(ctx, sqlcgen.ListRemoteCapturesBeforeParams{
+			StorageBackend: backend,
+			CapturedAt:     *before,
+			Limit:          int64(limit),
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]Capture, len(rows))
+		for i, r := range rows {
+			out[i] = Capture{ID: r.ID, ImagePath: r.ImagePath, CropPath: r.CropPath, CapturedAt: r.CapturedAt}
+		}
+		return out, nil
 	}
-	var rows []Capture
-	if err := query.Order("captured_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
+	rows, err := q.ListRemoteCaptures(ctx, sqlcgen.ListRemoteCapturesParams{
+		StorageBackend: backend,
+		Limit:          int64(limit),
+	})
+	if err != nil {
 		return nil, err
 	}
-	return rows, nil
+	out := make([]Capture, len(rows))
+	for i, r := range rows {
+		out[i] = Capture{ID: r.ID, ImagePath: r.ImagePath, CropPath: r.CropPath, CapturedAt: r.CapturedAt}
+	}
+	return out, nil
 }
 
 // ListLocalRecognitions returns recognition rows whose snapshots are still marked as local.
 func (s *Store) ListLocalRecognitions(ctx context.Context) ([]Recognition, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	var rows []Recognition
-	if err := db.Model(&Recognition{}).
-		Select("id, image_path, face_image_path").
-		Where("storage_backend = ?", filestore.BackendLocal).
-		Order("captured_at ASC, id ASC").
-		Find(&rows).Error; err != nil {
+	rows, err := sqlcgen.New(db).ListLocalRecognitions(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("query local recognitions: %w", err)
 	}
-	return rows, nil
+	out := make([]Recognition, len(rows))
+	for i, r := range rows {
+		out[i] = Recognition{ID: r.ID, ImagePath: r.ImagePath, FaceImagePath: r.FaceImagePath}
+	}
+	return out, nil
 }
 
 // ListLocalCaptures returns capture rows whose snapshots are still marked as local.
 func (s *Store) ListLocalCaptures(ctx context.Context) ([]Capture, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	var rows []Capture
-	if err := db.Model(&Capture{}).
-		Select("id, image_path, crop_path").
-		Where("storage_backend = ?", filestore.BackendLocal).
-		Order("captured_at ASC, id ASC").
-		Find(&rows).Error; err != nil {
+	rows, err := sqlcgen.New(db).ListLocalCaptures(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("query local captures: %w", err)
 	}
-	return rows, nil
+	out := make([]Capture, len(rows))
+	for i, r := range rows {
+		out[i] = Capture{ID: r.ID, ImagePath: r.ImagePath, CropPath: r.CropPath}
+	}
+	return out, nil
 }
 
 // ListLocalAlarms returns alarm rows whose snapshots are still marked as local.
 func (s *Store) ListLocalAlarms(ctx context.Context) ([]Alarm, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	var rows []Alarm
-	if err := db.Model(&Alarm{}).
-		Select("id, image_path, crop_path").
-		Where("storage_backend = ?", filestore.BackendLocal).
-		Order("captured_at ASC, id ASC").
-		Find(&rows).Error; err != nil {
+	rows, err := sqlcgen.New(db).ListLocalAlarms(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("query local alarms: %w", err)
 	}
-	return rows, nil
+	out := make([]Alarm, len(rows))
+	for i, r := range rows {
+		out[i] = Alarm{ID: r.ID, ImagePath: r.ImagePath, CropPath: r.CropPath}
+	}
+	return out, nil
 }
 
 // MarkSnapshotMigrated transitions a local record row to the remote backend.
 func (s *Store) MarkSnapshotMigrated(ctx context.Context, table, id, backend string) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
+	q := sqlcgen.New(db)
 	switch table {
 	case tableRecognitions:
-		return db.Model(&Recognition{}).
-			Where("id = ? AND storage_backend = ?", id, filestore.BackendLocal).
-			Update("storage_backend", backend).Error
+		return q.MarkRecognitionSnapshotMigrated(ctx, sqlcgen.MarkRecognitionSnapshotMigratedParams{
+			StorageBackend: backend,
+			ID:             id,
+		})
 	case tableCaptures:
-		return db.Model(&Capture{}).
-			Where("id = ? AND storage_backend = ?", id, filestore.BackendLocal).
-			Update("storage_backend", backend).Error
+		return q.MarkCaptureSnapshotMigrated(ctx, sqlcgen.MarkCaptureSnapshotMigratedParams{
+			StorageBackend: backend,
+			ID:             id,
+		})
 	case tableAlarms:
-		return db.Model(&Alarm{}).
-			Where("id = ? AND storage_backend = ?", id, filestore.BackendLocal).
-			Update("storage_backend", backend).Error
+		return q.MarkAlarmSnapshotMigrated(ctx, sqlcgen.MarkAlarmSnapshotMigratedParams{
+			StorageBackend: backend,
+			ID:             id,
+		})
 	default:
 		return fmt.Errorf("mark snapshot migrated: unsupported table %q", table)
 	}
@@ -258,16 +300,17 @@ func (s *Store) MarkSnapshotMigrated(ctx context.Context, table, id, backend str
 
 // TrajectoryPoint projects one capture or recognition hit for spatial trajectory reconstruction.
 type TrajectoryPoint struct {
-	CapturedAt time.Time `gorm:"column:captured_at"`
-	CameraID   string    `gorm:"column:camera_id"`
-	CropPath   string    `gorm:"column:crop_path"`
-	ImagePath  string    `gorm:"column:image_path"`
-	Details    string    `gorm:"column:details"`
-	Score      float64   `gorm:"column:score"`
+	CapturedAt time.Time
+	CameraID   string
+	CropPath   string
+	ImagePath  string
+	Details    string
+	Score      float64
 }
 
 // QueryVehicleTrajectoryPoints retrieves vehicle captures matching the plate substring
-// for the given cameras and inclusive UTC window. It owns the attributes_json schema path.
+// for the given cameras and inclusive UTC window. It uses parameterized database/sql
+// because sqlc's SQLite parser rejects LIKE ? ESCAPE '\'.
 func (s *Store) QueryVehicleTrajectoryPoints(
 	ctx context.Context,
 	cameraIDs []string,
@@ -277,24 +320,43 @@ func (s *Store) QueryVehicleTrajectoryPoints(
 	if len(cameraIDs) == 0 {
 		return []TrajectoryPoint{}, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	pattern := "%" + database.EscapeLike(plateQuery) + "%"
+	placeholders := make([]string, len(cameraIDs))
+	args := make([]any, 0, len(cameraIDs)+3)
+	for i, id := range cameraIDs {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	args = append(args, start, end, "%"+database.EscapeLike(plateQuery)+"%")
+	query := `SELECT camera_id, score, crop_path, image_path,
+		COALESCE(json_extract(attributes_json, '$.plate_number'), ''), captured_at
+		FROM captures
+		WHERE target_type = 'vehicle'
+		  AND camera_id IN (` + strings.Join(placeholders, ",") + `)
+		  AND captured_at >= ? AND captured_at <= ?
+		  AND json_extract(attributes_json, '$.plate_number') LIKE ? ESCAPE '\'
+		ORDER BY captured_at ASC`
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
 	points := []TrajectoryPoint{}
-	err = db.Table(tableCaptures).
-		Select(
-			"camera_id, score, crop_path, image_path, "+
-				"COALESCE(json_extract(attributes_json, '$.plate_number'), '') AS details, captured_at",
-		).
-		Where("target_type = 'vehicle'").
-		Where("camera_id IN (?)", cameraIDs).
-		Where("captured_at >= ? AND captured_at <= ?", start, end).
-		Where(`json_extract(attributes_json, '$.plate_number') LIKE ? ESCAPE '\'`, pattern).
-		Order("captured_at ASC").
-		Scan(&points).Error
-	return points, err
+	for rows.Next() {
+		var p TrajectoryPoint
+		if err := rows.Scan(&p.CameraID, &p.Score, &p.CropPath, &p.ImagePath, &p.Details, &p.CapturedAt); err != nil {
+			return nil, err
+		}
+		points = append(points, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return points, nil
 }
 
 // QueryPersonTrajectoryPoints retrieves matched person recognitions for the given
@@ -308,21 +370,30 @@ func (s *Store) QueryPersonTrajectoryPoints(
 	if len(cameraIDs) == 0 {
 		return []TrajectoryPoint{}, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	points := []TrajectoryPoint{}
-	err = db.Table(tableRecognitions).
-		Select(
-			"camera_id, similarity AS score, face_image_path AS crop_path, "+
-				"image_path, person_name AS details, captured_at",
-		).
-		Where("camera_id IN (?)", cameraIDs).
-		Where("captured_at >= ? AND captured_at <= ?", start, end).
-		Where("(person_id = ? OR person_external_id = ?)", personKey, personKey).
-		Where("matched = ?", true).
-		Order("captured_at ASC").
-		Scan(&points).Error
-	return points, err
+	rows, err := sqlcgen.New(db).QueryPersonTrajectoryPoints(ctx, sqlcgen.QueryPersonTrajectoryPointsParams{
+		CameraIds:        cameraIDs,
+		CapturedAt:       start,
+		CapturedAt_2:     end,
+		PersonID:         sql.NullString{String: personKey, Valid: true},
+		PersonExternalID: personKey,
+	})
+	if err != nil {
+		return nil, err
+	}
+	points := make([]TrajectoryPoint, len(rows))
+	for i, r := range rows {
+		points[i] = TrajectoryPoint{
+			CameraID:   r.CameraID,
+			Score:      r.Score,
+			CropPath:   r.CropPath,
+			ImagePath:  r.ImagePath,
+			Details:    r.Details,
+			CapturedAt: r.CapturedAt,
+		}
+	}
+	return points, nil
 }

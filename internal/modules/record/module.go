@@ -72,7 +72,7 @@ type RecordOptions struct {
 
 // NewRecordComponents constructs all record domain singletons.
 func NewRecordComponents(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	logger *zap.Logger,
 	opts RecordOptions,
 ) RecordComponents {

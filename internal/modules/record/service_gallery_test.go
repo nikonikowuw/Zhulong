@@ -2,7 +2,6 @@ package record_test
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,38 +11,34 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/modules/record"
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 // TestServiceGalleryLookupFollowsCooldown 守住「被冷却抑制的帧不回查底库」。
 //
 // 底库解析曾经发生在冷却判定之前：默认窗口 3s、推理结果按帧到达，等于每一帧
-// 都为一次 person_faces JOIN 付费，随后把绝大多数记录丢掉。这里用 GORM Row 回调
-// 计数（`Scan` 走 Row 处理器），断言只有真正落库的帧才会触发回查。
+// 都为一次 person_faces JOIN 付费，随后把绝大多数记录丢掉。这里包装 GalleryFaceReader
+// 计数，断言只有真正落库的帧才会触发回查。
 func TestServiceGalleryLookupFollowsCooldown(t *testing.T) {
 	store, dbStore, cleanup := setupTestStore(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	if err := dbStore.DB().Exec(`INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
+	if _, err := dbStore.SQLDB().Exec(`INSERT INTO person_faces (id, person_id, image_path, feature_vector, created_at)
 		VALUES ('face_alice_01', 'person_alice',
-		        'faces/person_alice_face_alice_01.jpg', X'00', CURRENT_TIMESTAMP)`).Error; err != nil {
+		        'faces/person_alice_face_alice_01.jpg', X'00', CURRENT_TIMESTAMP)`); err != nil {
 		t.Fatalf("insert person_face: %v", err)
 	}
 
-	// Scan 走 Row 处理器；SQL 要到 After 阶段才构建完成，因此按 SQL 内容计数。
 	galleryQueries := 0
-	if err := dbStore.DB().Callback().Row().After("gorm:row").
-		Register("zhulong:test:count_gallery_queries", func(tx *gorm.DB) {
-			if strings.Contains(tx.Statement.SQL.String(), "person_faces") {
-				galleryQueries++
-			}
-		}); err != nil {
-		t.Fatalf("register gallery query hook: %v", err)
+	reader := &testGalleryReader{
+		store: person.NewStore(dbStore),
+		onCall: func() {
+			galleryQueries++
+		},
 	}
 
 	svc := record.NewService(store, zap.NewNop())
-	if err := svc.AttachGalleryFaceReader(testGalleryReader{store: person.NewStore(dbStore)}); err != nil {
+	if err := svc.AttachGalleryFaceReader(reader); err != nil {
 		t.Fatalf("AttachGalleryFaceReader: %v", err)
 	}
 	svc.SetCooldownWindow(3 * time.Second)
@@ -202,7 +197,7 @@ func (r testAlgorithmSnapshotReader) FindSnapshotsByIDs(ctx context.Context, ids
 	return out, nil
 }
 
-func attachTestReaders(t *testing.T, svc *record.Service, dbStore database.DBProvider) {
+func attachTestReaders(t *testing.T, svc *record.Service, dbStore database.SQLProvider) {
 	t.Helper()
 	if err := svc.AttachGalleryFaceReader(testGalleryReader{store: person.NewStore(dbStore)}); err != nil {
 		t.Fatalf("AttachGalleryFaceReader: %v", err)
@@ -213,10 +208,14 @@ func attachTestReaders(t *testing.T, svc *record.Service, dbStore database.DBPro
 }
 
 type testGalleryReader struct {
-	store *person.Store
+	store  *person.Store
+	onCall func()
 }
 
 func (r testGalleryReader) ResolveGalleryFaces(ctx context.Context, faceIDs []string) (map[string]record.GalleryFaceRef, error) {
+	if r.onCall != nil {
+		r.onCall()
+	}
 	rows, err := r.store.ResolveGalleryFaces(ctx, faceIDs)
 	if err != nil {
 		return nil, err

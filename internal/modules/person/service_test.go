@@ -1557,7 +1557,7 @@ func TestServicePersonImportPreviewAndCommit(t *testing.T) {
 		t.Fatalf("unexpected preview summary: %+v", preview)
 	}
 	var count int64
-	if err := dbStore.DB().Model(&Person{}).Count(&count).Error; err != nil {
+	if err := dbStore.SQLDB().QueryRow("SELECT COUNT(*) FROM persons").Scan(&count); err != nil {
 		t.Fatalf("count persons: %v", err)
 	}
 	if count != 0 {
@@ -1571,7 +1571,7 @@ func TestServicePersonImportPreviewAndCommit(t *testing.T) {
 	if result.Imported != 1 || result.Failed != 2 {
 		t.Fatalf("unexpected commit summary: %+v", result)
 	}
-	if err := dbStore.DB().Model(&Person{}).Count(&count).Error; err != nil {
+	if err := dbStore.SQLDB().QueryRow("SELECT COUNT(*) FROM persons").Scan(&count); err != nil {
 		t.Fatalf("count committed persons: %v", err)
 	}
 	if count != 1 {

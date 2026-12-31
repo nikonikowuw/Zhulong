@@ -328,8 +328,10 @@ func TestFaceImportJob_EndToEnd(t *testing.T) {
 
 	// Find the job ID from DB
 	var dbJob asyncjob.Job
-	db := dbStore.DB()
-	if err := db.Order("created_at desc").First(&dbJob).Error; err != nil {
+	db := dbStore.SQLDB()
+	if err := db.QueryRow(
+		"SELECT id, status, error_message, total, succeeded, failed FROM system_async_jobs ORDER BY created_at DESC LIMIT 1",
+	).Scan(&dbJob.ID, &dbJob.Status, &dbJob.ErrorMessage, &dbJob.Total, &dbJob.Succeeded, &dbJob.Failed); err != nil {
 		t.Fatalf("failed to query job: %v", err)
 	}
 	jobID = dbJob.ID

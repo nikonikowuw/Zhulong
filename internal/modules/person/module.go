@@ -58,7 +58,7 @@ type RouteRegistrar interface {
 // key backfiller — arrives in Options and is captured here. Nothing in this package
 // supports swapping a dependency after construction.
 func NewPersonComponents(
-	dbProvider database.DBProvider,
+	dbProvider database.SQLProvider,
 	facesDir string,
 	logger *zap.Logger,
 	opts Options,

@@ -183,7 +183,7 @@ type personOut struct {
 }
 
 type personParams struct {
-	DBProvider  database.DBProvider
+	DBProvider  database.SQLProvider
 	Config      Config
 	AlgStore    *algorithm.Store
 	Broadcaster *algorunner.GalleryBroadcaster

@@ -79,7 +79,7 @@ type recordOut struct {
 }
 
 type recordParams struct {
-	DBProvider     database.DBProvider
+	DBProvider     database.SQLProvider
 	StreamHub      *camera.StreamHub
 	Storage        *storage.Service
 	FileStore      *filestore.Manager

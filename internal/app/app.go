@@ -130,7 +130,7 @@ func New(config Config) (application *App, err error) {
 	}
 
 	recordComp, err := provideRecord(recordParams{
-		DBProvider:     dbComp.Provider,
+		DBProvider:     dbComp.SQLProvider,
 		StreamHub:      cameraComp.StreamHub,
 		Storage:        storageComp.Service,
 		FileStore:      storageComp.FileStore,
@@ -145,7 +145,7 @@ func New(config Config) (application *App, err error) {
 	}
 
 	personComp, err := providePerson(personParams{
-		DBProvider:  dbComp.Provider,
+		DBProvider:  dbComp.SQLProvider,
 		Config:      config,
 		AlgStore:    algorithmComp.Store,
 		Broadcaster: algorithmComp.GalleryBroadcaster,

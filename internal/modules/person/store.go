@@ -2,15 +2,14 @@ package person
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-
 	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database/sqlcgen"
 	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 	"github.com/nikonikowuw/Zhulong/internal/platform/idutil"
 )
@@ -35,23 +34,23 @@ var (
 
 // Store handles SQLite persistence for the personnel and face gallery domain.
 type Store struct {
-	dbProvider database.DBProvider
+	dbProvider database.SQLProvider
 }
 
 // NewStore creates a new Store instance.
-func NewStore(dbProvider database.DBProvider) *Store {
+func NewStore(dbProvider database.SQLProvider) *Store {
 	return &Store{dbProvider: dbProvider}
 }
 
-func (s *Store) db(ctx context.Context) (*gorm.DB, error) {
+func (s *Store) db() (*sql.DB, error) {
 	if s.dbProvider == nil {
 		return nil, ErrDatabaseClosed
 	}
-	db := s.dbProvider.DB()
+	db := s.dbProvider.SQLDB()
 	if db == nil {
 		return nil, ErrDatabaseClosed
 	}
-	return db.WithContext(ctx), nil
+	return db, nil
 }
 
 // clampPagination applies the shared page bounds as a second line of defence
@@ -79,45 +78,38 @@ func normalizeTimestamp(t, fallback time.Time) time.Time {
 	return t.UTC()
 }
 
-// preloadFaceSummary narrows a Faces preload to the columns a face list needs. It
-// deliberately omits feature_vector: every vector is faceFeatureDim*4 bytes, and list
-// views render thumbnails from image_path alone. Every path that preloads faces shares
-// it, so the column list has a single definition.
-func preloadFaceSummary(pb gorm.PreloadBuilder) error {
-	pb.Select(
-		"id",
-		"person_id",
-		"image_path",
-		"created_at",
-	)
-	return nil
-}
-
 // CreatePerson inserts a new Person record. It reports ErrDuplicateID or
 // ErrDuplicatePersonID instead of surfacing a raw UNIQUE constraint error.
 func (s *Store) CreatePerson(ctx context.Context, p *Person) error {
 	if p == nil {
 		return ErrNilPerson
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC()
 	p.CreatedAt = normalizeTimestamp(p.CreatedAt, now)
 	p.UpdatedAt = normalizeTimestamp(p.UpdatedAt, now)
-	// DO NOTHING keeps the duplicate-key detection inside SQLite (RowsAffected == 0)
-	// without enabling GORM's global TranslateError option or matching error strings.
-	result := gorm.WithResult()
-	err = gorm.G[Person](db, clause.OnConflict{DoNothing: true}, result).Create(ctx, p)
+	if p.Source == "" {
+		p.Source = PersonSourceLocal
+	}
+	q := sqlcgen.New(db)
+	affected, err := q.CreatePersonIgnore(ctx, sqlcgen.CreatePersonIgnoreParams{
+		ID:            p.ID,
+		PersonID:      toNullString(p.PersonID),
+		Name:          p.Name,
+		PrimaryFaceID: toNullString(p.PrimaryFaceID),
+		CreatedAt:     p.CreatedAt,
+		UpdatedAt:     p.UpdatedAt,
+		Source:        p.Source,
+		SourceName:    p.SourceName,
+	})
 	if err != nil {
 		return fmt.Errorf("create person: %w", err)
 	}
-	if result.RowsAffected == 0 {
-		// SQLite's unqualified ON CONFLICT DO NOTHING swallows every uniqueness
-		// violation, not just the primary key, so the conflict must be attributed by
-		// probing. persons has exactly two unique constraints: id and person_id.
-		existing, err := gorm.G[Person](db).Where("id = ?", p.ID).Count(ctx, "*")
+	if affected == 0 {
+		existing, err := q.CountPersonsByID(ctx, p.ID)
 		if err != nil {
 			return fmt.Errorf("resolve person conflict: %w", err)
 		}
@@ -134,19 +126,23 @@ func (s *Store) ListPersonIDs(ctx context.Context, candidates []string) (map[str
 	if len(candidates) == 0 {
 		return map[string]struct{}{}, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	var personIDs []string
-	if err := db.Model(&Person{}).
-		Where("person_id IN ?", candidates).
-		Pluck("person_id", &personIDs).Error; err != nil {
+	args := make([]sql.NullString, len(candidates))
+	for i, c := range candidates {
+		args[i] = sql.NullString{String: c, Valid: true}
+	}
+	rows, err := sqlcgen.New(db).ListExistingPersonIDs(ctx, args)
+	if err != nil {
 		return nil, fmt.Errorf("list existing person ids: %w", err)
 	}
-	existing := make(map[string]struct{}, len(personIDs))
-	for _, personID := range personIDs {
-		existing[personID] = struct{}{}
+	existing := make(map[string]struct{}, len(rows))
+	for _, personID := range rows {
+		if personID.Valid {
+			existing[personID.String] = struct{}{}
+		}
 	}
 	return existing, nil
 }
@@ -160,33 +156,32 @@ func (s *Store) CreatePersonImport(
 	if len(entries) == 0 {
 		return results, nil
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	err = db.Transaction(func(tx *gorm.DB) error {
+	err = database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		q := sqlcgen.New(tx)
+		now := time.Now().UTC()
 		for _, entry := range entries {
-			p := &Person{
+			affected, err := q.CreatePersonIgnore(ctx, sqlcgen.CreatePersonIgnoreParams{
 				ID:         idutil.New(),
-				PersonID:   entry.personID,
+				PersonID:   toNullString(entry.personID),
 				Name:       entry.name,
+				CreatedAt:  now,
+				UpdatedAt:  now,
 				Source:     PersonSourceLocal,
 				SourceName: "",
+			})
+			if err != nil {
+				return fmt.Errorf("create imported person: %w", err)
 			}
-			res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(p)
-			if res.Error != nil {
-				return fmt.Errorf("create imported person: %w", res.Error)
-			}
-			if res.RowsAffected == 0 {
-				// A row without a business key can only collide on id, which this
-				// package generates: that is not a per-row data problem but a broken
-				// invariant, so it aborts the whole batch instead of being reported
-				// as one failed line.
+			if affected == 0 {
 				if entry.personID == nil {
 					return ErrDuplicateID
 				}
-				var count int64
-				if err := tx.Model(&Person{}).Where("person_id = ?", *entry.personID).Count(&count).Error; err != nil {
+				count, err := q.CountPersonsByExternalID(ctx, sql.NullString{String: *entry.personID, Valid: true})
+				if err != nil {
 					return fmt.Errorf("resolve imported person conflict: %w", err)
 				}
 				if count == 0 {
@@ -205,43 +200,43 @@ func (s *Store) CreatePersonImport(
 	return results, nil
 }
 
-// GetPerson fetches a person by ID along with all associated Face templates.
-//
-// The preload is narrowed to the summary columns: no caller of GetPerson needs a
-// feature vector. The gallery paths that do (GetGallerySyncData, the re-publish
-// after a rename) read them through ListPersonsForGallery / ListFacesByPerson.
+// GetPerson fetches a person by ID along with all associated Face template summaries.
 func (s *Store) GetPerson(ctx context.Context, id string) (*Person, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	p, err := gorm.G[Person](db).Preload("Faces", preloadFaceSummary).Where("id = ?", id).First(ctx)
+	q := sqlcgen.New(db)
+	row, err := q.GetPersonByID(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrNotFound
-		}
 		return nil, err
 	}
+	p := mapPerson(row)
+	faces, err := q.ListFaceSummariesByPersonID(ctx, row.ID)
+	if err != nil {
+		return nil, err
+	}
+	p.Faces = mapFaceSummaries(faces)
 	return &p, nil
 }
 
 // GetPersonMeta fetches a person's own row without preloading Faces.
-//
-// Use it on paths that need only the person's scalar columns — the update merge and the
-// existence checks behind AddFace / ListFaces — so they do not pay to load every
-// feature vector belonging to that person.
 func (s *Store) GetPersonMeta(ctx context.Context, id string) (*Person, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	p, err := gorm.G[Person](db).Where("id = ?", id).First(ctx)
+	row, err := sqlcgen.New(db).GetPersonByID(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrNotFound
-		}
 		return nil, err
 	}
+	p := mapPerson(row)
 	return &p, nil
 }
 
@@ -253,60 +248,95 @@ type ListPersonsParams struct {
 	FaceStatus string
 }
 
-// ListPersons returns paginated persons with associated Face templates, optionally filtered by keyword and faceStatus.
+func buildPersonFilterSQL(search, faceStatus string) (string, []any) {
+	var clauses []string
+	var args []any
+
+	if trimmed := strings.TrimSpace(search); trimmed != "" {
+		likePattern := "%" + database.EscapeLike(trimmed) + "%"
+		clauses = append(clauses, `name LIKE ? ESCAPE '\' OR (person_id IS NOT NULL AND person_id LIKE ? ESCAPE '\')`)
+		args = append(args, likePattern, likePattern)
+	}
+	switch strings.ToLower(strings.TrimSpace(faceStatus)) {
+	case "enrolled":
+		clauses = append(clauses, "EXISTS (SELECT 1 FROM person_faces WHERE person_faces.person_id = persons.id)")
+	case "missing":
+		clauses = append(clauses, "NOT EXISTS (SELECT 1 FROM person_faces WHERE person_faces.person_id = persons.id)")
+	}
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return " WHERE (" + strings.Join(clauses, ") AND (") + ")", args
+}
+
+// ListPersons returns paginated persons with associated Face template summaries, optionally filtered by keyword and faceStatus.
 func (s *Store) ListPersons(ctx context.Context, params ListPersonsParams) ([]Person, int64, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, 0, err
 	}
+	whereSQL, whereArgs := buildPersonFilterSQL(params.Search, params.FaceStatus)
 
-	// The generics API only exposes Count/Find on ChainInterface, and the search
-	// filter is optional, so the chain is opened once here and the predicate is added
-	// below only when a keyword was supplied.
-	g := gorm.G[Person](db).Scopes()
-	search := strings.TrimSpace(params.Search)
-	if search != "" {
-		// The keyword is data, not a pattern: % and _ must match themselves instead of
-		// turning a search for "50%" into a full-table wildcard.
-		likePattern := "%" + database.EscapeLike(search) + "%"
-		g = g.Where(`name LIKE ? ESCAPE '\' OR (person_id IS NOT NULL AND person_id LIKE ? ESCAPE '\')`,
-			likePattern, likePattern)
-	}
-
-	switch strings.ToLower(strings.TrimSpace(params.FaceStatus)) {
-	case "enrolled":
-		g = g.Where("EXISTS (SELECT 1 FROM person_faces WHERE person_faces.person_id = persons.id)")
-	case "missing":
-		g = g.Where("NOT EXISTS (SELECT 1 FROM person_faces WHERE person_faces.person_id = persons.id)")
-	}
-
-	total, err := g.Count(ctx, "*")
-	if err != nil {
+	var total int64
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM persons"+whereSQL, whereArgs...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count persons: %w", err)
 	}
 
 	limit, offset := clampPagination(params.Limit, params.Offset)
-
-	list, err := g.Preload("Faces", preloadFaceSummary).Order("created_at ASC, id ASC").
-		Limit(limit).
-		Offset(offset).
-		Find(ctx)
+	queryArgs := append(append([]any{}, whereArgs...), limit, offset)
+	rows, err := db.QueryContext(ctx,
+		"SELECT id, person_id, name, primary_face_id, created_at, updated_at, source, source_name FROM persons"+
+			whereSQL+" ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?",
+		queryArgs...,
+	)
 	if err != nil {
 		return nil, 0, err
 	}
-	if list == nil {
-		list = []Person{}
+	defer func() { _ = rows.Close() }()
+
+	list := []Person{}
+	ids := []string{}
+	for rows.Next() {
+		var row sqlcgen.Person
+		if err := rows.Scan(
+			&row.ID, &row.PersonID, &row.Name, &row.PrimaryFaceID,
+			&row.CreatedAt, &row.UpdatedAt, &row.Source, &row.SourceName,
+		); err != nil {
+			return nil, 0, err
+		}
+		list = append(list, mapPerson(row))
+		ids = append(ids, row.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(ids) == 0 {
+		return list, total, nil
+	}
+
+	summaries, err := sqlcgen.New(db).ListFaceSummariesByPersonIDs(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	byPerson := make(map[string][]Face, len(ids))
+	for _, s := range summaries {
+		byPerson[s.PersonID] = append(byPerson[s.PersonID], Face{
+			ID:          s.ID,
+			PersonRowID: s.PersonID,
+			ImagePath:   s.ImagePath,
+			CreatedAt:   s.CreatedAt,
+		})
+	}
+	for i := range list {
+		if f, ok := byPerson[list[i].ID]; ok {
+			list[i].Faces = f
+		}
 	}
 	return list, total, nil
 }
 
 // PersonManifestRow is one row of the photo-manifest CSV export: identity fields plus the
 // number of templates already enrolled.
-//
-// It exists instead of a `[]Person` with a preloaded Faces slice on purpose: the export
-// walks the whole table, and preloading every template row (up to MaxFacesPerPerson each)
-// would pull the entire gallery into memory just to print a count. The counts are read
-// separately with one grouped aggregation.
 type PersonManifestRow struct {
 	Name      string
 	PersonID  *string
@@ -315,100 +345,89 @@ type PersonManifestRow struct {
 
 // ListAllPersonsForExport returns every person matching the filter, unpaginated, together
 // with its enrolled-template count.
-//
-// This is intentionally the only unbounded reader in the store: it backs a file the
-// operator asked for explicitly, and the caller streams it straight into a CSV writer
-// rather than holding a page in a UI. It still avoids Preload("Faces") so the cost stays
-// proportional to the person count, not the face count.
 func (s *Store) ListAllPersonsForExport(ctx context.Context, search, faceStatus string) ([]PersonManifestRow, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-
-	g := gorm.G[Person](db).Scopes()
-	search = strings.TrimSpace(search)
-	if search != "" {
-		likePattern := "%" + database.EscapeLike(search) + "%"
-		g = g.Where(`name LIKE ? ESCAPE '\' OR (person_id IS NOT NULL AND person_id LIKE ? ESCAPE '\')`,
-			likePattern, likePattern)
-	}
-
-	switch strings.ToLower(strings.TrimSpace(faceStatus)) {
-	case "enrolled":
-		g = g.Where("EXISTS (SELECT 1 FROM person_faces WHERE person_faces.person_id = persons.id)")
-	case "missing":
-		g = g.Where("NOT EXISTS (SELECT 1 FROM person_faces WHERE person_faces.person_id = persons.id)")
-	}
-
-	persons, err := g.Select("id", "name", "person_id").Order("created_at ASC, id ASC").Find(ctx)
+	whereSQL, whereArgs := buildPersonFilterSQL(search, faceStatus)
+	rows, err := db.QueryContext(ctx,
+		"SELECT id, name, person_id FROM persons"+whereSQL+" ORDER BY created_at ASC, id ASC",
+		whereArgs...,
+	)
 	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	type exportPerson struct {
+		id       string
+		name     string
+		personID *string
+	}
+	persons := []exportPerson{}
+	ids := []string{}
+	for rows.Next() {
+		var (
+			id       string
+			name     string
+			personID sql.NullString
+		)
+		if err := rows.Scan(&id, &name, &personID); err != nil {
+			return nil, err
+		}
+		persons = append(persons, exportPerson{
+			id:       id,
+			name:     name,
+			personID: fromNullString(personID),
+		})
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(persons) == 0 {
 		return []PersonManifestRow{}, nil
 	}
 
-	ids := make([]string, 0, len(persons))
-	for _, p := range persons {
-		ids = append(ids, p.ID)
-	}
-
-	counts, err := faceCountsByPerson(ctx, db, ids)
+	counts, err := faceCountsByPerson(ctx, sqlcgen.New(db), ids)
 	if err != nil {
 		return nil, err
 	}
 
-	rows := make([]PersonManifestRow, 0, len(persons))
+	out := make([]PersonManifestRow, 0, len(persons))
 	for _, p := range persons {
-		rows = append(rows, PersonManifestRow{
-			Name:      p.Name,
-			PersonID:  p.PersonID,
-			FaceCount: counts[p.ID],
+		out = append(out, PersonManifestRow{
+			Name:      p.name,
+			PersonID:  p.personID,
+			FaceCount: counts[p.id],
 		})
 	}
-	return rows, nil
+	return out, nil
 }
 
 // faceCountsByPerson reads template counts for the given person row ids in one grouped
 // query. Chunking keeps the IN list below SQLite's default 32766 bound-parameter ceiling.
-func faceCountsByPerson(ctx context.Context, db *gorm.DB, ids []string) (map[string]int, error) {
-	type countRow struct {
-		PersonRowID string
-		Total       int
-	}
-
+func faceCountsByPerson(ctx context.Context, q *sqlcgen.Queries, ids []string) (map[string]int, error) {
 	const chunkSize = 500
 	counts := make(map[string]int, len(ids))
 	for start := 0; start < len(ids); start += chunkSize {
 		end := min(start+chunkSize, len(ids))
-		chunk := ids[start:end]
-
-		var rows []countRow
-		if err := db.WithContext(ctx).
-			Table("person_faces").
-			Select("person_id AS person_row_id, COUNT(*) AS total").
-			Where("person_id IN ?", chunk).
-			Group("person_id").
-			Scan(&rows).Error; err != nil {
+		rows, err := q.CountFacesGroupedByPersonIDs(ctx, ids[start:end])
+		if err != nil {
 			return nil, fmt.Errorf("count faces by person: %w", err)
 		}
 		for _, row := range rows {
-			counts[row.PersonRowID] = row.Total
+			counts[row.PersonID] = int(row.Total)
 		}
 	}
 	return counts, nil
 }
 
 // ListPersonsForGallery returns one page of persons with every face template, feature
-// vectors included. Gallery sync walks it page by page instead of loading the whole
-// gallery in one query.
-//
-// The page bound of clampPagination deliberately does not apply: this reader is an
-// internal iterator, not a client-facing page, and silently capping it would truncate
-// the gallery that the caller believes it has read in full.
+// vectors included.
 func (s *Store) ListPersonsForGallery(ctx context.Context, limit, offset int) ([]Person, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
@@ -418,69 +437,82 @@ func (s *Store) ListPersonsForGallery(ctx context.Context, limit, offset int) ([
 	if offset < 0 {
 		offset = 0
 	}
-	list, err := gorm.G[Person](db).
-		Preload("Faces", nil).
-		Order("created_at ASC, id ASC").
-		Limit(limit).
-		Offset(offset).
-		Find(ctx)
+	q := sqlcgen.New(db)
+	rows, err := q.ListPersonsForGallery(ctx, sqlcgen.ListPersonsForGalleryParams{
+		Limit:  int64(limit),
+		Offset: int64(offset),
+	})
 	if err != nil {
 		return nil, err
 	}
-	if list == nil {
-		list = []Person{}
+	if len(rows) == 0 {
+		return []Person{}, nil
+	}
+	list := make([]Person, len(rows))
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		list[i] = mapPerson(row)
+		ids[i] = row.ID
+	}
+	faces, err := q.ListFacesByPersonIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	byPerson := make(map[string][]Face, len(ids))
+	for _, f := range faces {
+		byPerson[f.PersonID] = append(byPerson[f.PersonID], mapFace(f))
+	}
+	for i := range list {
+		if f, ok := byPerson[list[i].ID]; ok {
+			list[i].Faces = f
+		}
 	}
 	return list, nil
 }
 
 // UpdatePerson updates an existing person's mutable scalar columns.
-//
-// person_id is deliberately absent from the UPDATE: it is the external business key
-// and is immutable once created (Service.UpdatePerson rejects any attempt to change it).
-//
-// It deliberately uses Model().Where().Updates() rather than db.Save(p):
-//   - Save(p) also upserts the Faces association, which resurrects
-//     concurrently deleted face rows and rewrites their person_id from a
-//     stale snapshot;
-//   - Save(p) silently degrades to an INSERT when RowsAffected == 0, so a
-//     missing person was re-created instead of reporting ErrNotFound.
 func (s *Store) UpdatePerson(ctx context.Context, p *Person) error {
 	if p == nil {
 		return ErrNilPerson
 	}
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
+	q := sqlcgen.New(db)
 	now := time.Now().UTC()
-	updates := map[string]any{
-		"name":       p.Name,
-		"updated_at": now,
-	}
+
+	var (
+		affected int64
+		execErr  error
+	)
 	if p.PersonID != nil && *p.PersonID != "" {
-		updates["person_id"] = gorm.Expr(
-			"CASE WHEN person_id IS NULL OR person_id = '' THEN ? ELSE person_id END",
-			*p.PersonID,
-		)
+		affected, execErr = q.UpdatePersonNameAndBackfillExternalID(ctx, sqlcgen.UpdatePersonNameAndBackfillExternalIDParams{
+			Name:      p.Name,
+			UpdatedAt: now,
+			PersonID:  sql.NullString{String: *p.PersonID, Valid: true},
+			ID:        p.ID,
+		})
+	} else {
+		affected, execErr = q.UpdatePersonName(ctx, sqlcgen.UpdatePersonNameParams{
+			Name:      p.Name,
+			UpdatedAt: now,
+			ID:        p.ID,
+		})
 	}
-	res := db.Model(&Person{}).Where("id = ?", p.ID).Updates(updates)
-	if res.Error != nil {
-		// Attribute a uniqueness violation by re-reading who owns the business key
-		// rather than by matching the driver's error text, which is not part of any
-		// stable contract. The CASE above only ever writes person_id when the row
-		// currently has none, so a conflicting owner can only mean a real collision.
-		if p.PersonID != nil && *p.PersonID != "" {
-			var owners int64
-			probeErr := db.Model(&Person{}).
-				Where("person_id = ? AND id <> ?", *p.PersonID, p.ID).
-				Count(&owners).Error
+	if execErr != nil {
+		if p.PersonID != nil && *p.PersonID != "" && database.IsUniqueConstraintError(execErr) {
+			owners, probeErr := q.CountOtherPersonsByExternalID(ctx, sqlcgen.CountOtherPersonsByExternalIDParams{
+				PersonID: sql.NullString{String: *p.PersonID, Valid: true},
+				ID:       p.ID,
+			})
 			if probeErr == nil && owners > 0 {
 				return ErrDuplicatePersonID
 			}
 		}
-		return res.Error
+		return execErr
 	}
-	if res.RowsAffected == 0 {
+	if affected == 0 {
 		return ErrNotFound
 	}
 	p.UpdatedAt = now
@@ -489,11 +521,11 @@ func (s *Store) UpdatePerson(ctx context.Context, p *Person) error {
 
 // DeletePerson deletes a person and cascades deletion to all their face templates.
 func (s *Store) DeletePerson(ctx context.Context, id string) error {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return err
 	}
-	rows, err := gorm.G[Person](db).Where("id = ?", id).Delete(ctx)
+	rows, err := sqlcgen.New(db).DeletePersonByID(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -506,37 +538,103 @@ func (s *Store) DeletePerson(ctx context.Context, id string) error {
 // GetPersonByExternalID retrieves a person by their external business key (person_id),
 // preloading their face template summaries.
 func (s *Store) GetPersonByExternalID(ctx context.Context, externalID string) (*Person, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	p, err := gorm.G[Person](db).
-		Preload("Faces", preloadFaceSummary).
-		Where("person_id = ?", externalID).
-		First(ctx)
+	q := sqlcgen.New(db)
+	row, err := q.GetPersonByExternalID(ctx, sql.NullString{String: externalID, Valid: true})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrNotFound
-		}
 		return nil, err
 	}
+	p := mapPerson(row)
+	faces, err := q.ListFaceSummariesByPersonID(ctx, row.ID)
+	if err != nil {
+		return nil, err
+	}
+	p.Faces = mapFaceSummaries(faces)
 	return &p, nil
 }
 
 // GetPersonMetaByExternalID retrieves a person's row by external business key without preloading Faces.
 func (s *Store) GetPersonMetaByExternalID(ctx context.Context, externalID string) (*Person, error) {
-	db, err := s.db(ctx)
+	db, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	p, err := gorm.G[Person](db).Where("person_id = ?", externalID).First(ctx)
+	row, err := sqlcgen.New(db).GetPersonByExternalID(ctx, sql.NullString{String: externalID, Valid: true})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrNotFound
-		}
 		return nil, err
 	}
+	p := mapPerson(row)
 	return &p, nil
 }
 
-// ListLocalFaces returns face templates whose image files are still marked as local.
+func mapPerson(row sqlcgen.Person) Person {
+	return Person{
+		ID:            row.ID,
+		PersonID:      fromNullString(row.PersonID),
+		Name:          row.Name,
+		PrimaryFaceID: fromNullString(row.PrimaryFaceID),
+		CreatedAt:     row.CreatedAt,
+		UpdatedAt:     row.UpdatedAt,
+		Source:        row.Source,
+		SourceName:    row.SourceName,
+	}
+}
+
+func mapFace(row sqlcgen.PersonFace) Face {
+	return Face{
+		ID:             row.ID,
+		PersonRowID:    row.PersonID,
+		ImagePath:      row.ImagePath,
+		StorageBackend: row.StorageBackend,
+		FeatureVector:  row.FeatureVector,
+		CreatedAt:      row.CreatedAt,
+	}
+}
+
+func mapFaces(rows []sqlcgen.PersonFace) []Face {
+	out := make([]Face, len(rows))
+	for i, row := range rows {
+		out[i] = mapFace(row)
+	}
+	return out
+}
+
+func mapFaceSummaries(rows []sqlcgen.ListFaceSummariesByPersonIDRow) []Face {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]Face, len(rows))
+	for i, row := range rows {
+		out[i] = Face{
+			ID:          row.ID,
+			PersonRowID: row.PersonID,
+			ImagePath:   row.ImagePath,
+			CreatedAt:   row.CreatedAt,
+		}
+	}
+	return out
+}
+
+func toNullString(s *string) sql.NullString {
+	if s == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: *s, Valid: true}
+}
+
+func fromNullString(ns sql.NullString) *string {
+	if !ns.Valid {
+		return nil
+	}
+	v := ns.String
+	return &v
+}
