@@ -422,19 +422,7 @@ func (r *lifecycleRuntime) runStops(ctx context.Context) []error {
 
 func (r *lifecycleRuntime) Stop(ctx context.Context) error {
 	stopErrors := r.runStops(ctx)
-	if r.nativeActive() {
-		stopErrors = append(
-			stopErrors,
-			errors.New("native logging may still be active; application logger retained"),
-		)
-	} else {
-		if err := r.syncLogger(); err != nil {
-			stopErrors = append(stopErrors, err)
-		}
-		if err := r.closeLogSink(); err != nil {
-			stopErrors = append(stopErrors, err)
-		}
-	}
+	stopErrors = append(stopErrors, r.finalizeLogger()...)
 	return errors.Join(stopErrors...)
 }
 
@@ -448,16 +436,21 @@ func (r *lifecycleRuntime) degradedStart(subsystem string, startErr error) {
 }
 
 func (r *lifecycleRuntime) failStart(startupErr error, cleanup ...error) error {
-	if r.nativeActive() {
-		cleanup = append(
-			cleanup,
-			errors.New("native logging may still be active; application logger retained"),
-		)
-	} else {
-		cleanup = append(cleanup, r.syncLogger(), r.closeLogSink())
-	}
-	allErrors := append([]error{startupErr}, cleanup...)
+	allErrors := make([]error, 0, 1+len(cleanup)+2)
+	allErrors = append(allErrors, startupErr)
+	allErrors = append(allErrors, cleanup...)
+	allErrors = append(allErrors, r.finalizeLogger()...)
 	return errors.Join(allErrors...)
+}
+
+// finalizeLogger syncs and closes the application logger only once native
+// logging is confirmed inactive; otherwise it retains the logger and reports an
+// error so native callbacks cannot write into a closed sink.
+func (r *lifecycleRuntime) finalizeLogger() []error {
+	if r.nativeActive() {
+		return []error{errors.New("native logging may still be active; application logger retained")}
+	}
+	return []error{r.syncLogger(), r.closeLogSink()}
 }
 
 // nativeActive reports whether any native piece still needs its Stop to run.

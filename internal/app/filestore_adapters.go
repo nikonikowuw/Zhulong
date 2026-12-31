@@ -234,6 +234,9 @@ func reconcileDeletedClips(
 	logMessage string,
 ) storage.RemoteClipReconciler {
 	return func(ctx context.Context, clipIDs []string) error {
+		if recordingStore == nil {
+			return nil
+		}
 		total, err := recordingStore.ReconcileDeletedClips(ctx, clipIDs)
 		if total > 0 && logger != nil {
 			logger.Info(logMessage, zap.Int64("deleted_rows", total))

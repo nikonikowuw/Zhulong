@@ -2,7 +2,6 @@ package app
 
 import (
 	"crypto/tls"
-	"errors"
 	"fmt"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/tlscert"
@@ -16,13 +15,13 @@ func EnsureSelfSignedCert(dataDir string) (string, string, error) {
 // BuildTLSConfig constructs a *tls.Config based on the application's Config.
 // Returns (nil, nil) if TLSMode is "off" or empty.
 func BuildTLSConfig(config Config) (*tls.Config, error) {
+	if err := ValidateTLSConfig(config.TLSMode, config.TLSCertFile, config.TLSKeyFile); err != nil {
+		return nil, err
+	}
 	switch config.TLSMode {
 	case "", "off":
 		return nil, nil
 	case "manual":
-		if config.TLSCertFile == "" || config.TLSKeyFile == "" {
-			return nil, errors.New("manual TLS mode requires cert_file and key_file")
-		}
 		cert, err := tls.LoadX509KeyPair(config.TLSCertFile, config.TLSKeyFile)
 		if err != nil {
 			return nil, fmt.Errorf("load manual TLS key pair: %w", err)
@@ -31,7 +30,7 @@ func BuildTLSConfig(config Config) (*tls.Config, error) {
 			Certificates: []tls.Certificate{cert},
 			MinVersion:   tls.VersionTLS12,
 		}, nil
-	case "auto":
+	default: // "auto" (validated above)
 		certPath, keyPath, err := tlscert.EnsureSelfSignedCert(config.DataDir)
 		if err != nil {
 			return nil, fmt.Errorf("ensure self-signed certificate: %w", err)
@@ -44,7 +43,5 @@ func BuildTLSConfig(config Config) (*tls.Config, error) {
 			Certificates: []tls.Certificate{cert},
 			MinVersion:   tls.VersionTLS12,
 		}, nil
-	default:
-		return nil, fmt.Errorf("unsupported tls_mode %q: must be off, auto, or manual", config.TLSMode)
 	}
 }

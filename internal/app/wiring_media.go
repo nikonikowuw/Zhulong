@@ -27,7 +27,6 @@ type cameraOut struct {
 	Store     camera.CameraStore
 	Service   *camera.CameraService
 	StreamHub *camera.StreamHub
-	Handler   *camera.Handler
 	Lifecycle cameraLifecycle
 	// Cipher and Manager are exported as concrete types so other domains can
 	// (a) encrypt their own credentials with the same key and (b) register the fact
@@ -82,7 +81,6 @@ func provideCamera(p cameraParams) (cameraOut, error) {
 		Store:        camStore,
 		Service:      camSvc,
 		StreamHub:    streamHub,
-		Handler:      camHandler,
 		Lifecycle:    camMgr,
 		Cipher:       lazyC,
 		Manager:      camMgr,
@@ -93,10 +91,6 @@ func provideCamera(p cameraParams) (cameraOut, error) {
 // --- GB28181 ---
 
 type gb28181Out struct {
-	Store     *gb28181.Store
-	Runtime   *gb28181.Runtime
-	Service   *gb28181.Service
-	Handler   *gb28181.Handler
 	Lifecycle gb28181Lifecycle
 	GBRoutes  RouteRegistrar
 }
@@ -126,10 +120,6 @@ func provideGB28181(p gb28181Params) gb28181Out {
 		p.CameraManager.AddEncryptedDataProbe(comp.Store)
 	}
 	return gb28181Out{
-		Store:     comp.Store,
-		Runtime:   comp.Runtime,
-		Service:   comp.Service,
-		Handler:   comp.Handler,
 		Lifecycle: comp.Lifecycle,
 		GBRoutes:  comp.ProtectedRoutes,
 	}
@@ -138,12 +128,7 @@ func provideGB28181(p gb28181Params) gb28181Out {
 // --- Storage ---
 
 type storageOut struct {
-	Repository         storage.Repository
-	Inspector          storage.PathInspector
-	Gate               *storage.EmergencyGate
-	Cleaner            *storage.CleanerEngine
 	Service            *storage.Service
-	Handler            *storage.Handler
 	Lifecycle          storageLifecycle
 	FileStore          *filestore.Manager
 	FileStoreLifecycle fileStoreLifecycle
@@ -199,11 +184,7 @@ func provideStorage(p storageParams) (storageOut, error) {
 	}
 
 	return storageOut{
-		Repository:         comp.Repository,
-		Inspector:          comp.Inspector,
-		Gate:               comp.Gate,
 		Service:            comp.Service,
-		Handler:            comp.Handler,
 		Lifecycle:          comp.Lifecycle,
 		FileStore:          fsMgr,
 		FileStoreLifecycle: fsMgr,

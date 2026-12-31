@@ -77,6 +77,24 @@ type RouterParams struct {
 	OpenAPIRoutes   []RouteRegistrar
 }
 
+func newAPIGroup(
+	router *gin.Engine,
+	path string,
+	logger *zap.Logger,
+	bodyLimit gin.HandlerFunc,
+	auditSvc *audit.Service,
+) *gin.RouterGroup {
+	group := router.Group(path)
+	group.Use(httpmiddleware.AccessLog(logger), bodyLimit)
+	// Mounted after the body limit so a request rejected before the handler runs
+	// is not audited, and before authentication so unauthenticated init/login
+	// attempts are still covered. Requests that declare no action are skipped.
+	if auditSvc != nil {
+		group.Use(audithttp.Middleware(auditSvc))
+	}
+	return group
+}
+
 func newRouter(p RouterParams) *gin.Engine {
 	router := gin.New()
 
@@ -96,14 +114,7 @@ func newRouter(p RouterParams) *gin.Engine {
 		httpmiddleware.RequestID(),
 	)
 
-	api := router.Group("/api/v1")
-	api.Use(httpmiddleware.AccessLog(p.Logger), httpmiddleware.MaxBodyLimit())
-	// Mounted after the body limit so a request rejected before the handler runs
-	// is not audited, and before authentication so unauthenticated init/login
-	// attempts are still covered. Requests that declare no action are skipped.
-	if p.AuditService != nil {
-		api.Use(audithttp.Middleware(p.AuditService))
-	}
+	api := newAPIGroup(router, "/api/v1", p.Logger, httpmiddleware.MaxBodyLimit(), p.AuditService)
 
 	var dbReady ServiceReadiness = p.DatabaseReady
 	if p.Database != nil {
@@ -147,22 +158,18 @@ func newRouter(p RouterParams) *gin.Engine {
 	// This is a second, parallel /api/v1 pipeline rather than a child of `api`: the
 	// protected group inherits the 1 MiB MaxBodyLimit, and Gin evaluates group
 	// middleware at Group() time, so the limit cannot be relaxed afterwards
-	// (middleware-guidelines.md §1). The cost of the split is that AccessLog,
-	// audit and RequireAuth appear twice — any middleware meant to cover every
-	// /api/v1 endpoint has to be added to both groups.
-	upload := router.Group("/api/v1")
-	upload.Use(
-		httpmiddleware.AccessLog(p.Logger),
+	// (middleware-guidelines.md §1). newAPIGroup keeps the shared AccessLog and
+	// audit middleware in sync across api, upload, and openapi.
+	upload := newAPIGroup(
+		router,
+		"/api/v1",
+		p.Logger,
 		httpmiddleware.MaxBodyLimitWithLimitAndCode(
 			algorithm.MaxUploadRequestBodySize,
 			"FILE_TOO_LARGE",
 		),
+		p.AuditService,
 	)
-	// The upload group is mounted separately, so it needs its own audit
-	// middleware to cover algorithm installation.
-	if p.AuditService != nil {
-		upload.Use(audithttp.Middleware(p.AuditService))
-	}
 	if p.AuthService != nil {
 		upload.Use(auth.RequireAuth(p.AuthService))
 	}
@@ -172,14 +179,13 @@ func newRouter(p RouterParams) *gin.Engine {
 
 	// Mount OpenAPI routes for M2M provisioning with dedicated Bearer authentication
 	// and an 11 MiB ceiling for enrollment photo uploads.
-	openapi := router.Group("/api/v1/openapi")
-	openapi.Use(
-		httpmiddleware.AccessLog(p.Logger),
+	openapi := newAPIGroup(
+		router,
+		"/api/v1/openapi",
+		p.Logger,
 		httpmiddleware.MaxBodyLimitWithLimit(11*1024*1024),
+		p.AuditService,
 	)
-	if p.AuditService != nil {
-		openapi.Use(audithttp.Middleware(p.AuditService))
-	}
 	if p.APITokenService != nil {
 		openapi.Use(apitoken.RequireBearer(p.APITokenService, p.Logger, p.AuditService))
 	} else {

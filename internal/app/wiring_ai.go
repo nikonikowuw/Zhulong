@@ -25,10 +25,8 @@ import (
 
 type algorithmOut struct {
 	Store              *algorithm.Store
-	Verifier           *algorithm.Verifier
 	Supervisor         *algorunner.Supervisor
 	Service            *algorithm.Service
-	Handler            *algorithm.Handler
 	Lifecycle          algorithmLifecycle
 	GalleryBroadcaster *algorunner.GalleryBroadcaster
 	ProtectedRoutes    RouteRegistrar
@@ -88,10 +86,8 @@ func provideAlgorithm(p algorithmParams) (algorithmOut, error) {
 	galleryBroadcaster := algorunner.NewGalleryBroadcaster(p.Engine, p.Logger)
 	return algorithmOut{
 		Store:              comp.Store,
-		Verifier:           comp.Verifier,
 		Supervisor:         comp.Supervisor,
 		Service:            comp.Service,
-		Handler:            comp.Handler,
 		Lifecycle:          comp.Lifecycle,
 		GalleryBroadcaster: galleryBroadcaster,
 		ProtectedRoutes:    comp.ProtectedRoutes,
@@ -102,8 +98,6 @@ func provideAlgorithm(p algorithmParams) (algorithmOut, error) {
 // --- Task ---
 
 type taskOut struct {
-	Service         *task.Service
-	Handler         *task.Handler
 	ConfigCache     *task.RegionConfigCache
 	ClipPolicyCache *task.ClipPolicyCache
 	ScheduleWorker  scheduleWorkerLifecycle
@@ -162,8 +156,6 @@ func provideTaskComponents(p taskParams) (taskOut, error) {
 
 	handler := task.NewHandler(service)
 	return taskOut{
-		Service:         service,
-		Handler:         handler,
 		ConfigCache:     configCache,
 		ClipPolicyCache: clipPolicyCache,
 		ScheduleWorker:  scheduleWorker,
@@ -176,7 +168,6 @@ func provideTaskComponents(p taskParams) (taskOut, error) {
 type personOut struct {
 	Store           *person.Store
 	Service         *person.Service
-	Handler         *person.Handler
 	Lifecycle       personLifecycle
 	ProtectedRoutes RouteRegistrar
 	UploadRoutes    RouteRegistrar
@@ -247,7 +238,6 @@ func providePerson(p personParams) (personOut, error) {
 	return personOut{
 		Store:           comp.Store,
 		Service:         comp.Service,
-		Handler:         comp.Handler,
 		Lifecycle:       comp.Lifecycle,
 		ProtectedRoutes: comp.ProtectedRoutes,
 		UploadRoutes:    comp.UploadRoutes,

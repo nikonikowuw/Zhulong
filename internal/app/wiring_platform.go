@@ -80,9 +80,7 @@ func provideNativeLogQueue(logger *zap.Logger) (*nativelog.Queue, error) {
 // --- Audit ---
 
 type auditOut struct {
-	Store       *audit.Store
 	Service     *audit.Service
-	Handler     *audithttp.Handler
 	Lifecycle   auditLifecycle
 	AuditRoutes RouteRegistrar
 }
@@ -92,9 +90,7 @@ func provideAudit(dbProvider database.SQLProvider, logger *zap.Logger) auditOut 
 	svc := audit.NewService(store, logger, audit.DefaultConfig())
 	handler := audithttp.NewHandler(svc, logger)
 	return auditOut{
-		Store:       store,
 		Service:     svc,
-		Handler:     handler,
 		Lifecycle:   svc,
 		AuditRoutes: handler,
 	}
@@ -103,10 +99,7 @@ func provideAudit(dbProvider database.SQLProvider, logger *zap.Logger) auditOut 
 // --- Auth ---
 
 type authOut struct {
-	UserStore    auth.UserStore
-	SessionStore auth.SessionStore
 	AuthService  auth.AuthService
-	Handler      *auth.Handler
 	PublicRoutes RouteRegistrar
 }
 
@@ -116,10 +109,7 @@ func provideAuth(config Config, dbProvider database.SQLProvider, logger *zap.Log
 	authSvc := auth.NewAuthService(userStore, sessionStore, nil, logger)
 	handler := auth.NewHandler(authSvc)
 	return authOut{
-		UserStore:    userStore,
-		SessionStore: sessionStore,
 		AuthService:  authSvc,
-		Handler:      handler,
 		PublicRoutes: handler,
 	}
 }
@@ -127,10 +117,6 @@ func provideAuth(config Config, dbProvider database.SQLProvider, logger *zap.Log
 // --- Network ---
 
 type networkOut struct {
-	Provider        network.NetworkProvider
-	Watchdog        *network.WatchdogManager
-	Service         *network.NetworkService
-	Handler         *network.Handler
 	Lifecycle       networkLifecycle
 	ProtectedRoutes RouteRegistrar
 	PublicRoutes    RouteRegistrar
@@ -143,10 +129,6 @@ func provideNetwork(config Config, logger *zap.Logger) networkOut {
 		HTTPAddress:  config.HTTPAddress,
 	}, logger)
 	return networkOut{
-		Provider:        comp.Provider,
-		Watchdog:        comp.Watchdog,
-		Service:         comp.Service,
-		Handler:         comp.Handler,
 		Lifecycle:       comp.Lifecycle,
 		ProtectedRoutes: comp.ProtectedRoutes,
 		PublicRoutes:    comp.PublicRoutes,
@@ -156,10 +138,6 @@ func provideNetwork(config Config, logger *zap.Logger) networkOut {
 // --- System time ---
 
 type systemTimeOut struct {
-	Driver          systemtime.ClockDriver
-	Repository      systemtime.Repository
-	Service         *systemtime.TimeService
-	Handler         *systemtime.Handler
 	Lifecycle       systemTimeLifecycle
 	ProtectedRoutes RouteRegistrar
 }
@@ -171,10 +149,6 @@ func provideSystemTime(
 ) systemTimeOut {
 	comp := systemtime.NewTimeComponents(dbProvider, auditSvc, logger)
 	return systemTimeOut{
-		Driver:          comp.Driver,
-		Repository:      comp.Repository,
-		Service:         comp.Service,
-		Handler:         comp.Handler,
 		Lifecycle:       comp.Lifecycle,
 		ProtectedRoutes: comp.ProtectedRoutes,
 	}
@@ -185,7 +159,6 @@ func provideSystemTime(
 type systemInfoOut struct {
 	Service         *systeminfo.Service
 	Identity        *systeminfo.IdentityService
-	Handler         *systeminfo.Handler
 	Lifecycle       systemInfoLifecycle
 	ProtectedRoutes RouteRegistrar
 }
@@ -195,7 +168,6 @@ func provideSystemInfo(dbProvider database.SQLProvider, logger *zap.Logger) syst
 	return systemInfoOut{
 		Service:         comp.Service,
 		Identity:        comp.Identity,
-		Handler:         comp.Handler,
 		Lifecycle:       comp.Lifecycle,
 		ProtectedRoutes: comp.ProtectedRoutes,
 	}
@@ -227,10 +199,8 @@ func provideAsyncJob(
 // --- API token ---
 
 type apiTokenOut struct {
-	Store           *apitoken.Store
 	Service         *apitoken.Service
 	Lifecycle       apiTokenLifecycle
-	Handler         *apitoken.Handler
 	ProtectedRoutes RouteRegistrar
 }
 
@@ -239,10 +209,8 @@ func provideAPIToken(provider database.SQLProvider, logger *zap.Logger) apiToken
 	svc := apitoken.NewService(store, logger)
 	handler := apitoken.NewHandler(svc, logger)
 	return apiTokenOut{
-		Store:           store,
 		Service:         svc,
 		Lifecycle:       svc,
-		Handler:         handler,
 		ProtectedRoutes: handler,
 	}
 }
@@ -250,8 +218,6 @@ func provideAPIToken(provider database.SQLProvider, logger *zap.Logger) apiToken
 // --- Client log ---
 
 type clientLogOut struct {
-	Handler      *clientlog.Handler
-	Limiter      *httpmiddleware.IPRateLimiter
 	PublicRoutes RouteRegistrar
 }
 
@@ -266,8 +232,6 @@ func provideClientLog(logger *zap.Logger) clientLogOut {
 	limiter := httpmiddleware.NewIPRateLimiter(httpmiddleware.RateLimitConfig{})
 	handler := clientlog.NewHandler(logger, limiter)
 	return clientLogOut{
-		Handler:      handler,
-		Limiter:      limiter,
 		PublicRoutes: handler,
 	}
 }

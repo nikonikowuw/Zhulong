@@ -71,8 +71,6 @@ func provideRecording(p recordingParams) (recordingOut, error) {
 type recordOut struct {
 	Store             *record.Store
 	Service           *record.Service
-	Handler           *record.Handler
-	Snapshots         *record.SnapshotStore
 	SnapshotLifecycle snapshotLifecycle
 	Lifecycle         recordLifecycle
 	ProtectedRoutes   RouteRegistrar
@@ -165,8 +163,6 @@ func provideRecord(p recordParams) (recordOut, error) {
 	return recordOut{
 		Store:             comp.Store,
 		Service:           comp.Service,
-		Handler:           comp.Handler,
-		Snapshots:         snapshots,
 		SnapshotLifecycle: snapshots,
 		Lifecycle:         comp.Lifecycle,
 		ProtectedRoutes:   comp.ProtectedRoutes,

@@ -123,7 +123,6 @@ func provideStatusSnapshotAdapter(p statusSnapshotParams) *statusSnapshotAdapter
 // --- OpenAPI ---
 
 type openAPIOut struct {
-	Handler       *openapi.Handler
 	OpenAPIRoutes RouteRegistrar
 }
 
@@ -139,7 +138,6 @@ func provideOpenAPI(p openAPIParams) openAPIOut {
 	}
 	handler := openapi.NewHandler(p.PersonService, openapi.NewUploadLimiter(), opts...)
 	return openAPIOut{
-		Handler:       handler,
 		OpenAPIRoutes: handler,
 	}
 }
@@ -147,11 +145,6 @@ func provideOpenAPI(p openAPIParams) openAPIOut {
 // --- Alert push ---
 
 type alertPushOut struct {
-	Store             *alertpush.Store
-	Service           *alertpush.Service
-	Dispatcher        *alertpush.Dispatcher
-	Handler           *alertpush.Handler
-	SignedMedia       *alertpush.SignedMediaHandler
 	Lifecycle         alertPushLifecycle
 	ProtectedRoutes   RouteRegistrar
 	SignedMediaRoutes RouteRegistrar
@@ -223,11 +216,6 @@ func provideAlertPush(p alertPushParams) (alertPushOut, error) {
 	}
 
 	return alertPushOut{
-		Store:             comp.Store,
-		Service:           comp.Service,
-		Dispatcher:        comp.Dispatcher,
-		Handler:           comp.Handler,
-		SignedMedia:       comp.SignedMediaHandler,
 		Lifecycle:         comp.Lifecycle,
 		ProtectedRoutes:   comp.ProtectedRoutes,
 		SignedMediaRoutes: comp.SignedMediaRoutes,

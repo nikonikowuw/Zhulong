@@ -303,7 +303,7 @@ func TestAppRemotePruneProviderAndReconciler(t *testing.T) {
 		t.Fatalf("reconcileRemoteDeletedClips failed: %v", err)
 	}
 	var count int64
-	if err := db.WithContext(ctx).Table("event_clips").Where("id = 'clip-old'").Count(&count).Error; err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM event_clips WHERE id = 'clip-old'`).Scan(&count); err != nil {
 		t.Fatalf("count clip-old: %v", err)
 	}
 	if count != 0 {
