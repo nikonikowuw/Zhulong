@@ -1,4 +1,4 @@
-package app
+package logsink
 
 import (
 	"errors"
@@ -57,8 +57,8 @@ type logQueueEntry struct {
 }
 
 type resilientSink struct {
-	primary  loggerOutput
-	fallback loggerOutput
+	primary  Output
+	fallback Output
 	queue    chan logQueueEntry
 	pool     sync.Pool
 
@@ -80,7 +80,7 @@ type resilientSink struct {
 
 // newResilientSink wraps a file destination. Prepare, not construction, starts
 // the worker: assembly providers must stay free of lifecycle side effects.
-func newResilientSink(primary loggerOutput, fallback loggerOutput) *resilientSink {
+func newResilientSink(primary Output, fallback Output) *resilientSink {
 	if fallback == nil {
 		fallback = &streamLogSink{writer: zapcore.Lock(os.Stderr)}
 	}

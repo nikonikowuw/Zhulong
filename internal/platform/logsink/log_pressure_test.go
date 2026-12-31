@@ -1,4 +1,4 @@
-package app
+package logsink
 
 import (
 	"testing"
@@ -12,7 +12,7 @@ import (
 // filtered out, or a storage emergency would silently re-enable noisy logging.
 func TestLogPressureOnlyRaisesTheFloor(t *testing.T) {
 	level := zap.NewAtomicLevelAt(zapcore.DebugLevel)
-	pressure := newLogPressure(level)
+	pressure := NewPressure(level)
 
 	if !pressure.Enabled(zapcore.DebugLevel) {
 		t.Fatal("debug must be visible with no pressure")
@@ -58,7 +58,7 @@ func TestLogPressureOnlyRaisesTheFloor(t *testing.T) {
 }
 
 func TestLogPressureReportsStateForEdgeLogging(t *testing.T) {
-	pressure := newLogPressure(zap.NewAtomicLevelAt(zapcore.InfoLevel))
+	pressure := NewPressure(zap.NewAtomicLevelAt(zapcore.InfoLevel))
 	if pressure.UnderPressure() {
 		t.Fatal("new enabler reported pressure")
 	}

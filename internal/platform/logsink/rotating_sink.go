@@ -1,4 +1,4 @@
-package app
+package logsink
 
 import (
 	"cmp"
@@ -77,7 +77,44 @@ type boundedFileSink struct {
 	closeErr        error
 }
 
-func openLogSink(output string, rotation RotationConfig) (loggerOutput, error) {
+// Sink is prepared from the host lifecycle, not from a constructor.
+type Sink interface {
+	Prepare() error
+	Health() (error, uint64)
+	Close() error
+}
+
+// Output combines zapcore.WriteSyncer with Sink lifecycle hooks.
+type Output interface {
+	zapcore.WriteSyncer
+	Sink
+}
+
+// RotationOptions configures bounded file log rotation.
+type RotationOptions struct {
+	Enabled        bool
+	MaxSizeMB      int64
+	MaxTotalSizeMB int64
+	MaxBackups     int
+	MaxAgeDays     int
+	Compress       bool
+}
+
+// Open constructs a log output sink for stderr, stdout, or a bounded rotating file.
+func Open(output string, rotation RotationOptions) (Output, error) {
+	return openLogSink(output, rotation)
+}
+
+// WrapIfFile wraps a bounded file sink in the non-blocking resilient queue so
+// slow disks cannot stall callers. Stream sinks pass through unchanged.
+func WrapIfFile(out Output) Output {
+	if fileSink, ok := out.(*boundedFileSink); ok {
+		return newResilientSink(fileSink, nil)
+	}
+	return out
+}
+
+func openLogSink(output string, rotation RotationOptions) (Output, error) {
 	switch output {
 	case "stderr":
 		return &streamLogSink{writer: zapcore.Lock(os.Stderr)}, nil

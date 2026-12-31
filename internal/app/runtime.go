@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/nikonikowuw/Zhulong/internal/engine/nativelog"
+	"github.com/nikonikowuw/Zhulong/internal/platform/logsink"
 	"go.uber.org/zap"
 )
 
@@ -212,7 +213,7 @@ type lifecycleRuntime struct {
 	logger      *zap.Logger
 	config      Config
 	logLevel    zap.AtomicLevel
-	logPressure *logPressure
+	logPressure *logsink.Pressure
 	logSink     loggerOutput
 	levelReload *logLevelReloader
 	listen      func(string, string) (net.Listener, error)
@@ -261,7 +262,7 @@ type runtimeParams struct {
 	Logger      *zap.Logger
 	Config      Config
 	LogLevel    zap.AtomicLevel
-	LogPressure *logPressure
+	LogPressure *logsink.Pressure
 	LogSink     loggerOutput
 }
 

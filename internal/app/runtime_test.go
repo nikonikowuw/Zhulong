@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/engine/nativelog"
+	"github.com/nikonikowuw/Zhulong/internal/platform/logsink"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -1065,7 +1066,7 @@ func TestLogSinkDegradationIsReportedAndDoesNotAbortStartup(t *testing.T) {
 	if err := lifecycle.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if !containsString(lifecycle.degraded, "logging") {
+	if !slices.Contains(lifecycle.degraded, "logging") {
 		t.Fatalf("degraded = %v, want logging reported", lifecycle.degraded)
 	}
 	if err := lifecycle.Stop(context.Background()); err != nil {
@@ -1099,7 +1100,7 @@ func (b *lockedBuffer) String() string {
 func TestStorageWriteStatePressureIsAppliedAndReleasedOnce(t *testing.T) {
 	var logs lockedBuffer
 	level := zap.NewAtomicLevelAt(zapcore.DebugLevel)
-	pressure := newLogPressure(level)
+	pressure := logsink.NewPressure(level)
 	logger := zap.New(zapcore.NewCore(
 		zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig()),
 		zapcore.AddSync(&logs),

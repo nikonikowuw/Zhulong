@@ -1,4 +1,4 @@
-package app
+package logsink
 
 import (
 	"bytes"
@@ -13,8 +13,8 @@ import (
 )
 
 func TestOpenLogSinkRejectsUnboundedFileConfigurations(t *testing.T) {
-	valid := RotationConfig{Enabled: true, MaxSizeMB: 1, MaxBackups: 1, MaxTotalSizeMB: 2}
-	for name, rotation := range map[string]RotationConfig{
+	valid := RotationOptions{Enabled: true, MaxSizeMB: 1, MaxBackups: 1, MaxTotalSizeMB: 2}
+	for name, rotation := range map[string]RotationOptions{
 		"disabled":         {},
 		"missing size":     {Enabled: true, MaxBackups: 1, MaxTotalSizeMB: 1},
 		"missing count":    {Enabled: true, MaxSizeMB: 1, MaxTotalSizeMB: 2},
@@ -32,7 +32,7 @@ func TestOpenLogSinkRejectsUnboundedFileConfigurations(t *testing.T) {
 			t.Errorf("stream output %q rejected: %v", output, err)
 		}
 	}
-	compressed, err := openLogSink(filepath.Join(t.TempDir(), "compressed.log"), RotationConfig{
+	compressed, err := openLogSink(filepath.Join(t.TempDir(), "compressed.log"), RotationOptions{
 		Enabled: true, MaxSizeMB: 1, MaxBackups: 1, MaxTotalSizeMB: 2, Compress: true,
 	})
 	if err != nil {

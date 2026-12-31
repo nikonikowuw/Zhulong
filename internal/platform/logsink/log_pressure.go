@@ -1,4 +1,4 @@
-package app
+package logsink
 
 import (
 	"sync/atomic"
@@ -7,7 +7,7 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
-// logPressure raises the effective level while the media filesystem is in an
+// Pressure raises the effective level while the media filesystem is in an
 // emergency write stop.
 //
 // Log volume is the only thing the host can shed without losing evidence: during
@@ -20,17 +20,18 @@ import (
 // It is deliberately an enabler rather than an AtomicLevel mutation: raising the
 // configured level would have to be undone with a remembered previous value, and
 // a concurrent reload would make that memory wrong.
-type logPressure struct {
+type Pressure struct {
 	configured zap.AtomicLevel
 	active     atomic.Bool
 }
 
-func newLogPressure(configured zap.AtomicLevel) *logPressure {
-	return &logPressure{configured: configured}
+// NewPressure constructs a Pressure gate layered over configured.
+func NewPressure(configured zap.AtomicLevel) *Pressure {
+	return &Pressure{configured: configured}
 }
 
 // Enabled implements zapcore.LevelEnabler.
-func (p *logPressure) Enabled(level zapcore.Level) bool {
+func (p *Pressure) Enabled(level zapcore.Level) bool {
 	if p.active.Load() && level < zapcore.WarnLevel {
 		return false
 	}
@@ -39,11 +40,11 @@ func (p *logPressure) Enabled(level zapcore.Level) bool {
 
 // SetPressure reports whether the state changed, so callers can log the edge
 // once instead of every probe cycle.
-func (p *logPressure) SetPressure(active bool) bool {
+func (p *Pressure) SetPressure(active bool) bool {
 	return p.active.Swap(active) != active
 }
 
 // UnderPressure reports whether log volume is currently reduced.
-func (p *logPressure) UnderPressure() bool {
+func (p *Pressure) UnderPressure() bool {
 	return p.active.Load()
 }

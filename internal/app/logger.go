@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/platform/logsafe"
+	"github.com/nikonikowuw/Zhulong/internal/platform/logsink"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -18,16 +19,9 @@ const (
 )
 
 // LoggerSink is prepared from the application lifecycle, not from a constructor.
-type LoggerSink interface {
-	Prepare() error
-	Health() (error, uint64)
-	Close() error
-}
+type LoggerSink = logsink.Sink
 
-type loggerOutput interface {
-	zapcore.WriteSyncer
-	LoggerSink
-}
+type loggerOutput = logsink.Output
 
 type loggerProviderResult struct {
 	Logger *zap.Logger
@@ -35,7 +29,7 @@ type loggerProviderResult struct {
 	Sink   loggerOutput
 	// Pressure lets the storage gate shed log volume while the media filesystem
 	// is in an emergency write stop.
-	Pressure *logPressure
+	Pressure *logsink.Pressure
 }
 
 // builtLogger keeps the assembly result in one value so the exported constructors
@@ -43,7 +37,7 @@ type loggerProviderResult struct {
 type builtLogger struct {
 	logger   *zap.Logger
 	level    zap.AtomicLevel
-	pressure *logPressure
+	pressure *logsink.Pressure
 	sink     loggerOutput
 }
 
@@ -150,16 +144,21 @@ func buildLogger(config Config) (builtLogger, error) {
 		return builtLogger{}, fmt.Errorf("logging.format must be json or console; got %q", logging.Format)
 	}
 
-	sink, err := openLogSink(output, logging.Rotation)
+	sink, err := logsink.Open(output, logsink.RotationOptions{
+		Enabled:        logging.Rotation.Enabled,
+		MaxSizeMB:      logging.Rotation.MaxSizeMB,
+		MaxTotalSizeMB: logging.Rotation.MaxTotalSizeMB,
+		MaxBackups:     logging.Rotation.MaxBackups,
+		MaxAgeDays:     logging.Rotation.MaxAgeDays,
+		Compress:       logging.Rotation.Compress,
+	})
 	if err != nil {
 		return builtLogger{}, err
 	}
 	// Only the file destination can block the caller, so only it gets the
 	// non-blocking queue. stderr must stay synchronous: it is the fallback the
 	// queue itself degrades to, and a chain of buffers has no last resort.
-	if fileSink, isFile := sink.(*boundedFileSink); isFile {
-		sink = newResilientSink(fileSink, nil)
-	}
+	sink = logsink.WrapIfFile(sink)
 
 	encoderConfig := zapcore.EncoderConfig{
 		TimeKey:       "ts",
@@ -192,7 +191,7 @@ func buildLogger(config Config) (builtLogger, error) {
 	// wrapped by it: SanitizingCore.Check attaches only itself (so a Write can
 	// never bypass sanitization), which means a sampler placed *inside* the
 	// wrapper would never be consulted and would silently stop sampling.
-	pressure := newLogPressure(atomicLevel)
+	pressure := logsink.NewPressure(atomicLevel)
 	var core zapcore.Core = logsafe.NewSanitizingCore(zapcore.NewCore(encoder, sink, pressure))
 	if logging.Sampling.Enabled {
 		if logging.Sampling.Initial <= 0 || logging.Sampling.Thereafter <= 0 {

@@ -1,4 +1,4 @@
-package app
+package logsink
 
 import (
 	"compress/gzip"
