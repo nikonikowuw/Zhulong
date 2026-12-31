@@ -221,3 +221,41 @@ Optimized ChannelTaskDialog responsive layout (<1024px vertical stacking & visib
 ### Status
 
 [OK] **Completed**
+
+
+## Session 102: 宿主架构优化：显式装配、生命周期 stage 与 Attach 阶段
+<!-- trellis-session: v=2 fp=e9b4b1b53f6afe0a -->
+
+**Date**: 2026-12-31
+**Task**: 宿主架构优化：显式装配、生命周期 stage 与 Attach 阶段
+**Package**: backend
+**Branch**: `task/12-31-attach-phase`
+
+### Summary
+
+以三个子任务重构 internal/app：去除 Fx 改为显式装配、用 stage 列表替换 19 个 ready 布尔、把装配期 Set* 收敛为 one-shot Attach 并将保留期编排下沉回 record。行为、路由、schema 与 native ABI 不变。
+
+### Main Changes
+
+- 去除 Uber Fx，New(config) 单条直线装配，provider 拆分为 wiring_*.go
+- lifecycleRuntime 以 buildStages()/lifecycleStopOrder 为唯一真源，required 与 stopOnStartError 成为 stage 属性
+- camera/storage/record/recording/algorunner/task 的跨域 Set* 改为 Attach*（ErrNilDependency/ErrAlreadyAttached），固定协作者进入构造 Options
+- 记录保留期编排从 app 迁入 internal/record/storage_bridge.go，经 storage.AttachRetentionHooks 接入
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e765104` | refactor(app): replace Fx with explicit assembly |
+| `aa092f7` | refactor(app): model lifecycle as explicit stages |
+| `1b664a0` | refactor(app): attach cross-domain collaborators at assembly |
+
+### Testing
+
+- [OK] ZHULONG_INFERENCE_BACKEND=test_stub make check
+- [OK] ZHULONG_INFERENCE_BACKEND=test_stub make smoke
+- [OK] go test -race ./internal/{app,camera,recording,record,storage,task,algorunner}
+
+### Status
+
+[OK] **Completed**

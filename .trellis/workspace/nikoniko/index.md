@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 101
-- **Last Active**: 2026-11-22
+- **Total Sessions**: 102
+- **Last Active**: 2026-12-31
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~223 | Active |
+| `journal-3.md` | ~261 | Active |
 | `journal-2.md` | ~1954 | Archived |
 | `journal-1.md` | ~1980 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 102 | 2026-12-31 | 宿主架构优化：显式装配、生命周期 stage 与 Attach 阶段 | `e765104`, `aa092f7`, `1b664a0` | `task/12-31-attach-phase` |
 | 101 | 2026-11-22 | Optimize tasks ChannelTaskDialog UI & calibration UX | `b07ce90`, `bf3be81` | `dev` |
 | 100 | 2026-11-20 | Archive event clip recording task | `40306dd`, `9888307` | `dev` |
 | 99 | 2026-11-12 | Archive face-recognition CCTV optimization and 4 completed tasks | `d4e7d32`, `7c66dcc`, `8c57267`, `5c114de`, `3d069f0`, `77bf723` | `dev` |
