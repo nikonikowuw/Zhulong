@@ -6304,7 +6304,19 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/httputil.Response"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/httputil.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/network.ActionStatusResponse"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "403": {
@@ -6315,6 +6327,18 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/httputil.Response"
                         }
@@ -6419,6 +6443,18 @@ const docTemplate = `{
                             "$ref": "#/definitions/httputil.Response"
                         }
                     },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
                     "409": {
                         "description": "Conflict",
                         "schema": {
@@ -6442,7 +6478,7 @@ const docTemplate = `{
         },
         "/system/network/ping": {
             "post": {
-                "description": "Performs lightweight ICMP/TCP ping probe against gateway or IP address",
+                "description": "Performs lightweight ICMP ping probe against gateway or IP address",
                 "consumes": [
                     "application/json"
                 ],
@@ -6531,7 +6567,19 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/httputil.Response"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/httputil.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/network.ActionStatusResponse"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "403": {
@@ -6542,6 +6590,18 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/httputil.Response"
                         }
@@ -6557,7 +6617,7 @@ const docTemplate = `{
         },
         "/system/network/status": {
             "get": {
-                "description": "Returns active watchdog transaction state if a network trial is currently running",
+                "description": "Returns active watchdog transaction state if a network trial is currently running, or null when idle.",
                 "produces": [
                     "application/json"
                 ],
@@ -9862,6 +9922,14 @@ const docTemplate = `{
                 }
             }
         },
+        "network.ActionStatusResponse": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
         "network.ApplyResponse": {
             "type": "object",
             "properties": {
@@ -10018,7 +10086,7 @@ const docTemplate = `{
                     "$ref": "#/definitions/network.InterfaceConfig"
                 },
                 "status": {
-                    "description": "\"idle\", \"pending_confirm\", \"rolling_back\"",
+                    "description": "\"pending_confirm\", \"rolling_back\"",
                     "type": "string"
                 },
                 "targetUrl": {

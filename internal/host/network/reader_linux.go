@@ -80,7 +80,7 @@ func readLinuxInterface(name, gateway string, isDefaultGW bool, dnsServers []str
 	info := InterfaceInfo{
 		Name:        name,
 		Mode:        modeDHCP, // default unless a static configuration is detected
-		DNS:         dnsServers,
+		DNS:         append(make([]string, 0, len(dnsServers)), dnsServers...),
 		IPAddresses: make([]string, 0),
 		Gateway:     gateway,
 		IsDefaultGW: isDefaultGW,
@@ -177,6 +177,9 @@ func parseLinuxDefaultRoutes() map[string]linuxDefaultRoute {
 			}
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return result
+	}
 	return result
 }
 
@@ -193,7 +196,7 @@ func parseHexIP(hexStr string) string {
 	return fmt.Sprintf("%d.%d.%d.%d", decoded[3], decoded[2], decoded[1], decoded[0])
 }
 
-// parseLinuxResolvDNS parses nameservers from /etc/resolv.conf.
+// parseLinuxResolvDNS parses IPv4 nameservers from /etc/resolv.conf.
 func parseLinuxResolvDNS() []string {
 	dns := make([]string, 0)
 
@@ -203,15 +206,26 @@ func parseLinuxResolvDNS() []string {
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
+	return parseResolvDNSContent(bufio.NewScanner(f))
+}
+
+func parseResolvDNSContent(scanner *bufio.Scanner) []string {
+	dns := make([]string, 0)
 	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		fields := strings.Fields(line)
 		if len(fields) < 2 || fields[0] != "nameserver" {
 			continue
 		}
-		if net.ParseIP(fields[1]) != nil {
-			dns = append(dns, fields[1])
+		if ip := net.ParseIP(fields[1]); ip != nil && ip.To4() != nil {
+			dns = append(dns, ip.To4().String())
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return dns
 	}
 	return dns
 }
@@ -219,18 +233,75 @@ func parseLinuxResolvDNS() []string {
 // isStaticConfigured checks if systemd-networkd or NetworkManager configured this interface as static.
 func isStaticConfigured(iface string) bool {
 	networkdPath := filepath.Join("/etc/systemd/network", fmt.Sprintf("10-%s.network", iface))
-	if content, err := os.ReadFile(networkdPath); err == nil {
-		if strings.Contains(string(content), "Address=") && !strings.Contains(string(content), "DHCP=yes") {
-			return true
-		}
+	if content, err := os.ReadFile(networkdPath); err == nil && isSystemdNetworkStatic(string(content)) {
+		return true
 	}
 
 	nmPath := filepath.Join("/etc/NetworkManager/system-connections", fmt.Sprintf("%s.nmconnection", iface))
-	if content, err := os.ReadFile(nmPath); err == nil {
-		if strings.Contains(string(content), "method=manual") {
+	if content, err := os.ReadFile(nmPath); err == nil && isNMConnectionStatic(string(content)) {
+		return true
+	}
+
+	return false
+}
+
+func isSystemdNetworkStatic(content string) bool {
+	section := ""
+	hasAddress := false
+	hasDHCP := false
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			continue
+		}
+		if section != "network" {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.ToLower(strings.TrimSpace(key))
+		val = strings.ToLower(strings.TrimSpace(val))
+		switch key {
+		case "address":
+			if val != "" {
+				hasAddress = true
+			}
+		case "dhcp":
+			if val == "yes" || val == "ipv4" || val == "true" || val == "1" {
+				hasDHCP = true
+			}
+		}
+	}
+	return hasAddress && !hasDHCP
+}
+
+func isNMConnectionStatic(content string) bool {
+	section := ""
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			continue
+		}
+		if section != "ipv4" {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(key)) == "method" && strings.ToLower(strings.TrimSpace(val)) == "manual" {
 			return true
 		}
 	}
-
 	return false
 }

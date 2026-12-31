@@ -2,8 +2,11 @@ package network
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,8 +32,12 @@ type NetworkService struct {
 	watchdog           *WatchdogManager
 	logger             *zap.Logger
 	publicPort         string
+	urlScheme          string
 	mu                 sync.Mutex
 	cancelPendingApply context.CancelFunc
+	pendingTxID        string
+	applyPending       bool
+	applyWG            sync.WaitGroup
 }
 
 // NewNetworkService creates a new NetworkService.
@@ -51,7 +58,28 @@ func NewNetworkService(
 		watchdog:   watchdog,
 		logger:     logger,
 		publicPort: publicPort,
+		urlScheme:  "http",
 	}
+}
+
+// SetTLSEnabled switches the scheme emitted in confirmation URLs between http and https.
+func (s *NetworkService) SetTLSEnabled(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if enabled {
+		s.urlScheme = "https"
+	} else {
+		s.urlScheme = "http"
+	}
+}
+
+func (s *NetworkService) getURLScheme() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.urlScheme == "" {
+		return "http"
+	}
+	return s.urlScheme
 }
 
 func errNetworkPermissionDenied() error {
@@ -59,6 +87,15 @@ func errNetworkPermissionDenied() error {
 		apperr.KindPermissionDenied,
 		"SYSTEM_NETWORK_PERMISSION_DENIED",
 		"Insufficient permissions: CAP_NET_ADMIN or root required",
+		nil,
+	)
+}
+
+func errApplyInProgress() error {
+	return apperr.New(
+		apperr.KindConflict,
+		"APPLY_IN_PROGRESS",
+		"Network configuration is still being applied",
 		nil,
 	)
 }
@@ -160,9 +197,16 @@ func (s *NetworkService) ApplyConfig(
 	}
 
 	if cfg.Mode == modeStatic {
-		if err := validateStaticConfig(cfg); err != nil {
+		canonical, err := validateAndCanonicalizeStaticConfig(cfg)
+		if err != nil {
 			return nil, err
 		}
+		cfg = canonical
+	} else {
+		cfg.IPAddress = ""
+		cfg.SubnetMask = ""
+		cfg.Gateway = ""
+		cfg.DNS = make([]string, 0)
 	}
 
 	// Fetch existing interfaces for constraints and rollback backup.
@@ -211,7 +255,8 @@ func (s *NetworkService) ApplyConfig(
 	}
 
 	txID := fmt.Sprintf("tx_%d_%s", time.Now().Unix(), txSuffix)
-	targetURL := computeTargetURL(
+	targetURL := computeTargetURLWithScheme(
+		s.getURLScheme(),
 		cfg,
 		currentHost,
 		s.publicPort,
@@ -227,11 +272,19 @@ func (s *NetworkService) ApplyConfig(
 		RollbackCfg:   buildRollbackConfig(*currentTarget),
 	}
 
+	// Lock s.mu across BeginTransaction and scheduleApply so a concurrent Confirm
+	// cannot observe the transaction before applyPending is set.
+	s.mu.Lock()
 	if err := s.watchdog.BeginTransaction(txState); err != nil {
+		s.mu.Unlock()
+		var appErr *apperr.Error
+		if errors.As(err, &appErr) && appErr.Kind == apperr.KindConflict {
+			return nil, err
+		}
 		return nil, fmt.Errorf("begin watchdog transaction: %w", err)
 	}
-
-	s.scheduleApply(iface, cfg)
+	s.scheduleApplyLocked(txID, iface, cfg)
+	s.mu.Unlock()
 
 	return &ApplyResponse{
 		TransactionID: txID,
@@ -241,19 +294,30 @@ func (s *NetworkService) ApplyConfig(
 	}, nil
 }
 
-// scheduleApply runs the reconfiguration after the HTTP response has been written,
-// cancelling any previously scheduled apply.
-func (s *NetworkService) scheduleApply(iface string, cfg InterfaceConfig) {
-	s.mu.Lock()
+// scheduleApplyLocked runs the reconfiguration after the HTTP response has been written.
+// Callers must hold s.mu.
+func (s *NetworkService) scheduleApplyLocked(txID, iface string, cfg InterfaceConfig) {
 	if s.cancelPendingApply != nil {
 		s.cancelPendingApply()
 	}
 	applyCtx, cancel := context.WithTimeout(context.Background(), applyTimeout)
 	s.cancelPendingApply = cancel
-	s.mu.Unlock()
+	s.pendingTxID = txID
+	s.applyPending = true
+	s.applyWG.Add(1)
 
 	go func() {
-		defer cancel()
+		defer s.applyWG.Done()
+		defer func() {
+			cancel()
+			s.mu.Lock()
+			if s.pendingTxID == txID {
+				s.applyPending = false
+				s.pendingTxID = ""
+				s.cancelPendingApply = nil
+			}
+			s.mu.Unlock()
+		}()
 
 		timer := time.NewTimer(applyDelay)
 		defer timer.Stop()
@@ -262,21 +326,39 @@ func (s *NetworkService) scheduleApply(iface string, cfg InterfaceConfig) {
 		case <-timer.C:
 		case <-applyCtx.Done():
 			s.logger.Info("Delayed network reconfiguration cancelled before execution",
+				zap.String("tx_id", txID),
 				zap.String("interface", iface))
 			return
 		}
 
+		if applyCtx.Err() != nil {
+			return
+		}
+
 		s.logger.Info("Applying delayed network reconfiguration...",
+			zap.String("tx_id", txID),
 			zap.String("interface", iface),
 			zap.String("mode", cfg.Mode))
 
 		if err := s.provider.ApplyInterfaceConfig(applyCtx, iface, cfg); err != nil {
+			if applyCtx.Err() != nil {
+				s.logger.Info("Delayed network reconfiguration cancelled during execution",
+					zap.String("tx_id", txID),
+					zap.String("interface", iface),
+					zap.Error(err))
+				return
+			}
+
 			s.logger.Error("Delayed network apply failed, rolling back immediately",
+				zap.String("tx_id", txID),
 				zap.String("interface", iface),
 				zap.Error(err))
 
-			if rbErr := s.watchdog.RollbackTransaction(context.Background()); rbErr != nil {
+			rbCtx, rbCancel := context.WithTimeout(context.Background(), rollbackTimeout)
+			defer rbCancel()
+			if rbErr := s.watchdog.RollbackTransactionByID(rbCtx, txID); rbErr != nil {
 				s.logger.Error("Immediate rollback after apply failure also failed; host may be unreachable",
+					zap.String("tx_id", txID),
 					zap.String("interface", iface),
 					zap.Error(rbErr))
 			}
@@ -284,15 +366,27 @@ func (s *NetworkService) scheduleApply(iface string, cfg InterfaceConfig) {
 	}()
 }
 
-// Stop cancels any pending asynchronous operations and disarms the watchdog timer.
-func (s *NetworkService) Stop(ctx context.Context) error {
+// cancelAndWaitPendingApply cancels the pending apply matching txID (or any when txID == "")
+// and waits for the goroutine to exit without holding s.mu.
+func (s *NetworkService) cancelAndWaitPendingApply(txID string) {
 	s.mu.Lock()
-	if s.cancelPendingApply != nil {
+	if (txID == "" || s.pendingTxID == txID) && s.cancelPendingApply != nil {
 		s.cancelPendingApply()
-		s.cancelPendingApply = nil
 	}
 	s.mu.Unlock()
 
+	s.applyWG.Wait()
+}
+
+func (s *NetworkService) isApplyPending(txID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.applyPending && s.pendingTxID == txID
+}
+
+// Stop cancels any pending asynchronous operations, waits for them to finish, and disarms the watchdog timer.
+func (s *NetworkService) Stop(ctx context.Context) error {
+	s.cancelAndWaitPendingApply("")
 	s.watchdog.Stop()
 	return nil
 }
@@ -302,20 +396,61 @@ func (s *NetworkService) HasPermission() bool {
 	return s.provider.HasPermission()
 }
 
-// Confirm solidifies the trial network configuration.
+// Confirm solidifies the trial network configuration after verifying the confirmation token.
 func (s *NetworkService) Confirm(ctx context.Context, token string) error {
 	if !s.provider.HasPermission() {
 		return errNetworkPermissionDenied()
 	}
+	txID, err := s.watchdog.ValidatePendingToken(token)
+	if err != nil {
+		return err
+	}
+	if s.isApplyPending(txID) {
+		return errApplyInProgress()
+	}
 	return s.watchdog.ConfirmTransaction(token)
 }
 
-// Rollback immediately restores the prior configuration.
+// ConfirmBySession solidifies the active trial configuration for an already-authenticated session.
+func (s *NetworkService) ConfirmBySession(ctx context.Context) error {
+	if !s.provider.HasPermission() {
+		return errNetworkPermissionDenied()
+	}
+	txID, err := s.watchdog.ActiveTransactionID()
+	if err != nil {
+		return err
+	}
+	if s.isApplyPending(txID) {
+		return errApplyInProgress()
+	}
+	return s.watchdog.ConfirmTransactionByID(txID)
+}
+
+// Rollback verifies the confirmation token, cancels any pending delayed apply, and restores the prior configuration.
 func (s *NetworkService) Rollback(ctx context.Context, token string) error {
 	if !s.provider.HasPermission() {
 		return errNetworkPermissionDenied()
 	}
-	return s.watchdog.RollbackTransaction(ctx)
+	txID, err := s.watchdog.ValidatePendingToken(token)
+	if err != nil {
+		return err
+	}
+	s.cancelAndWaitPendingApply(txID)
+	return s.watchdog.RollbackTransactionWithToken(ctx, token)
+}
+
+// RollbackBySession cancels any pending delayed apply and restores the prior configuration
+// for an already-authenticated session.
+func (s *NetworkService) RollbackBySession(ctx context.Context) error {
+	if !s.provider.HasPermission() {
+		return errNetworkPermissionDenied()
+	}
+	txID, err := s.watchdog.ActiveTransactionID()
+	if err != nil {
+		return err
+	}
+	s.cancelAndWaitPendingApply(txID)
+	return s.watchdog.RollbackTransactionByID(ctx, txID)
 }
 
 // Ping checks reachability of a target host or IP.
@@ -337,11 +472,17 @@ func (s *NetworkService) ResetNetwork(ctx context.Context) error {
 		return fmt.Errorf("no physical network interfaces found")
 	}
 
+	// Abort any in-flight delayed apply before resetting interfaces so it cannot race the recovery.
+	s.cancelAndWaitPendingApply("")
+
 	primary := pickPrimaryInterface(ifaces)
 	s.logger.Warn("Executing emergency network reset", zap.String("primary_interface", primary))
 	if err := s.provider.ResetInterfaceToMaintenance(ctx, primary); err != nil {
 		return fmt.Errorf("reset primary interface %s: %w", primary, err)
 	}
+
+	// Clear any pending watchdog transaction so the next boot does not undo the emergency reset.
+	s.watchdog.ResetClearTransaction()
 
 	// Secondary interfaces are restored to DHCP. A failure here must not abort the recovery,
 	// because the primary interface is already on the maintenance address.
@@ -382,25 +523,38 @@ func (s *NetworkService) GetTransactionStatus() *TransactionState {
 
 // buildRollbackConfig captures the current interface state as the configuration to restore.
 func buildRollbackConfig(current InterfaceInfo) InterfaceConfig {
-	dns := current.DNS
-	if dns == nil {
-		dns = make([]string, 0)
+	dns := make([]string, 0, len(current.DNS))
+	for _, entry := range cleanDNSList(current.DNS) {
+		if ip := parseIPv4(entry); ip != nil {
+			dns = append(dns, ip.String())
+		}
 	}
 
 	cfg := InterfaceConfig{
 		Mode:       current.Mode,
-		Gateway:    current.Gateway,
+		Gateway:    strings.TrimSpace(current.Gateway),
 		DNS:        dns,
 		SetDefault: current.IsDefaultGW,
 	}
 
 	if len(current.IPAddresses) == 0 {
+		if cfg.Mode == modeStatic {
+			// A static interface without an IPv4 CIDR cannot be re-applied as static;
+			// fall back to DHCP so rollback remains executable.
+			cfg.Mode = modeDHCP
+			cfg.Gateway = ""
+			cfg.DNS = make([]string, 0)
+		}
 		return cfg
 	}
 
 	if ip, mask, err := ParseCIDRToIPAndMask(current.IPAddresses[0]); err == nil {
 		cfg.IPAddress = ip
 		cfg.SubnetMask = mask
+	} else if cfg.Mode == modeStatic {
+		cfg.Mode = modeDHCP
+		cfg.Gateway = ""
+		cfg.DNS = make([]string, 0)
 	}
 	return cfg
 }
@@ -411,27 +565,32 @@ func isValidMode(mode string) bool {
 }
 
 func validateStaticConfig(cfg InterfaceConfig) error {
+	_, err := validateAndCanonicalizeStaticConfig(cfg)
+	return err
+}
+
+func validateAndCanonicalizeStaticConfig(cfg InterfaceConfig) (InterfaceConfig, error) {
 	ip := parseIPv4(cfg.IPAddress)
 	if ip == nil {
-		return apperr.New(
+		return InterfaceConfig{}, apperr.New(
 			apperr.KindInvalid,
 			"INVALID_IP_ADDRESS",
 			"A valid IPv4 address is required",
 			nil,
 		)
 	}
-	if ip.IsLoopback() || ip.IsMulticast() {
-		return apperr.New(
+	if ip.IsLoopback() || ip.IsMulticast() || ip.IsUnspecified() || ip.Equal(net.IPv4bcast) {
+		return InterfaceConfig{}, apperr.New(
 			apperr.KindInvalid,
 			"INVALID_IP_ADDRESS",
-			"Loopback and multicast addresses are not allowed",
+			"Loopback, multicast, unspecified, and broadcast addresses are not allowed",
 			nil,
 		)
 	}
 
-	maskIP := parseIPv4(cfg.SubnetMask)
-	if maskIP == nil {
-		return apperr.New(
+	_, mask, _, err := parseIPv4AndMask(cfg.IPAddress, cfg.SubnetMask)
+	if err != nil {
+		return InterfaceConfig{}, apperr.New(
 			apperr.KindInvalid,
 			"INVALID_SUBNET_MASK",
 			"A valid IPv4 subnet mask is required",
@@ -439,26 +598,15 @@ func validateStaticConfig(cfg InterfaceConfig) error {
 		)
 	}
 
-	mask := net.IPv4Mask(
-		maskIP[0],
-		maskIP[1],
-		maskIP[2],
-		maskIP[3],
-	)
-	ones, bits := mask.Size()
-	if bits != 32 || ones == 0 {
-		return apperr.New(
-			apperr.KindInvalid,
-			"INVALID_SUBNET_MASK",
-			"Invalid IPv4 subnet mask",
-			nil,
-		)
-	}
+	canonical := cfg
+	canonical.IPAddress = ip.String()
+	canonical.SubnetMask = fmt.Sprintf("%d.%d.%d.%d", mask[0], mask[1], mask[2], mask[3])
+	canonical.Gateway = ""
 
-	if strings.TrimSpace(cfg.Gateway) != "" {
-		gwIP := parseIPv4(cfg.Gateway)
+	if trimmedGW := strings.TrimSpace(cfg.Gateway); trimmedGW != "" {
+		gwIP := parseIPv4(trimmedGW)
 		if gwIP == nil {
-			return apperr.New(
+			return InterfaceConfig{}, apperr.New(
 				apperr.KindInvalid,
 				"INVALID_GATEWAY",
 				"Gateway must be a valid IPv4 address",
@@ -468,55 +616,121 @@ func validateStaticConfig(cfg InterfaceConfig) error {
 
 		ipNet := net.IPNet{IP: ip.Mask(mask), Mask: mask}
 		if !ipNet.Contains(gwIP) {
-			return apperr.New(
+			return InterfaceConfig{}, apperr.New(
 				apperr.KindInvalid,
 				"GATEWAY_OUT_OF_SUBNET",
-				fmt.Sprintf("Gateway %s does not belong to subnet %s", cfg.Gateway, ipNet.String()),
+				fmt.Sprintf("Gateway %s does not belong to subnet %s", gwIP.String(), ipNet.String()),
 				nil,
 			)
 		}
+		canonical.Gateway = gwIP.String()
 	}
 
-	for _, dns := range cfg.DNS {
-		if strings.TrimSpace(dns) == "" {
-			continue
-		}
-		if parseIPv4(dns) == nil {
-			return apperr.New(
+	canonicalDNS := make([]string, 0, len(cfg.DNS))
+	for _, dns := range cleanDNSList(cfg.DNS) {
+		dnsIP := parseIPv4(dns)
+		if dnsIP == nil {
+			return InterfaceConfig{}, apperr.New(
 				apperr.KindInvalid,
 				"INVALID_DNS",
 				fmt.Sprintf("Invalid DNS IPv4 address %q", dns),
 				nil,
 			)
 		}
+		canonicalDNS = append(canonicalDNS, dnsIP.String())
 	}
+	canonical.DNS = canonicalDNS
 
-	return nil
+	return canonical, nil
 }
 
-// computeTargetURL builds the URL the operator must open to confirm the trial configuration.
-// The port of the incoming request wins; defaultPort covers requests that carry none.
+// computeTargetURL builds the http URL the operator must open to confirm the trial configuration.
 func computeTargetURL(cfg InterfaceConfig, currentHost, defaultPort, token string) string {
-	cleanHost := strings.TrimSpace(currentHost)
-
-	port := defaultPort
-	if _, requestPort, err := net.SplitHostPort(cleanHost); err == nil {
-		port = requestPort
-	}
-
-	switch {
-	case cfg.Mode == modeStatic && cfg.IPAddress != "":
-		return settingsURL(hostWithPort(cfg.IPAddress, port), token)
-	case cleanHost != "":
-		// The request host already carries its own port when it is not the scheme default.
-		return settingsURL(cleanHost, token)
-	default:
-		return settingsURL(hostWithPort("127.0.0.1", port), token)
-	}
+	return computeTargetURLWithScheme("http", cfg, currentHost, defaultPort, token)
 }
 
-func settingsURL(host, token string) string {
-	return fmt.Sprintf("http://%s/#settings?token=%s", host, token)
+// computeTargetURLWithScheme builds the confirmation URL using the active scheme (http or https).
+// The port of the incoming request wins; defaultPort covers requests that carry none.
+func computeTargetURLWithScheme(scheme string, cfg InterfaceConfig, currentHost, defaultPort, token string) string {
+	if scheme != "https" {
+		scheme = "http"
+	}
+
+	reqHost, reqPort, hasValidHost := parseRequestHost(currentHost)
+	port := defaultPort
+	if reqPort != "" {
+		port = reqPort
+	}
+
+	targetHost := "127.0.0.1"
+	switch {
+	case cfg.Mode == modeStatic && strings.TrimSpace(cfg.IPAddress) != "":
+		targetHost = strings.TrimSpace(cfg.IPAddress)
+	case hasValidHost:
+		targetHost = reqHost
+	}
+
+	return settingsURL(scheme, hostWithPort(targetHost, port), token)
+}
+
+// parseRequestHost validates an HTTP Host header strictly as an IP literal or hostname
+// with an optional numeric port in 1..65535 so untrusted headers cannot inject URL components.
+func parseRequestHost(raw string) (host, port string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false
+	}
+
+	if strings.ContainsAny(trimmed, "/\\@?# \t\r\n") {
+		return "", "", false
+	}
+
+	candidateHost := trimmed
+	if h, p, err := net.SplitHostPort(trimmed); err == nil {
+		portNum, convErr := strconv.Atoi(p)
+		if convErr != nil || portNum < 1 || portNum > 65535 {
+			return "", "", false
+		}
+		candidateHost = h
+		port = strconv.Itoa(portNum)
+	} else {
+		// Unbracketed IPv6 literal without port.
+		if ip := net.ParseIP(trimmed); ip != nil {
+			return ip.String(), "", true
+		}
+		// Bracketed IPv6 literal without port, e.g. "[::1]".
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			inner := trimmed[1 : len(trimmed)-1]
+			if ip := net.ParseIP(inner); ip != nil {
+				return ip.String(), "", true
+			}
+			return "", "", false
+		}
+		if strings.Contains(trimmed, ":") {
+			return "", "", false
+		}
+	}
+
+	if ip := net.ParseIP(candidateHost); ip != nil {
+		return ip.String(), port, true
+	}
+	if isValidPingHostname(candidateHost) || strings.EqualFold(candidateHost, "localhost") {
+		return candidateHost, port, true
+	}
+	return "", "", false
+}
+
+func settingsURL(scheme, host, token string) string {
+	query := url.Values{}
+	query.Set("confirm_token", token)
+	u := url.URL{
+		Scheme:   scheme,
+		Host:     host,
+		Path:     "/",
+		RawQuery: query.Encode(),
+		Fragment: "settings",
+	}
+	return u.String()
 }
 
 // portOf extracts the port from a host:port listen address, returning "" when absent.
@@ -528,12 +742,17 @@ func portOf(address string) string {
 	return port
 }
 
-// hostWithPort joins host and port, omitting the separator when no port is known.
+// hostWithPort joins host and port safely (handling IPv6 literals via net.JoinHostPort).
 func hostWithPort(host, port string) string {
+	cleanHost := strings.TrimSpace(host)
+	cleanHost = strings.TrimPrefix(strings.TrimSuffix(cleanHost, "]"), "[")
 	if port == "" {
-		return host
+		if ip := net.ParseIP(cleanHost); ip != nil && ip.To4() == nil {
+			return "[" + cleanHost + "]"
+		}
+		return cleanHost
 	}
-	return host + ":" + port
+	return net.JoinHostPort(cleanHost, port)
 }
 
 // parseIPv4 returns the 4-byte form of value, or nil when value is not a valid IPv4 literal.

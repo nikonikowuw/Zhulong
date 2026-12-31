@@ -1,13 +1,13 @@
 package network
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"go.uber.org/zap"
 )
@@ -19,6 +19,7 @@ const (
 
 // SystemdNetworkdProvider manages network configuration through systemd-networkd (.network files).
 type SystemdNetworkdProvider struct {
+	mu         sync.Mutex
 	networkDir string
 	logger     *zap.Logger
 }
@@ -60,7 +61,10 @@ func (p *SystemdNetworkdProvider) ApplyInterfaceConfig(ctx context.Context, ifac
 		return err
 	}
 
-	filePath := p.networkFilePath(iface)
+	filePath, err := p.networkFilePath(iface)
+	if err != nil {
+		return err
+	}
 	if err := p.writeNetworkFile(filePath, content); err != nil {
 		return err
 	}
@@ -76,7 +80,14 @@ func (p *SystemdNetworkdProvider) ApplyInterfaceConfig(ctx context.Context, ifac
 }
 
 func (p *SystemdNetworkdProvider) ResetInterfaceToMaintenance(ctx context.Context, iface string) error {
-	filePath := p.networkFilePath(iface)
+	if err := validateInterfaceName(iface); err != nil {
+		return err
+	}
+
+	filePath, err := p.networkFilePath(iface)
+	if err != nil {
+		return err
+	}
 	content := fmt.Sprintf("[Match]\nName=%s\n\n[Network]\nAddress=%s\n", iface, maintenanceIPWithPrefix)
 
 	if err := p.writeNetworkFile(filePath, content); err != nil {
@@ -92,31 +103,33 @@ func (p *SystemdNetworkdProvider) ResetInterfaceToMaintenance(ctx context.Contex
 	return nil
 }
 
-func (p *SystemdNetworkdProvider) networkFilePath(iface string) string {
-	return filepath.Join(p.networkDir, fmt.Sprintf("10-%s.network", iface))
+func (p *SystemdNetworkdProvider) networkFilePath(iface string) (string, error) {
+	if err := validateInterfaceName(iface); err != nil {
+		return "", err
+	}
+
+	cleanDir := filepath.Clean(p.networkDir)
+	target := filepath.Join(cleanDir, fmt.Sprintf("10-%s.network", iface))
+	rel, err := filepath.Rel(cleanDir, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("resolved network file path %q escapes %q", target, cleanDir)
+	}
+	return target, nil
 }
 
 // writeNetworkFile atomically replaces a .network file so that networkd never reads a partial file.
 func (p *SystemdNetworkdProvider) writeNetworkFile(filePath, content string) error {
-	if err := os.MkdirAll(p.networkDir, 0o755); err != nil {
-		return fmt.Errorf("ensure %s directory: %w", p.networkDir, err)
-	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 
-	tmpFile := filePath + ".tmp"
-	if err := writeFileSynced(tmpFile, []byte(content), 0o644); err != nil {
-		discardTempFile(p.logger, tmpFile)
+	if err := writeFileAtomic(filePath, []byte(content), 0o644, 0o755, p.logger); err != nil {
 		return fmt.Errorf("write network configuration file %s: %w", filePath, err)
-	}
-
-	if err := os.Rename(tmpFile, filePath); err != nil {
-		discardTempFile(p.logger, tmpFile)
-		return fmt.Errorf("commit network configuration file %s: %w", filePath, err)
 	}
 	return nil
 }
 
 func (p *SystemdNetworkdProvider) reloadNetworkd(ctx context.Context, iface string) error {
-	var stderr bytes.Buffer
+	stderr := newLimitedBuffer(maxCommandOutputBytes)
 
 	reconfigure := exec.CommandContext(
 		ctx,
@@ -124,14 +137,19 @@ func (p *SystemdNetworkdProvider) reloadNetworkd(ctx context.Context, iface stri
 		"reconfigure",
 		iface,
 	)
-	reconfigure.Stderr = &stderr
+	reconfigure.Stderr = stderr
 	if err := reconfigure.Run(); err == nil {
 		return nil
+	} else {
+		p.logger.Warn("networkctl reconfigure failed, falling back to reload",
+			zap.String("interface", iface),
+			zap.Error(err),
+			zap.String("stderr", stderr.String()))
 	}
 
 	stderr.Reset()
 	reload := exec.CommandContext(ctx, "networkctl", "reload")
-	reload.Stderr = &stderr
+	reload.Stderr = stderr
 	if err := reload.Run(); err != nil {
 		return fmt.Errorf("networkctl reload failed: %w, stderr: %s", err, stderr.String())
 	}
@@ -140,6 +158,10 @@ func (p *SystemdNetworkdProvider) reloadNetworkd(ctx context.Context, iface stri
 
 // buildNetworkFileContent renders the .network file body for the requested configuration.
 func buildNetworkFileContent(iface string, cfg InterfaceConfig) (string, error) {
+	if err := validateInterfaceName(iface); err != nil {
+		return "", err
+	}
+
 	var content strings.Builder
 	fmt.Fprintf(&content, "[Match]\nName=%s\n\n[Network]\n", iface)
 
@@ -151,13 +173,19 @@ func buildNetworkFileContent(iface string, cfg InterfaceConfig) (string, error) 
 		}
 		fmt.Fprintf(&content, "Address=%s\n", cidr)
 
-		if cfg.SetDefault && cfg.Gateway != "" {
-			fmt.Fprintf(&content, "Gateway=%s\n", cfg.Gateway)
-		}
-		for _, dns := range cfg.DNS {
-			if trimmed := strings.TrimSpace(dns); trimmed != "" {
-				fmt.Fprintf(&content, "DNS=%s\n", trimmed)
+		if cfg.SetDefault && strings.TrimSpace(cfg.Gateway) != "" {
+			gwIP := parseIPv4(cfg.Gateway)
+			if gwIP == nil {
+				return "", fmt.Errorf("invalid IPv4 gateway: %q", cfg.Gateway)
 			}
+			fmt.Fprintf(&content, "Gateway=%s\n", gwIP.String())
+		}
+		for _, dns := range cleanDNSList(cfg.DNS) {
+			dnsIP := parseIPv4(dns)
+			if dnsIP == nil {
+				return "", fmt.Errorf("invalid IPv4 DNS address: %q", dns)
+			}
+			fmt.Fprintf(&content, "DNS=%s\n", dnsIP.String())
 		}
 	case modeDHCP:
 		content.WriteString("DHCP=yes\n")

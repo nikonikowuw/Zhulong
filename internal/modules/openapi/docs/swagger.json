@@ -6297,7 +6297,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/httputil.Response"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/httputil.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/network.ActionStatusResponse"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "403": {
@@ -6308,6 +6320,18 @@
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/httputil.Response"
                         }
@@ -6412,6 +6436,18 @@
                             "$ref": "#/definitions/httputil.Response"
                         }
                     },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
                     "409": {
                         "description": "Conflict",
                         "schema": {
@@ -6435,7 +6471,7 @@
         },
         "/system/network/ping": {
             "post": {
-                "description": "Performs lightweight ICMP/TCP ping probe against gateway or IP address",
+                "description": "Performs lightweight ICMP ping probe against gateway or IP address",
                 "consumes": [
                     "application/json"
                 ],
@@ -6524,7 +6560,19 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/httputil.Response"
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/httputil.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/network.ActionStatusResponse"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     },
                     "403": {
@@ -6535,6 +6583,18 @@
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/httputil.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/httputil.Response"
                         }
@@ -6550,7 +6610,7 @@
         },
         "/system/network/status": {
             "get": {
-                "description": "Returns active watchdog transaction state if a network trial is currently running",
+                "description": "Returns active watchdog transaction state if a network trial is currently running, or null when idle.",
                 "produces": [
                     "application/json"
                 ],
@@ -9855,6 +9915,14 @@
                 }
             }
         },
+        "network.ActionStatusResponse": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
         "network.ApplyResponse": {
             "type": "object",
             "properties": {
@@ -10011,7 +10079,7 @@
                     "$ref": "#/definitions/network.InterfaceConfig"
                 },
                 "status": {
-                    "description": "\"idle\", \"pending_confirm\", \"rolling_back\"",
+                    "description": "\"pending_confirm\", \"rolling_back\"",
                     "type": "string"
                 },
                 "targetUrl": {

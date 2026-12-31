@@ -1,8 +1,9 @@
 package network
 
 import (
-	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"os/exec"
 	"regexp"
@@ -14,12 +15,35 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 )
 
-const pingProbeTimeout = 2 * time.Second
+const (
+	// Worst-case `ping -c 2 -W 1` takes ~3s (1s timeout + 1s interval + 1s timeout).
+	pingProbeTimeout = 4 * time.Second
+	maxHostnameLen   = 253
+)
 
 var (
-	rttRegex      = regexp.MustCompile(`(?:rtt|round-trip)[^=]*=\s*[\d.]+/([\d.]+)/`)
-	hostnameRegex = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$`)
+	rttRegex       = regexp.MustCompile(`(?:rtt|round-trip)[^=]*=\s*[\d.]+/([\d.]+)/`)
+	hostLabelRegex = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+	allDigitsRegex = regexp.MustCompile(`^[0-9]+$`)
 )
+
+func isValidPingHostname(host string) bool {
+	if len(host) == 0 || len(host) > maxHostnameLen || strings.Contains(host, "..") {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	allNumeric := true
+	for _, label := range labels {
+		if !hostLabelRegex.MatchString(label) {
+			return false
+		}
+		if !allDigitsRegex.MatchString(label) {
+			allNumeric = false
+		}
+	}
+	// Reject malformed dotted-numeric literals like "192.168.1.999".
+	return !allNumeric
+}
 
 // PingProbe performs a lightweight reachability test to the specified target.
 func PingProbe(ctx context.Context, target string) (*PingResponse, error) {
@@ -43,9 +67,9 @@ func PingProbe(ctx context.Context, target string) (*PingResponse, error) {
 		)
 	}
 
-	// Accept an IP literal or a plain hostname; anything else could reach the shell as an argument.
+	// Accept an IP literal or a plain hostname so untrusted input cannot become a CLI option.
 	isIP := net.ParseIP(cleanTarget) != nil
-	isHostname := hostnameRegex.MatchString(cleanTarget)
+	isHostname := isValidPingHostname(cleanTarget)
 	if !isIP && !isHostname {
 		return nil, apperr.New(
 			apperr.KindInvalid,
@@ -64,12 +88,18 @@ func PingProbe(ctx context.Context, target string) (*PingResponse, error) {
 	}
 
 	start := time.Now()
-	var stdout bytes.Buffer
+	stdout := newLimitedBuffer(maxCommandOutputBytes)
 	cmd := exec.CommandContext(probeCtx, "ping", args...)
-	cmd.Stdout = &stdout
+	cmd.Stdout = stdout
 
-	// A non-zero exit code means "unreachable", which is a valid probe result rather than a failure.
+	// A non-zero exit code from ping means "unreachable"; surface cancellation or missing binary.
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, fmt.Errorf("ping binary not found: %w", err)
+		}
 		return &PingResponse{Reachable: false, RTTMs: 0}, nil
 	}
 

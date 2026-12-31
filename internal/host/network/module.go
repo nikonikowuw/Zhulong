@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/gin-gonic/gin"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httpmiddleware"
 	"go.uber.org/zap"
 )
 
@@ -43,6 +44,14 @@ type Options struct {
 	CustomScript string
 	// HTTPAddress is the host listen address, e.g. "127.0.0.1:8000". Only its port is used.
 	HTTPAddress string
+	// TLSEnabled selects https:// when building confirmation URLs.
+	TLSEnabled bool
+	// SessionValidator reports whether a request on the public confirm/rollback routes
+	// carries a valid authenticated session cookie.
+	SessionValidator SessionValidator
+	// PublicRateLimiter optionally overrides the default per-IP rate limiter on public
+	// confirm/rollback routes.
+	PublicRateLimiter gin.HandlerFunc
 }
 
 // NetworkComponents bundles all instantiated network services and adapters.
@@ -73,7 +82,19 @@ func NewNetworkComponents(opts Options, logger *zap.Logger) NetworkComponents {
 		portOf(opts.HTTPAddress),
 		logger,
 	)
+	service.SetTLSEnabled(opts.TLSEnabled)
 	handler := NewHandler(service)
+	handler.setSessionValidator(opts.SessionValidator)
+	if opts.PublicRateLimiter != nil {
+		handler.setPublicRateLimiter(opts.PublicRateLimiter)
+	} else {
+		limiter := httpmiddleware.NewIPRateLimiter(httpmiddleware.RateLimitConfig{
+			PerMinute: 30,
+			Burst:     10,
+			LogScope:  "network public",
+		})
+		handler.setPublicRateLimiter(httpmiddleware.RateLimit(limiter, logger))
+	}
 	lifecycle := &networkLifecycleImpl{
 		service:  service,
 		provider: provider,

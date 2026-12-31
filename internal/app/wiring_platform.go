@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 
+	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
 	"github.com/nikonikowuw/Zhulong/internal/engine"
@@ -122,11 +123,25 @@ type networkOut struct {
 	PublicRoutes    RouteRegistrar
 }
 
-func provideNetwork(config Config, logger *zap.Logger) networkOut {
+func provideNetwork(config Config, authSvc auth.AuthService, logger *zap.Logger) networkOut {
+	var sessionValidator network.SessionValidator
+	if authSvc != nil {
+		sessionValidator = func(c *gin.Context) bool {
+			token, err := c.Cookie(auth.SessionCookieName)
+			if err != nil || token == "" {
+				return false
+			}
+			_, ok := authSvc.ValidateSession(token)
+			return ok
+		}
+	}
+
 	comp := network.NewNetworkComponents(network.Options{
-		DataDir:      config.DataDir,
-		CustomScript: config.CustomScript,
-		HTTPAddress:  config.HTTPAddress,
+		DataDir:          config.DataDir,
+		CustomScript:     config.CustomScript,
+		HTTPAddress:      config.HTTPAddress,
+		TLSEnabled:       config.TLSMode != "" && config.TLSMode != "off",
+		SessionValidator: sessionValidator,
 	}, logger)
 	return networkOut{
 		Lifecycle:       comp.Lifecycle,

@@ -68,11 +68,9 @@ describe('networkApi', () => {
 
     const res = await networkApi.confirm('tok-123')
     expect(res).toEqual({ status: 'confirmed' })
-    expect(apiClient.post).toHaveBeenCalledWith(
-      '/system/network/confirm',
-      { token: 'tok-123' },
-      { params: { token: 'tok-123' } }
-    )
+    expect(apiClient.post).toHaveBeenCalledWith('/system/network/confirm', {
+      token: 'tok-123',
+    })
   })
 
   it('rollback calls /system/network/rollback with token', async () => {
@@ -82,11 +80,9 @@ describe('networkApi', () => {
 
     const res = await networkApi.rollback('tok-123')
     expect(res).toEqual({ status: 'rolled_back' })
-    expect(apiClient.post).toHaveBeenCalledWith(
-      '/system/network/rollback',
-      { token: 'tok-123' },
-      { params: { token: 'tok-123' } }
-    )
+    expect(apiClient.post).toHaveBeenCalledWith('/system/network/rollback', {
+      token: 'tok-123',
+    })
   })
 
   it('getStatus calls /system/network/status', async () => {

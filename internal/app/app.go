@@ -69,7 +69,7 @@ func New(config Config) (application *App, err error) {
 		Logger:        logRes.Logger,
 	})
 
-	networkComp := provideNetwork(config, logRes.Logger)
+	networkComp := provideNetwork(config, authComp.AuthService, logRes.Logger)
 	sysTimeComp := provideSystemTime(dbComp.SQLProvider, auditComp.Service, logRes.Logger)
 	sysInfoComp := provideSystemInfo(dbComp.SQLProvider, logRes.Logger)
 

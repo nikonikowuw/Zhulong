@@ -75,10 +75,7 @@ export const networkApi = {
   async confirm(token?: string): Promise<{ status: string }> {
     const res = await apiClient.post<ApiResponse<{ status: string }>>(
       '/system/network/confirm',
-      token ? { token } : {},
-      {
-        params: token ? { token } : undefined,
-      }
+      token ? { token } : {}
     )
     return res.data.data
   },
@@ -89,10 +86,7 @@ export const networkApi = {
   async rollback(token?: string): Promise<{ status: string }> {
     const res = await apiClient.post<ApiResponse<{ status: string }>>(
       '/system/network/rollback',
-      token ? { token } : {},
-      {
-        params: token ? { token } : undefined,
-      }
+      token ? { token } : {}
     )
     return res.data.data
   },
@@ -100,8 +94,8 @@ export const networkApi = {
   /**
    * 查询当前活跃的看门狗事务状态（支持刷新恢复）
    */
-  async getStatus(): Promise<TransactionState> {
-    const res = await apiClient.get<ApiResponse<TransactionState>>(
+  async getStatus(): Promise<TransactionState | null> {
+    const res = await apiClient.get<ApiResponse<TransactionState | null>>(
       '/system/network/status'
     )
     return res.data.data

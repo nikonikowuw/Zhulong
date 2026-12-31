@@ -75,7 +75,7 @@ type PingResponse struct {
 // TransactionState represents the persisted watchdog transaction state machine.
 type TransactionState struct {
 	TransactionID string          `json:"transactionId"`
-	Status        string          `json:"status"` // "idle", "pending_confirm", "rolling_back"
+	Status        string          `json:"status"` // "pending_confirm", "rolling_back"
 	InterfaceName string          `json:"interfaceName"`
 	ConfirmToken  string          `json:"confirmToken"`
 	TargetURL     string          `json:"targetUrl"`
@@ -84,16 +84,45 @@ type TransactionState struct {
 	RollbackCfg   InterfaceConfig `json:"rollbackConfig"`
 }
 
-// CIDRFromIPAndMask converts an IPv4 address and subnet mask string into CIDR notation (e.g. "192.168.1.100/24").
-func CIDRFromIPAndMask(ipStr, maskStr string) (string, error) {
+// maxInterfaceNameLen matches Linux IFNAMSIZ - 1.
+const maxInterfaceNameLen = 15
+
+// validateInterfaceName ensures an interface name cannot be used for path traversal,
+// CLI option injection (leading '-'), or INI/newline injection.
+func validateInterfaceName(iface string) error {
+	if iface == "" || len(iface) > maxInterfaceNameLen {
+		return fmt.Errorf("invalid interface name %q", iface)
+	}
+	if strings.HasPrefix(iface, "-") {
+		return fmt.Errorf("invalid interface name %q: must not start with '-'", iface)
+	}
+	if strings.Contains(iface, "..") {
+		return fmt.Errorf("invalid interface name %q: must not contain '..'", iface)
+	}
+	for _, r := range iface {
+		isValid := (r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') ||
+			r == '-' || r == '_' || r == '.'
+		if !isValid {
+			return fmt.Errorf("invalid interface name %q: contains disallowed character %q", iface, r)
+		}
+	}
+	return nil
+}
+
+// parseIPv4AndMask validates an IPv4 address and contiguous non-/0 subnet mask, returning
+// the 4-byte IP and its net.IPMask.
+func parseIPv4AndMask(ipStr, maskStr string) (net.IP, net.IPMask, int, error) {
 	ip := net.ParseIP(strings.TrimSpace(ipStr))
 	if ip == nil || ip.To4() == nil {
-		return "", fmt.Errorf("invalid IPv4 address: %q", ipStr)
+		return nil, nil, 0, fmt.Errorf("invalid IPv4 address: %q", ipStr)
 	}
+	ip4 := ip.To4()
 
 	maskIP := net.ParseIP(strings.TrimSpace(maskStr))
 	if maskIP == nil || maskIP.To4() == nil {
-		return "", fmt.Errorf("invalid IPv4 subnet mask: %q", maskStr)
+		return nil, nil, 0, fmt.Errorf("invalid IPv4 subnet mask: %q", maskStr)
 	}
 
 	maskBytes := maskIP.To4()
@@ -105,10 +134,19 @@ func CIDRFromIPAndMask(ipStr, maskStr string) (string, error) {
 	)
 	ones, bits := mask.Size()
 	if bits != 32 || ones == 0 {
-		return "", fmt.Errorf("invalid IPv4 subnet mask bits: %q", maskStr)
+		return nil, nil, 0, fmt.Errorf("invalid IPv4 subnet mask bits: %q", maskStr)
 	}
 
-	return fmt.Sprintf("%s/%d", ip.To4().String(), ones), nil
+	return ip4, mask, ones, nil
+}
+
+// CIDRFromIPAndMask converts an IPv4 address and subnet mask string into CIDR notation (e.g. "192.168.1.100/24").
+func CIDRFromIPAndMask(ipStr, maskStr string) (string, error) {
+	ip4, _, ones, err := parseIPv4AndMask(ipStr, maskStr)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s/%d", ip4.String(), ones), nil
 }
 
 // ParseCIDRToIPAndMask splits a CIDR string (e.g. "192.168.1.100/24") into IP address and subnet mask string.
@@ -122,14 +160,9 @@ func ParseCIDRToIPAndMask(cidr string) (string, string, error) {
 	}
 
 	mask := ipNet.Mask
-	switch len(mask) {
-	case 4:
-		maskStr := fmt.Sprintf("%d.%d.%d.%d", mask[0], mask[1], mask[2], mask[3])
-		return ip.String(), maskStr, nil
-	case 16:
-		maskStr := fmt.Sprintf("%d.%d.%d.%d", mask[12], mask[13], mask[14], mask[15])
-		return ip.String(), maskStr, nil
-	default:
-		return ip.String(), "255.255.255.0", nil
+	if len(mask) == 16 {
+		mask = mask[12:16]
 	}
+	maskStr := fmt.Sprintf("%d.%d.%d.%d", mask[0], mask[1], mask[2], mask[3])
+	return ip.String(), maskStr, nil
 }

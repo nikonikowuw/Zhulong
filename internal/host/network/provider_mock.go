@@ -111,7 +111,7 @@ func (p *MockProvider) ApplyInterfaceConfig(ctx context.Context, iface string, c
 			p.interfaces[name] = other
 		}
 		info.IsDefaultGW = true
-	} else if cfg.Gateway == "" {
+	} else {
 		info.IsDefaultGW = false
 	}
 
@@ -144,16 +144,6 @@ func (p *MockProvider) ResetInterfaceToMaintenance(ctx context.Context, iface st
 	target.DNS = []string{}
 	target.IsDefaultGW = false
 	p.interfaces[iface] = target
-
-	for name, other := range p.interfaces {
-		if name == iface {
-			continue
-		}
-		other.Mode = modeDHCP
-		other.Gateway = ""
-		other.IsDefaultGW = false
-		p.interfaces[name] = other
-	}
 
 	p.logger.Warn("Mock provider reset interface to maintenance mode", zap.String("iface", iface))
 	return nil

@@ -1520,6 +1520,11 @@ definitions:
       rootDeviceId:
         type: integer
     type: object
+  network.ActionStatusResponse:
+    properties:
+      status:
+        type: string
+    type: object
   network.ApplyResponse:
     properties:
       confirmToken:
@@ -1627,7 +1632,7 @@ definitions:
       rollbackConfig:
         $ref: '#/definitions/network.InterfaceConfig'
       status:
-        description: '"idle", "pending_confirm", "rolling_back"'
+        description: '"pending_confirm", "rolling_back"'
         type: string
       targetUrl:
         type: string
@@ -7041,13 +7046,26 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/httputil.Response'
+            allOf:
+            - $ref: '#/definitions/httputil.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/network.ActionStatusResponse'
+              type: object
         "403":
           description: Forbidden
           schema:
             $ref: '#/definitions/httputil.Response'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "429":
+          description: Too Many Requests
           schema:
             $ref: '#/definitions/httputil.Response'
       summary: Confirm network trial configuration
@@ -7112,6 +7130,14 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/httputil.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/httputil.Response'
         "409":
           description: Conflict
           schema:
@@ -7131,8 +7157,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: Performs lightweight ICMP/TCP ping probe against gateway or IP
-        address
+      description: Performs lightweight ICMP ping probe against gateway or IP address
       parameters:
       - description: Ping request payload
         in: body
@@ -7185,13 +7210,26 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/httputil.Response'
+            allOf:
+            - $ref: '#/definitions/httputil.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/network.ActionStatusResponse'
+              type: object
         "403":
           description: Forbidden
           schema:
             $ref: '#/definitions/httputil.Response'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/httputil.Response'
+        "429":
+          description: Too Many Requests
           schema:
             $ref: '#/definitions/httputil.Response'
         "500":
@@ -7204,7 +7242,7 @@ paths:
   /system/network/status:
     get:
       description: Returns active watchdog transaction state if a network trial is
-        currently running
+        currently running, or null when idle.
       produces:
       - application/json
       responses:

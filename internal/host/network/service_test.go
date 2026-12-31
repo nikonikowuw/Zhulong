@@ -181,35 +181,49 @@ func TestComputeTargetURL(t *testing.T) {
 			cfg:         staticCfg,
 			currentHost: "192.168.1.100:9000",
 			defaultPort: "8000",
-			want:        "http://192.168.1.150:9000/#settings?token=tok",
+			want:        "http://192.168.1.150:9000/?confirm_token=tok#settings",
 		},
 		{
 			name:        "static mode falls back to the configured port",
 			cfg:         staticCfg,
 			currentHost: "192.168.1.100",
 			defaultPort: "8000",
-			want:        "http://192.168.1.150:8000/#settings?token=tok",
+			want:        "http://192.168.1.150:8000/?confirm_token=tok#settings",
 		},
 		{
 			name:        "dhcp mode keeps the request host",
 			cfg:         dhcpCfg,
 			currentHost: "192.168.1.100:8000",
 			defaultPort: "8000",
-			want:        "http://192.168.1.100:8000/#settings?token=tok",
+			want:        "http://192.168.1.100:8000/?confirm_token=tok#settings",
 		},
 		{
 			name:        "missing request host falls back to loopback",
 			cfg:         dhcpCfg,
 			currentHost: "",
 			defaultPort: "8000",
-			want:        "http://127.0.0.1:8000/#settings?token=tok",
+			want:        "http://127.0.0.1:8000/?confirm_token=tok#settings",
 		},
 		{
 			name:        "unknown port omits the separator",
 			cfg:         dhcpCfg,
 			currentHost: "",
 			defaultPort: "",
-			want:        "http://127.0.0.1/#settings?token=tok",
+			want:        "http://127.0.0.1/?confirm_token=tok#settings",
+		},
+		{
+			name:        "malicious Host header falls back to loopback",
+			cfg:         dhcpCfg,
+			currentHost: "evil.example/path@192.168.1.100:8000",
+			defaultPort: "8000",
+			want:        "http://127.0.0.1:8000/?confirm_token=tok#settings",
+		},
+		{
+			name:        "IPv6 request host is bracketed cleanly",
+			cfg:         dhcpCfg,
+			currentHost: "[::1]:9443",
+			defaultPort: "8000",
+			want:        "http://[::1]:9443/?confirm_token=tok#settings",
 		},
 	}
 
@@ -220,6 +234,90 @@ func TestComputeTargetURL(t *testing.T) {
 				t.Fatalf("computeTargetURL() = %q, want %q", got, test.want)
 			}
 		})
+	}
+
+	if got := computeTargetURLWithScheme("https", staticCfg, "192.168.1.100:8443", "8000", "tok"); got != "https://192.168.1.150:8443/?confirm_token=tok#settings" {
+		t.Fatalf("expected https URL, got %q", got)
+	}
+}
+
+func TestBuildRollbackConfigAndResetClearsTransaction(t *testing.T) {
+	// IPv6 DNS entries are stripped and static with no IPv4 falls back to DHCP.
+	rb := buildRollbackConfig(InterfaceInfo{
+		Name:        "eth0",
+		Mode:        modeStatic,
+		IPAddresses: nil,
+		Gateway:     "192.168.1.1",
+		DNS:         []string{"8.8.8.8", "2001:4860:4860::8888", "  "},
+		IsDefaultGW: true,
+	})
+	if rb.Mode != modeDHCP {
+		t.Fatalf("expected fallback to dhcp rollback mode, got %s", rb.Mode)
+	}
+	if len(rb.DNS) != 0 {
+		t.Fatalf("expected empty DNS on dhcp fallback, got %v", rb.DNS)
+	}
+
+	rbStatic := buildRollbackConfig(InterfaceInfo{
+		Name:        "eth0",
+		Mode:        modeStatic,
+		IPAddresses: []string{"192.168.1.50/24"},
+		DNS:         []string{" 1.1.1.1 ", "fe80::1"},
+	})
+	if len(rbStatic.DNS) != 1 || rbStatic.DNS[0] != "1.1.1.1" {
+		t.Fatalf("expected only IPv4 DNS entry, got %v", rbStatic.DNS)
+	}
+
+	// ResetNetwork must cancel pending apply and clear the persisted watchdog transaction.
+	tmpDir := t.TempDir()
+	provider := NewMockProvider(zap.NewNop())
+	watchdog := NewWatchdogManager(tmpDir, provider, zap.NewNop())
+	svc := NewNetworkService(provider, watchdog, "8000", zap.NewNop())
+
+	if _, err := svc.ApplyConfig(context.Background(), "eth0", InterfaceConfig{
+		Mode:       modeStatic,
+		IPAddress:  "192.168.1.222",
+		SubnetMask: "255.255.255.0",
+		Gateway:    "192.168.1.1",
+		SetDefault: true,
+	}, "192.168.1.100:8000"); err != nil {
+		t.Fatalf("ApplyConfig failed: %v", err)
+	}
+	if err := svc.ResetNetwork(context.Background()); err != nil {
+		t.Fatalf("ResetNetwork failed: %v", err)
+	}
+	if watchdog.GetActiveTransaction() != nil {
+		t.Fatalf("expected ResetNetwork to clear active transaction")
+	}
+	time.Sleep(applyDelay + 100*time.Millisecond)
+	if got := interfaceIPByName(t, provider, "eth0"); got != "192.168.1.168/24" {
+		t.Fatalf("expected eth0 to remain on maintenance IP after reset, got %s", got)
+	}
+}
+
+func TestValidateAndCanonicalizeStaticConfigEdgeCases(t *testing.T) {
+	canonical, err := validateAndCanonicalizeStaticConfig(InterfaceConfig{
+		Mode:       modeStatic,
+		IPAddress:  " 192.168.1.50\n",
+		SubnetMask: " 255.255.255.0 ",
+		Gateway:    " 192.168.1.1\n",
+		DNS:        []string{" 8.8.8.8 ", "", "1.1.1.1\n"},
+	})
+	if err != nil {
+		t.Fatalf("expected whitespace-padded static config to canonicalize, got %v", err)
+	}
+	if canonical.IPAddress != "192.168.1.50" || canonical.Gateway != "192.168.1.1" || len(canonical.DNS) != 2 || canonical.DNS[1] != "1.1.1.1" {
+		t.Fatalf("unexpected canonical config: %+v", canonical)
+	}
+
+	for _, badIP := range []string{"0.0.0.0", "255.255.255.255", "127.0.0.1", "224.0.0.1"} {
+		if err := validateStaticConfig(InterfaceConfig{
+			Mode:       modeStatic,
+			IPAddress:  badIP,
+			SubnetMask: "255.255.255.0",
+		}); err == nil {
+			t.Errorf("expected %s to be rejected", badIP)
+		}
 	}
 }
 

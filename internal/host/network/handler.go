@@ -10,14 +10,32 @@ import (
 	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
+// SessionValidator reports whether the incoming request carries a valid authenticated session.
+type SessionValidator func(c *gin.Context) bool
+
+// ActionStatusResponse describes the outcome of a confirm or rollback operation.
+type ActionStatusResponse struct {
+	Status string `json:"status"`
+}
+
 // Handler handles HTTP requests for system network configuration.
 type Handler struct {
-	service *NetworkService
+	service           *NetworkService
+	sessionValidator  SessionValidator
+	publicRateLimiter gin.HandlerFunc
 }
 
 // NewHandler creates a new network Handler.
 func NewHandler(service *NetworkService) *Handler {
 	return &Handler{service: service}
+}
+
+func (h *Handler) setSessionValidator(fn SessionValidator) {
+	h.sessionValidator = fn
+}
+
+func (h *Handler) setPublicRateLimiter(mw gin.HandlerFunc) {
+	h.publicRateLimiter = mw
 }
 
 // RegisterProtectedRoutes mounts endpoints requiring authentication.
@@ -47,9 +65,13 @@ func (h *Handler) PublicRouteRegistrar() RouteRegistrar {
 	return &publicNetworkRegistrar{handler: h}
 }
 
-// RegisterPublicRoutes mounts endpoints that can be accessed with token or authenticated session.
+// RegisterPublicRoutes mounts endpoints that can be accessed with a valid confirmation token
+// or an authenticated session.
 func (h *Handler) RegisterPublicRoutes(rg *gin.RouterGroup) {
 	group := rg.Group("/system/network")
+	if h.publicRateLimiter != nil {
+		group.Use(h.publicRateLimiter)
+	}
 
 	// Confirmation and rollback accept either a one-time token or an authenticated session.
 	group.POST("/confirm", h.Confirm)
@@ -94,6 +116,8 @@ func (h *Handler) ListInterfaces(c *gin.Context) {
 // @Param        body  body      InterfaceConfig  true  "Configuration payload"
 // @Success      200   {object}  httputil.Response{data=ApplyResponse}
 // @Failure      400   {object}  httputil.Response
+// @Failure      403   {object}  httputil.Response
+// @Failure      404   {object}  httputil.Response
 // @Failure      409   {object}  httputil.Response
 // @Failure      422   {object}  httputil.Response
 // @Failure      500   {object}  httputil.Response
@@ -116,29 +140,31 @@ func (h *Handler) ApplyConfig(c *gin.Context) {
 	httputil.Success(c, resp)
 }
 
-// extractToken reads the confirmation token from the query string or the JSON body.
+// extractToken reads the confirmation token from the JSON body, header, or query string.
+// Preferring the body/header keeps secrets out of plaintext request URLs when clients send them there.
 func extractToken(c *gin.Context) string {
-	if token := strings.TrimSpace(c.Query("token")); token != "" {
+	var req ConfirmRequest
+	if err := c.ShouldBindJSON(&req); err == nil {
+		if token := strings.TrimSpace(req.Token); token != "" {
+			return token
+		}
+	}
+
+	if token := strings.TrimSpace(c.GetHeader("X-Confirm-Token")); token != "" {
 		return token
 	}
 
-	var req ConfirmRequest
-	if err := c.ShouldBindJSON(&req); err == nil {
-		return strings.TrimSpace(req.Token)
-	}
-	return ""
+	return strings.TrimSpace(c.Query("token"))
 }
 
-// requireTokenOrSession enforces that a token or an authenticated session is present.
-func requireTokenOrSession(c *gin.Context, token string) error {
-	_, hasUser := c.Get("user")
-	_, hasSession := c.Get("session")
-
-	hasToken := token != ""
-	if hasToken || hasUser || hasSession {
-		return nil
+func (h *Handler) hasValidSession(c *gin.Context) bool {
+	if h.sessionValidator == nil {
+		return false
 	}
+	return h.sessionValidator(c)
+}
 
+func errTokenRequired() error {
 	return apperr.New(
 		apperr.KindPermissionDenied,
 		"TOKEN_REQUIRED",
@@ -155,23 +181,29 @@ func requireTokenOrSession(c *gin.Context, token string) error {
 // @Produce      json
 // @Param        token  query     string          false  "Confirmation token"
 // @Param        body   body      ConfirmRequest  false  "Confirmation token payload"
-// @Success      200    {object}  httputil.Response
+// @Success      200    {object}  httputil.Response{data=ActionStatusResponse}
 // @Failure      403    {object}  httputil.Response
 // @Failure      404    {object}  httputil.Response
+// @Failure      409    {object}  httputil.Response
+// @Failure      429    {object}  httputil.Response
 // @Router       /system/network/confirm [post]
 func (h *Handler) Confirm(c *gin.Context) {
 	token := extractToken(c)
-	if err := requireTokenOrSession(c, token); err != nil {
+	var err error
+	switch {
+	case token != "":
+		err = h.service.Confirm(c.Request.Context(), token)
+	case h.hasValidSession(c):
+		err = h.service.ConfirmBySession(c.Request.Context())
+	default:
+		err = errTokenRequired()
+	}
+	if err != nil {
 		httputil.WriteError(c, err)
 		return
 	}
 
-	if err := h.service.Confirm(c.Request.Context(), token); err != nil {
-		httputil.WriteError(c, err)
-		return
-	}
-
-	httputil.Success(c, gin.H{"status": "confirmed"})
+	httputil.Success(c, ActionStatusResponse{Status: "confirmed"})
 }
 
 // Rollback godoc
@@ -182,29 +214,35 @@ func (h *Handler) Confirm(c *gin.Context) {
 // @Produce      json
 // @Param        token  query     string           false  "Confirmation token"
 // @Param        body   body      RollbackRequest  false  "Rollback payload"
-// @Success      200    {object}  httputil.Response
+// @Success      200    {object}  httputil.Response{data=ActionStatusResponse}
 // @Failure      403    {object}  httputil.Response
 // @Failure      404    {object}  httputil.Response
+// @Failure      409    {object}  httputil.Response
+// @Failure      429    {object}  httputil.Response
 // @Failure      500    {object}  httputil.Response
 // @Router       /system/network/rollback [post]
 func (h *Handler) Rollback(c *gin.Context) {
 	token := extractToken(c)
-	if err := requireTokenOrSession(c, token); err != nil {
+	var err error
+	switch {
+	case token != "":
+		err = h.service.Rollback(c.Request.Context(), token)
+	case h.hasValidSession(c):
+		err = h.service.RollbackBySession(c.Request.Context())
+	default:
+		err = errTokenRequired()
+	}
+	if err != nil {
 		httputil.WriteError(c, err)
 		return
 	}
 
-	if err := h.service.Rollback(c.Request.Context(), token); err != nil {
-		httputil.WriteError(c, err)
-		return
-	}
-
-	httputil.Success(c, gin.H{"status": "rolled_back"})
+	httputil.Success(c, ActionStatusResponse{Status: "rolled_back"})
 }
 
 // GetStatus godoc
 // @Summary      Get active network transaction status
-// @Description  Returns active watchdog transaction state if a network trial is currently running
+// @Description  Returns active watchdog transaction state if a network trial is currently running, or null when idle.
 // @Tags         network
 // @Produce      json
 // @Success      200  {object}  httputil.Response{data=TransactionState}
@@ -215,7 +253,7 @@ func (h *Handler) GetStatus(c *gin.Context) {
 
 // Ping godoc
 // @Summary      Probe network target connectivity
-// @Description  Performs lightweight ICMP/TCP ping probe against gateway or IP address
+// @Description  Performs lightweight ICMP ping probe against gateway or IP address
 // @Tags         network
 // @Accept       json
 // @Produce      json

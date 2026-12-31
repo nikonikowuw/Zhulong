@@ -1,7 +1,6 @@
 package network
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os/exec"
@@ -41,6 +40,10 @@ func (p *NetworkManagerProvider) ListPhysicalInterfaces(ctx context.Context) ([]
 }
 
 func (p *NetworkManagerProvider) ApplyInterfaceConfig(ctx context.Context, iface string, cfg InterfaceConfig) error {
+	if err := validateInterfaceName(iface); err != nil {
+		return err
+	}
+
 	connName, err := p.getOrCreateConnection(ctx, iface)
 	if err != nil {
 		return err
@@ -87,8 +90,27 @@ func buildNmcliModifyArgs(connName string, cfg InterfaceConfig) ([]string, error
 		}
 		method = "manual"
 		addresses = cidr
-		gateway = cfg.Gateway
-		dns = strings.Join(cfg.DNS, " ")
+		gateway = strings.TrimSpace(cfg.Gateway)
+		if gateway != "" {
+			if gwIP := parseIPv4(gateway); gwIP == nil {
+				return nil, fmt.Errorf("invalid IPv4 gateway: %q", cfg.Gateway)
+			} else {
+				gateway = gwIP.String()
+			}
+		}
+		dnsEntries := cleanDNSList(cfg.DNS)
+		for i, entry := range dnsEntries {
+			ip := parseIPv4(entry)
+			if ip == nil {
+				return nil, fmt.Errorf("invalid IPv4 DNS address: %q", entry)
+			}
+			dnsEntries[i] = ip.String()
+		}
+		dns = strings.Join(dnsEntries, " ")
+	}
+
+	if strings.HasPrefix(connName, "-") {
+		return nil, fmt.Errorf("invalid NetworkManager connection name %q: must not start with '-'", connName)
 	}
 
 	neverDefault := "yes"
@@ -107,6 +129,10 @@ func buildNmcliModifyArgs(connName string, cfg InterfaceConfig) ([]string, error
 }
 
 func (p *NetworkManagerProvider) ResetInterfaceToMaintenance(ctx context.Context, iface string) error {
+	if err := validateInterfaceName(iface); err != nil {
+		return err
+	}
+
 	connName, err := p.getOrCreateConnection(ctx, iface)
 	if err != nil {
 		return err
@@ -139,31 +165,31 @@ func (p *NetworkManagerProvider) ResetInterfaceToMaintenance(ctx context.Context
 }
 
 func (p *NetworkManagerProvider) getOrCreateConnection(ctx context.Context, iface string) (string, error) {
-	out, err := exec.CommandContext(
+	out, err := p.runNmcliOutput(
 		ctx,
-		"nmcli",
 		"-g",
 		"GENERAL.CONNECTION",
 		"device",
 		"show",
 		iface,
-	).Output()
-	conn := strings.TrimSpace(string(out))
-	isValidConn := err == nil && conn != "" && conn != "--"
-	if isValidConn {
+	)
+	conn := strings.TrimSpace(out)
+	if err == nil && conn != "" && conn != "--" {
+		if strings.HasPrefix(conn, "-") {
+			return "", fmt.Errorf("invalid NetworkManager connection name %q: must not start with '-'", conn)
+		}
 		return conn, nil
 	}
 
-	checkOut, checkErr := exec.CommandContext(
+	checkOut, checkErr := p.runNmcliOutput(
 		ctx,
-		"nmcli",
 		"-g",
 		"NAME",
 		"con",
 		"show",
 		iface,
-	).Output()
-	if checkErr == nil && strings.TrimSpace(string(checkOut)) == iface {
+	)
+	if checkErr == nil && strings.TrimSpace(checkOut) == iface {
 		return iface, nil
 	}
 
@@ -183,13 +209,20 @@ func (p *NetworkManagerProvider) getOrCreateConnection(ctx context.Context, ifac
 	return iface, nil
 }
 
-func (p *NetworkManagerProvider) runNmcli(ctx context.Context, args ...string) error {
-	var stderr bytes.Buffer
+func (p *NetworkManagerProvider) runNmcliOutput(ctx context.Context, args ...string) (string, error) {
+	stdout := newLimitedBuffer(maxCommandOutputBytes)
+	stderr := newLimitedBuffer(maxCommandOutputBytes)
 	cmd := exec.CommandContext(ctx, "nmcli", args...)
-	cmd.Stderr = &stderr
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("nmcli %s failed: %w, stderr: %s", strings.Join(args, " "), err, stderr.String())
+		return "", fmt.Errorf("nmcli %s failed: %w, stderr: %s", strings.Join(args, " "), err, stderr.String())
 	}
-	return nil
+	return stdout.String(), nil
+}
+
+func (p *NetworkManagerProvider) runNmcli(ctx context.Context, args ...string) error {
+	_, err := p.runNmcliOutput(ctx, args...)
+	return err
 }
