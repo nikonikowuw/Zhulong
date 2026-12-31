@@ -46,14 +46,14 @@ web/
       #   contract.ts                 # 跨模块共享 hook/类型门面 (避免通过 index.tsx 重导出非组件破坏 HMR)
       #   index.tsx                   # 模块页面主入口组件
     hooks/                            # 通用自定义 Hooks (use-mobile, use-dialog-state, use-table-url-state, use-account-identity)
-    lib/                              # 基础通用工具库 (api-client.ts, i18n.ts, logger.ts, box-geometry.ts, media-url.ts, form-error.ts, utils.ts 等)
+    lib/                              # 基础通用工具库 (api-client.ts, auth-api.ts, i18n.ts, logger.ts, box-geometry.ts, media-url.ts, form-error.ts, utils.ts 等)
                                       #   设计令牌唯一来源：status-palette.ts (§1.3.3 四级状态色板)
                                       #                      category-palette.ts (§1.3.6 分类色板)
     locales/                          # 全局共享三语词条 (en, zh-Hans, zh-Hant)
     routes/                           # TanStack Router 文件系统路由层
       __root.tsx                      # 根路由 (注入 QueryClient, Toaster, Devtools 等)
       _authenticated/                 # 鉴权路由组 (挂载 AuthenticatedLayout 框架)
-        route.tsx                     # 鉴权布局注入点
+        route.tsx                     # 鉴权布局注入点 (经 overlay 插槽注入跨路由全局指示器)
         index.tsx                     # 控制台入口 (/)，重定向到实时监看
         algorithms/                   # 独立业务页面路由：algorithms, audit, cameras, image-search,
         audit/                        #   live, persons, records, spatial, tasks, errors/$error.tsx
@@ -128,11 +128,15 @@ web/
 ## 4. 模块导入与别名铁律
 
 1. **统一使用 `@/` 别名**：在 `tsconfig.json` 与 `vite.config.ts` 中配置 `@/` 指向 `src/`。严禁出现两级以上的相对路径导入（如 `../../../../components/ui/button`）。
-2. **跨模块公共导出边界**：
-   - 跨业务特性引用必须通过对应特性的门面入口：
+2. **跨模块公共导出边界（ESLint 强制）**：
+   - `web/eslint.config.js` 基于原生 `no-restricted-imports` 动态读取 `src/features/` 目录，禁止跨特性深层导入内部文件，只放行 `@/features/<name>`、`@/features/<name>/index` 与 `@/features/<name>/contract`（与 5 个 `ListPage` 的 `Header`/`Main` 守卫合并生效）：
      ```typescript
      import { CameraCard, type Camera } from "@/features/cameras"; // ✅ 正确
+     import { useAllCameras } from "@/features/cameras/contract"; // ✅ 正确
      // ❌ 严禁穿透导入私有路径: '@/features/cameras/components/CameraCard'
      ```
-3. **禁止内部反向循环引用**：
+3. **共享层禁止反向导入特性（零例外，ESLint 强制）**：
+   - `src/{components,hooks,context,stores,lib}/`（排除 `**/*.test.{ts,tsx}` 与静态 locale 聚合入口 `src/lib/i18n.ts`）严禁导入 `@/features` / `@/features/**`。
+   - 跨特性共享的纯会话 API 置于 `src/lib/auth-api.ts`（`features/auth/api/auth-api.ts` 仅作 re-export）；跨路由全局浮层通过 `AuthenticatedLayout` 的 `overlay` 插槽由 `src/routes/_authenticated/route.tsx` 注入。
+4. **禁止内部反向循环引用**：
    - 特性内部文件相互引用时使用相对路径（如 `./components/CameraCard`），**严禁**在内部通过 `from './index'` 或 `from '@/features/cameras'` 反向导入自身，防止打包时产生循环依赖（Circular Dependency）。

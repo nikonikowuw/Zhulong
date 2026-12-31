@@ -2,8 +2,8 @@
 
 > 构建、配置、启停顺序、降级语义、四路路由切片与验证边界。**代码权威源**：
 >
-> - `internal/app/{app,compose,config,router,runtime,runtime_stages,adapters}.go`、`internal/app/wiring_*.go`、`internal/app/{compose_test,runtime_test,upload_router_test}.go`
-> - `internal/platform/database/`、`internal/engine/`、`native/include/Zhulong/engine.h`
+> - `internal/app/{app,compose,config,logger,level_reload,tls_config,router,runtime,runtime_stages}.go`、`internal/app/adapters_*.go`、`internal/app/wiring_*.go`、`internal/app/{compose_test,runtime_test,upload_router_test}.go`
+> - `internal/platform/{database,logsink,tlscert}/`、`internal/engine/`、`native/include/Zhulong/engine.h`
 > - 全栈门禁与构建命令：[quality-and-gates.md](../quality-and-gates.md)
 
 ---
@@ -26,13 +26,15 @@
 - **Attach 合同**：每个 Attach 只允许在装配期调用一次；nil 依赖返回包内 `ErrNilDependency`、重复调用返回 `ErrAlreadyAttached`，`New` 必须逐条检查并带装配上下文包装返回。Attach 之后不得并发调用，也不得用于运行期换依赖；真正的运行期可变配置才保留 `Set*`。
 - **Attach 与 Options 的取舍**：固定协作者直接进构造函数 `*Options`；跨域、环依赖或事件订阅用 Attach（A 先于 B 构造但需要 B 的协作者）。同域内部 setter 可保留；跨域可变 setter 应为 0，`internal/app` 中仅剩同域/runtime 的 `Set*`。
 - **Retention 桥**：storage 保留清理后的 record 对账由 `record.NewStorageRetentionBridge` 提供，装配根只把方法值传给 `storage.AttachRetentionHooks`；record 不 import storage。
+- **跨表只读依赖经 `Attach*` 窄接口注入**：`internal/app/adapters_record.go` 将所有者 Store 适配到消费者窄接口（`record.Service` 注入 `AlgorithmSnapshotReader` 与 `GalleryFaceReader`；`spatial.Service` 注入 `CameraExistenceChecker` 与 `TrajectoryReader`），使消费者不再直查他人表，同时保持 `spatial` 零 CGO 依赖。
+- **通用基础设施下沉 `internal/platform/`**：日志轮转/异步压缩/非阻塞 `resilientSink`/`Pressure` 位于 `internal/platform/logsink/`，自签名证书生成位于 `internal/platform/tlscert/`；`internal/app/` 仅保留配置相关的 `tls_config.go`、`logger.go` 与 SIGHUP `level_reload.go`。
 - **装配顺序以真实依赖拓扑为准**，不得照抄历史模块顺序。三条必查边：
   - `asyncjob` 先于 `storage`（否则 storage 的迁移 handler 静默丢失）；
   - `task.Store` 先于 `algorithm`（supervisor 读取任务配置）；
   - `record` 先于 `person`（person 的 record store 是必填项）。
 - **数据库接口**：领域 store 依赖 `database.DBProvider`（非裸闭包或 `*gorm.DB`）。
 - **长驻协程上下文**：必须基于应用根 Context，**严禁使用启动 ctx**（启动后即取消）。任务调度 worker 由 `lifecycleRuntime` 在 database/algorithm 就绪后启动、在 camera/algorithm 之前停止（其 clip-policy 监听会刷新 StreamHub）。
-- **路由切片**（`RouteRegistrar`）：`public` / `protected`（1 MiB `MaxBodyLimit`）/ `upload`（独立放宽限额，**勿**混入 protected）/ `openapi`（Bearer 鉴权，根 11 MiB、JSON 子组 1 MiB）。装配根固定四组顺序并记录 4/15/3/1 的组长度（`App.routes`），由 `TestNewRegistersAllRouteGroups` 守护。同一 Handler 可同时注册多组。
+- **路由切片**（`RouteRegistrar`）：`public` / `protected`（1 MiB `MaxBodyLimit`）/ `upload`（独立放宽限额，**勿**混入 protected）/ `openapi`（Bearer 鉴权，根 11 MiB、JSON 子组 1 MiB）。装配根固定四组顺序并记录 4/16/3/1 的组长度（`App.routes`），由 `TestNewRegistersAllRouteGroups` 与 AST 校验 `TestWiringRouteRegistrarsAllMounted` 守护。同一 Handler 可同时注册多组。
 
 ---
 

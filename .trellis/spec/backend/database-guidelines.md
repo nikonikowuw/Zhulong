@@ -34,7 +34,8 @@
   1. **可空外键用 `NULL` 不用 `""`**：SQLite 对空串仍校验父表存在，导致整条静默插失败（内部用 `*string`）。
   2. **`algorithm_id` 与 `person_id` 用 `ON DELETE SET NULL` + 写入时快照**（卸工具不毁历史，禁读时 join 补全）。
   3. **`camera_id` 用 `ON DELETE CASCADE`**（删源头即无物理载体，禁在业务层手删子行）。
-- **对外业务键与内部主键分列**：`recognitions.person_id` 只存内部主键 `persons.id`（承外键）；`person_external_id` 存写入时快照的业务键（承上报）。**绝不**把底库 IPC 的 `person_id` 业务键直写外键列（必经 `matched_face_id` 反查 `Store.ResolveGalleryFaces`）；未绑定留空串，**禁回退内部主键**。
+- **对外业务键与内部主键分列**：`recognitions.person_id` 只存内部主键 `persons.id`（承外键）；`person_external_id` 存写入时快照的业务键（承上报）。**绝不**把底库 IPC 的 `person_id` 业务键直写外键列（必经 `matched_face_id` 反查 `person.Store.ResolveGalleryFaces`，由装配层经 `GalleryFaceReader` 注入 `record.Service`）；未绑定留空串，**禁回退内部主键**。
+- **表归属与跨表直查约束**：业务包只读写自有表，跨表查询优先下沉至所有者 Store 并经窄接口 `Attach*` 注入。`TestArchTableOwnershipAndAppPurity` 阻断新增跨包 `.Table()` / `TableName()`，仅保留 `algo/catalog/impact_store.go`（5 条，卸载弹窗单事务三表 `COUNT` 一致快照）与 `modules/task/store.go`（1 条，`algorithms.compute_cost` 事务内算力预算校验）共 6 条豁免。
 - **外部键条件唯一 + 不可变**：可空、建 `UNIQUE ... WHERE col IS NOT NULL`，允许 NULL→值一次性补录，已赋值禁改写（409）。
 - **代理主键统一 ULID**：动态 `TEXT PRIMARY KEY` 实体一律 `internal/platform/idutil.New()`（防 UUIDv4 随机串导致 B-Tree 高频页分裂）；纯内部追加表保留 `INTEGER PRIMARY KEY AUTOINCREMENT`。
 

@@ -2,7 +2,7 @@
 
 > `internal/modules/record`（识别/告警/抓拍、证据图与保留清理）、`internal/modules/spatial`（底图与轨迹）与 `internal/modules/alertpush`（Webhook/MQTT 推送与签名媒体）核心契约。**代码权威源**：
 >
-> - `internal/modules/record/`（`service.go`、`service_build.go`、`cooldown_keys.go`、`snapshot.go`、`retention.go`、`pagination_test.go`、`algorithm_uninstall_test.go`）
+> - `internal/modules/record/`（`service.go`、`ingest.go`、`events_dispatch.go`、`query.go`、`service_build.go`、`cooldown_keys.go`、`snapshot.go`、`retention.go`、`store_{retention,links}.go`、`pagination_test.go`、`algorithm_uninstall_test.go`）
 > - `internal/contracts/region/filter.go`、`internal/modules/camera/stream_hub.go`、`internal/modules/storage/cleaner.go`
 > - `internal/modules/spatial/`、`internal/modules/alertpush/`
 

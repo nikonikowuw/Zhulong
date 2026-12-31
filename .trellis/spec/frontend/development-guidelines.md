@@ -50,5 +50,6 @@
 
 ## 4. 布局与跨特性深链接
 
-- 统一 `AuthenticatedLayout` + 全宽流式 `@container/content` + `Ctrl+K` `CommandMenu`；设置分区宽网格传 `max-w-5xl`。
+- 统一 `AuthenticatedLayout`（支持 `overlay` 插槽，由路由装配层注入跨路由浮层，不反向依赖 `features/`）+ 全宽流式 `@container/content` + `Ctrl+K` `CommandMenu`；设置分区宽网格传 `max-w-5xl`。
+- 会话 API 客户端位于共享层 `@/lib/auth-api`（`@/features/auth/api/auth-api` 仅 re-export）；`web/eslint.config.js` 已强制跨特性仅走公共入口（`index`/`contract`）且共享层零例外禁止反向导入 `@/features/*`。
 - 跨特性跳人员统一传内部 `personId`（`/records` 渲染为可关闭 chip 而非可编辑输入框，手工搜索走 `search`；`/spatial` 就绪后按 `today` 自动检索一次；`/persons` 弹窗关闭时必须用 `navigate` 清除 URL `personId` 参数，防刷新反复弹出）。

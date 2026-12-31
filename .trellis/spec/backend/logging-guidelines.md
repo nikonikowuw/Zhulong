@@ -2,7 +2,8 @@
 
 > 运行日志（Uber Zap / `resilientSink` / `logsafe` / `nativelog` / `clientlog`）与安全审计日志（`audit_logs`）契约。**代码权威源**：
 >
-> - `internal/app/`（`NewLogger`、`logPressure`、SIGHUP reloader）、`internal/platform/logctx/`
+> - `internal/platform/logsink/`（`Open`、`WrapIfFile`、`Pressure`、`boundedFileSink`、`resilientSink`、压缩队列）
+> - `internal/app/`（`NewLogger`、`level_reload.go` SIGHUP reloader）、`internal/platform/logctx/`
 > - `internal/platform/logsafe/`（`core_bench_test.go`）、`internal/engine/nativelog/`、`internal/modules/clientlog/`
 > - `internal/modules/audit/`、`internal/modules/audit/http/`、`web/src/lib/logger.ts`
 > - `native/tests/native_log_test.cpp`
@@ -22,7 +23,7 @@
 - **永不阻塞业务**：`Write` 非阻塞投递 1024 条有界队列（满/竞争丢弃计数但对 zap 返成功）；stderr 不加队列（它是兜底落点）。
 - **Prepare 失败分类**：配置错误中止启动；目的地不可用（只读/未挂载/无空间）降级投 stderr，`/health` 报 `components.logging=degraded`（HTTP 仍 200 `ready`，因为录像优先于写日志）。
 - **熔断与屏障**：瞬时预留拒绝不降级；持久失败才熔断到 stderr。`Sync()` 先排空再 fsync；`Close()` 等 `5s`（`logDrainTimeout`）超时放弃（防卡死 `write(2)` 锁死停机）；`Health()` 只读原子状态，**禁触文件互斥量**。停机不因已上报日志降级而返错。
-- **存储紧急停写降量**：经 `EmergencyGate.RegisterObserver` 边沿通知，`logPressure`（包装 `LevelEnabler` 而非改 `AtomicLevel`）将生效地板抬至 `warn`，只升不降、恢复撤销。
+- **存储紧急停写降量**：经 `EmergencyGate.RegisterObserver` 边沿通知，`logsink.Pressure`（包装 `LevelEnabler` 而非改 `AtomicLevel`）将生效地板抬至 `warn`，只升不降、恢复撤销。
 
 ---
 
