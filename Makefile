@@ -39,13 +39,13 @@ frontend-install:
 
 frontend-build: frontend-install
 	$(PNPM) --dir web run build
-	rm -rf internal/webui/dist
-	cp -r web/dist internal/webui/dist
+	rm -rf internal/platform/webui/dist
+	cp -r web/dist internal/platform/webui/dist
 	@# `.keep` 是版本库为了留住 embed 目录而放的占位文件，`cp -r` 不会带过来。
 	@# 不补回去的话每次构建都会多出一条「deleted: .keep」，真正的改动就藏不住了。
-	@touch internal/webui/dist/.keep
+	@touch internal/platform/webui/dist/.keep
 
-# 内嵌 SPA 新鲜度门禁：`web/dist` 与 `internal/webui/dist` 必须逐文件同内容。
+# 内嵌 SPA 新鲜度门禁：`web/dist` 与 `internal/platform/webui/dist` 必须逐文件同内容。
 # 动机见 scripts/check_webui_dist.sh 头部；`web/dist` 不存在时只告警。
 #
 # 为什么单独立一个目标而不写成两处 `test -z`：`cross` 与 `cross-board`（后者会转调
@@ -240,9 +240,9 @@ pkg-test:
 
 api-docs:
 	@if command -v swag >/dev/null 2>&1; then \
-		swag init --dir cmd/Zhulong,internal/app,internal/httputil,internal/auth,internal/audit,internal/asyncjob,internal/camera,internal/network,internal/systemtime,internal/systeminfo,internal/storage,internal/algorithm,internal/person,internal/mediafile,internal/record,internal/task,internal/gb28181,internal/aitypes,internal/region,internal/spatial,internal/apitoken,internal/alertpush,internal/openapi,internal/clientlog --generalInfo main.go --output internal/apidocs --parseInternal; \
+		swag init --dir cmd/Zhulong,internal/app,internal/platform/httputil,internal/auth,internal/audit,internal/asyncjob,internal/camera,internal/host/network,internal/host/systemtime,internal/host/systeminfo,internal/storage,internal/algo/catalog,internal/person,internal/mediafile,internal/record,internal/task,internal/gb28181,internal/aitypes,internal/region,internal/spatial,internal/apitoken,internal/alertpush,internal/openapi,internal/clientlog --generalInfo main.go --output internal/openapi/docs --parseInternal; \
 	else \
-		$(GO) run github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION) init --dir cmd/Zhulong,internal/app,internal/httputil,internal/auth,internal/audit,internal/asyncjob,internal/camera,internal/network,internal/systemtime,internal/systeminfo,internal/storage,internal/algorithm,internal/person,internal/mediafile,internal/record,internal/task,internal/gb28181,internal/aitypes,internal/region,internal/spatial,internal/apitoken,internal/alertpush,internal/openapi,internal/clientlog --generalInfo main.go --output internal/apidocs --parseInternal; \
+		$(GO) run github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION) init --dir cmd/Zhulong,internal/app,internal/platform/httputil,internal/auth,internal/audit,internal/asyncjob,internal/camera,internal/host/network,internal/host/systemtime,internal/host/systeminfo,internal/storage,internal/algo/catalog,internal/person,internal/mediafile,internal/record,internal/task,internal/gb28181,internal/aitypes,internal/region,internal/spatial,internal/apitoken,internal/alertpush,internal/openapi,internal/clientlog --generalInfo main.go --output internal/openapi/docs --parseInternal; \
 	fi
 
 go-check: native-build

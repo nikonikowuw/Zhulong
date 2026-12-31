@@ -3,7 +3,7 @@
 > 构建、配置、启停顺序、降级语义、四路路由切片与验证边界。**代码权威源**：
 >
 > - `internal/app/{app,compose,config,router,runtime,runtime_stages,adapters}.go`、`internal/app/wiring_*.go`、`internal/app/{compose_test,runtime_test,upload_router_test}.go`
-> - `internal/database/`、`internal/engine/`、`native/include/Zhulong/engine.h`
+> - `internal/platform/database/`、`internal/engine/`、`native/include/Zhulong/engine.h`
 > - 全栈门禁与构建命令：[quality-and-gates.md](../quality-and-gates.md)
 
 ---

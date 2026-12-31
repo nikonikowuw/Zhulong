@@ -2,8 +2,8 @@
 
 > 版本化迁移、连接 PRAGMA、时序索引、外键语义与 `gorm.G[T]` 约定。**代码权威源**：
 >
-> - `internal/database/{store,store_test}.go`、`internal/database/migrations/`
-> - `internal/record/pagination_test.go`、`internal/idutil/`
+> - `internal/platform/database/{store,store_test}.go`、`internal/platform/database/migrations/`
+> - `internal/record/pagination_test.go`、`internal/platform/idutil/`
 
 ---
 
@@ -16,7 +16,7 @@
 
 ## 2. 连接池与 PRAGMA
 
-统一由 `internal/database/store.go` 的 `sqlitePragmas()` 构造（单连接 `SetMaxOpenConns(1)`、`SetMaxIdleConns(1)`、`NowFunc` 返回 UTC）：
+统一由 `internal/platform/database/store.go` 的 `sqlitePragmas()` 构造（单连接 `SetMaxOpenConns(1)`、`SetMaxIdleConns(1)`、`NowFunc` 返回 UTC）：
 
 - `journal_mode=WAL` · `busy_timeout=5000` · `foreign_keys=on` · **`synchronous=NORMAL`**（eMMC/SD 下 `FULL` 每次提交 fsync，吞吐相差数十倍）· **`cache_size=-32768`**（32 MiB，边缘板勿盲目调至 128 MiB+）。
 - **静默忽略风险**：驱动不报错忽略拼错的 PRAGMA；改参数**必同步** `TestOpenAndMigrateAppliesConnectionPragmas` 读回断言实际生效值。
@@ -36,7 +36,7 @@
   3. **`camera_id` 用 `ON DELETE CASCADE`**（删源头即无物理载体，禁在业务层手删子行）。
 - **对外业务键与内部主键分列**：`recognitions.person_id` 只存内部主键 `persons.id`（承外键）；`person_external_id` 存写入时快照的业务键（承上报）。**绝不**把底库 IPC 的 `person_id` 业务键直写外键列（必经 `matched_face_id` 反查 `Store.ResolveGalleryFaces`）；未绑定留空串，**禁回退内部主键**。
 - **外部键条件唯一 + 不可变**：可空、建 `UNIQUE ... WHERE col IS NOT NULL`，允许 NULL→值一次性补录，已赋值禁改写（409）。
-- **代理主键统一 ULID**：动态 `TEXT PRIMARY KEY` 实体一律 `internal/idutil.New()`（防 UUIDv4 随机串导致 B-Tree 高频页分裂）；纯内部追加表保留 `INTEGER PRIMARY KEY AUTOINCREMENT`。
+- **代理主键统一 ULID**：动态 `TEXT PRIMARY KEY` 实体一律 `internal/platform/idutil.New()`（防 UUIDv4 随机串导致 B-Tree 高频页分裂）；纯内部追加表保留 `INTEGER PRIMARY KEY AUTOINCREMENT`。
 
 ---
 

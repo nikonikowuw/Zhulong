@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/nikonikowuw/Zhulong/internal/webui"
+	"github.com/nikonikowuw/Zhulong/internal/platform/webui"
 )
 
 // New assembles the host from a single explicit, dependency-ordered list of

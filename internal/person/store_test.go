@@ -7,8 +7,8 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 
 func setupTestStore(t *testing.T) (*person.Store, func()) {

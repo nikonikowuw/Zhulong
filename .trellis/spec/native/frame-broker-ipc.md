@@ -3,7 +3,7 @@
 > 从 [algo-plugin-contract.md](./algo-plugin-contract.md) 拆出的跨进程通信部分，保留 §6–§9 编号以便引用。**代码权威源**：
 >
 > - IPC 协议与 FrameBroker：`native/src/algorithm/ipc/`、`native/sdk/src/internal/{motion_gate,gallery_parser}.hpp`、`native/sdk/include/zhulong/runtime/gallery_registry.hpp`
-> - Go 侧广播与契约：`internal/algorunner/`、`internal/engine/broker.go`
+> - Go 侧广播与契约：`internal/algo/runner/`、`internal/engine/broker.go`
 > - 关键测试：`native/tests/{frame_broker_test,motion_gate_test}.cpp`
 
 ---

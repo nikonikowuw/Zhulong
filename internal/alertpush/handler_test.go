@@ -12,7 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 func setupTestRouter(t *testing.T) (*gin.Engine, Components, func()) {

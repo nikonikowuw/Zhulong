@@ -7,7 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/nikonikowuw/Zhulong/internal/audit"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 // scopeKey holds the per-request audit scope inside the Gin context.

@@ -11,7 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 
 func setupHandlerEnv(t *testing.T) (*gin.Engine, *Service, func()) {

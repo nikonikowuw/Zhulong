@@ -14,7 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
-	"github.com/nikonikowuw/Zhulong/internal/idutil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/idutil"
 )
 
 var (

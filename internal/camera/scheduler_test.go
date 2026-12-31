@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"go.uber.org/zap"
 )
 

@@ -3,7 +3,7 @@ package record
 import (
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 // Recognition is the GORM model for the recognitions table.

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/task"
 	"go.uber.org/zap"
 )

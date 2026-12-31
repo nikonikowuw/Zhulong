@@ -13,7 +13,7 @@
 - **AES-256-GCM + `camera.key`（0600）**：库内有密文而密钥丢失时**必须阻断启动**，禁静默生成新密钥。任何复用 `camera.key` 的新域（如 GB28181 `gb_devices.encrypted_password`）必须在 `internal/app` 注册 `AddEncryptedDataProbe`。
 - **双流原子门禁**：主流必填、子流可选，并发探测（3–5 s 预算），任一失败整笔回滚；FPS 缺失存未知，禁伪造。
 - **正交状态与 CAS**：`enabled` / `health` / `session` 解耦；更新须带 `revision` 做原子 CAS（冲突返 `409 CAMERA_REVISION_CONFLICT`）；`PUT` 省略 `subStream` 保留原值，显式传空 `rtspUrl: ""` 解绑移除。
-- **表结构与字段细节**：见 `internal/database/migrations/` 与 `internal/camera/`。
+- **表结构与字段细节**：见 `internal/platform/database/migrations/` 与 `internal/camera/`。
 
 ---
 

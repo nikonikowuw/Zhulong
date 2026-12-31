@@ -8,8 +8,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nikonikowuw/Zhulong/internal/camera"
-	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/gb28181"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 
 // gbWiringCipher stands in for the AES-GCM cipher: the subject of this test is the

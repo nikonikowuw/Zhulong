@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/schedule"
+	"github.com/nikonikowuw/Zhulong/internal/task/schedule"
 	"go.uber.org/zap"
 )
 

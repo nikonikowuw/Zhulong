@@ -12,9 +12,9 @@ import (
 
 	"github.com/nikonikowuw/Zhulong/internal/apitoken"
 	"github.com/nikonikowuw/Zhulong/internal/audit"
-	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/openapi"
 	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 
 type dummyExtractor struct{}

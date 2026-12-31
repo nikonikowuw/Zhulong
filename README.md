@@ -124,7 +124,7 @@ make run             # 构建后以仓库根的 config.toml 启动
 | 控制台 | `http://127.0.0.1:8000/` |
 | 健康检查 | `/api/v1/health` |
 
-API 文档由 `make api-docs` 生成至 `internal/apidocs/`，不通过设备运行时 HTTP 路由提供。`make smoke` 会验证健康检查、内嵌 SPA、API 404 隔离、Swagger 路由已关闭及优雅退出。
+API 文档由 `make api-docs` 生成至 `internal/openapi/docs/`，不通过设备运行时 HTTP 路由提供。`make smoke` 会验证健康检查、内嵌 SPA、API 404 隔离、Swagger 路由已关闭及优雅退出。
 
 ### 开发
 

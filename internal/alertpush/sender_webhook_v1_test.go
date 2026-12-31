@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 
 // countingMediaReader tracks Open/Close pairs so tests can prove no file handle leaks.

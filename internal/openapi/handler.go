@@ -9,10 +9,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/nikonikowuw/Zhulong/internal/apitoken"
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
-	"github.com/nikonikowuw/Zhulong/internal/httpmiddleware"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
 	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httpmiddleware"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 // defaultCallerName is the audit actor recorded when the authenticated token carries no

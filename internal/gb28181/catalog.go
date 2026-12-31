@@ -11,7 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 )
 
 // DefaultCatalogTimeout bounds one catalog exchange end to end.

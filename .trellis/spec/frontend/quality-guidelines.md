@@ -3,7 +3,7 @@
 > 真实浏览器测试避坑、伪断言自检与 Go 嵌入构建约束。全栈门禁命令见 [quality-and-gates.md](../quality-and-gates.md)。**代码权威源**：
 >
 > - `web/package.json`、`web/vite.config.ts`、`web/eslint.config.js`
-> - `internal/webui/embed.go`
+> - `internal/platform/webui/embed.go`
 > - 参考测试：`web/src/features/image-search/api/image-search-api.test.ts`
 
 ---
@@ -33,4 +33,4 @@
 ## 3. 零 `any` 与 Go 嵌入构建
 
 - ESLint 拦截全部显式 `any`；所有外部输入标 `unknown` 后用 Zod 解析。
-- Vite 输出 `web/dist`，经 `Makefile` 同步至 `internal/webui/dist`（保留 `.keep`），由 `internal/webui/embed.go` `//go:embed all:dist` 嵌入；生产构建剥离 Devtools。交叉编译前跑 `make webui-dist-check`。
+- Vite 输出 `web/dist`，经 `Makefile` 同步至 `internal/platform/webui/dist`（保留 `.keep`），由 `internal/platform/webui/embed.go` `//go:embed all:dist` 嵌入；生产构建剥离 Devtools。交叉编译前跑 `make webui-dist-check`。

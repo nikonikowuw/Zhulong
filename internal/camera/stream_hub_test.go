@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/aitypes"
-	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/region"
 	"go.uber.org/zap"
 )

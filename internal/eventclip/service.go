@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/idutil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/idutil"
 	"go.uber.org/zap"
 )
 

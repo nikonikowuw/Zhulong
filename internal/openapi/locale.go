@@ -1,6 +1,6 @@
 package openapi
 
-import "github.com/nikonikowuw/Zhulong/internal/httputil"
+import "github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 
 func init() {
 	// Only codes that originate in this package belong here. The person-domain codes

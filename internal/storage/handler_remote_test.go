@@ -15,9 +15,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/nikonikowuw/Zhulong/internal/asyncjob"
 	"github.com/nikonikowuw/Zhulong/internal/audit"
-	"github.com/nikonikowuw/Zhulong/internal/database"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )

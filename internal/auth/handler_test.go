@@ -15,7 +15,7 @@ import (
 
 	"github.com/nikonikowuw/Zhulong/internal/audit"
 	audithttp "github.com/nikonikowuw/Zhulong/internal/audit/http"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 func setupTestRouter(t *testing.T) (*gin.Engine, AuthService) {

@@ -9,7 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 
 // TestHandlerLocalRootFallthroughIsServiceUnavailable drives the real

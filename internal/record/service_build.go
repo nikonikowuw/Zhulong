@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/aitypes"
-	"github.com/nikonikowuw/Zhulong/internal/idutil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/idutil"
 )
 
 // 本文件是「记录行 + 抓拍任务」的纯构造函数集合：无 receiver、不碰 Service 状态、

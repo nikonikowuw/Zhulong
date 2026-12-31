@@ -10,7 +10,7 @@ import (
 	"syscall"
 
 	"github.com/nikonikowuw/Zhulong/internal/app"
-	"github.com/nikonikowuw/Zhulong/internal/network"
+	"github.com/nikonikowuw/Zhulong/internal/host/network"
 )
 
 // @title           Zhulong API

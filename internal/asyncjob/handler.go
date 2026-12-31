@@ -4,7 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	audithttp "github.com/nikonikowuw/Zhulong/internal/audit/http"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 // Handler exposes RESTful HTTP endpoints for system background jobs.

@@ -6,7 +6,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/region"
 )
 

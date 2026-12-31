@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
-	"github.com/nikonikowuw/Zhulong/internal/idutil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/idutil"
 )
 
 // SchemaVersion is the outbound payload contract version. Additive fields keep it;

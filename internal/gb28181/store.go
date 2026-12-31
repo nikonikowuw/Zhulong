@@ -12,8 +12,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
-	"github.com/nikonikowuw/Zhulong/internal/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 )
 
 // maxPasswordLength bounds the Digest secret before encryption, counted in

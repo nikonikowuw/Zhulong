@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 	"github.com/nikonikowuw/Zhulong/internal/record"
 )
 

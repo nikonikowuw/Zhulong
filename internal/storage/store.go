@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/database"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"

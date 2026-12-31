@@ -11,7 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 
 // staticStore serves one fixed object with an operator-controlled content type,

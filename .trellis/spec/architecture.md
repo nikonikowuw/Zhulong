@@ -34,7 +34,7 @@
 ## 2. 交付模型
 
 1. **单宿主程序**：Go 构建为一个可执行文件；运行时不依赖 Node.js。
-2. **内嵌前端**：Vite 产物通过 `//go:embed` 打入 Go 程序，发布前同步 `internal/webui/dist`。
+2. **内嵌前端**：Vite 产物通过 `//go:embed` 打入 Go 程序，发布前同步 `internal/platform/webui/dist`。
 3. **原生 ABI 边界**：C++ Engine 通过 `native/include/Zhulong/engine.h` 的纯 C ABI 静态链接；Go 侧仅由 `internal/engine` 使用 CGO。C++ 异常不得穿越 ABI。
 4. **外部运行库**：允许依赖宿主 C 运行库、线程库和所选平台的厂商运行库；不得假定宿主二进制是完全静态链接。
 5. **持久化分离**：SQLite、算法包和媒体文件位于配置的数据/媒体目录；迁移与文件生命周期分别由数据库和 storage 域管理。

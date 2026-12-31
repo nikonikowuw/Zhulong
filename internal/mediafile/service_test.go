@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 
 // stubMountInspector supplies synthetic kernel mount telemetry so the

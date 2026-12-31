@@ -13,8 +13,8 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
-	"github.com/nikonikowuw/Zhulong/internal/httpmiddleware"
-	"github.com/nikonikowuw/Zhulong/internal/logsafe"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httpmiddleware"
+	"github.com/nikonikowuw/Zhulong/internal/platform/logsafe"
 )
 
 // newTestServer builds the route with an observable logger and no rate limiting,

@@ -21,7 +21,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
-	"github.com/nikonikowuw/Zhulong/internal/logsafe"
+	"github.com/nikonikowuw/Zhulong/internal/platform/logsafe"
 )
 
 const (

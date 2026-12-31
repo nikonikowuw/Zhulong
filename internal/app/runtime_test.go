@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/nativelog"
+	"github.com/nikonikowuw/Zhulong/internal/engine/nativelog"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )

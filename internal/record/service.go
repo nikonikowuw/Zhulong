@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/aitypes"
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )

@@ -2,8 +2,8 @@
 
 > 运行日志（Uber Zap / `resilientSink` / `logsafe` / `nativelog` / `clientlog`）与安全审计日志（`audit_logs`）契约。**代码权威源**：
 >
-> - `internal/app/`（`NewLogger`、`logPressure`、SIGHUP reloader）、`internal/logctx/`
-> - `internal/logsafe/`（`core_bench_test.go`）、`internal/nativelog/`、`internal/clientlog/`
+> - `internal/app/`（`NewLogger`、`logPressure`、SIGHUP reloader）、`internal/platform/logctx/`
+> - `internal/platform/logsafe/`（`core_bench_test.go`）、`internal/engine/nativelog/`、`internal/clientlog/`
 > - `internal/audit/`、`internal/audit/http/`、`web/src/lib/logger.ts`
 > - `native/tests/native_log_test.cpp`
 
@@ -28,8 +28,8 @@
 
 ## 2. 脱敏与原生/前端日志接入
 
-- **源头优先 + `SanitizingCore` 兜底**：敏感值不在调用点进自由文本；`internal/logsafe` 仅依赖标准库，始终启用、无生产关闭开关。`logsafe.IP` 须保持幂等（会被 `SanitizingCore` 二次应用）；`Safe()` **不是**密钥检测器；`ObjectMarshaler`/`ArrayMarshaler` 直接省略不调用。基准开销见 `internal/logsafe/core_bench_test.go`。
-- **Native 日志桥（`internal/nativelog`）**：`Zhulong_set_log_callback` 只传 `cgo.Handle` 整数，同步回调校验后 `C.GoStringN` 深拷贝入有界队列，禁留 C 指针。停机序：停并 join native → destroy engine → 注销 callback → Delete handle → drain 队列 → `logger.Sync()`。
+- **源头优先 + `SanitizingCore` 兜底**：敏感值不在调用点进自由文本；`internal/platform/logsafe` 仅依赖标准库，始终启用、无生产关闭开关。`logsafe.IP` 须保持幂等（会被 `SanitizingCore` 二次应用）；`Safe()` **不是**密钥检测器；`ObjectMarshaler`/`ArrayMarshaler` 直接省略不调用。基准开销见 `internal/platform/logsafe/core_bench_test.go`。
+- **Native 日志桥（`internal/engine/nativelog`）**：`Zhulong_set_log_callback` 只传 `cgo.Handle` 整数，同步回调校验后 `C.GoStringN` 深拷贝入有界队列，禁留 C 指针。停机序：停并 join native → destroy engine → 注销 callback → Delete handle → drain 队列 → `logger.Sync()`。
   - **⚠️ C++ `ZhulongLog` 环形队列禁 `try_lock`**：与 writer 的 `wait_for` 唤醒争抢会导致 ~2.7% 启动期静默丢首条 `Error`（须阻塞加锁拷定长 `Record`，`native_log_test.cpp` 400 轮回归守护）。
   - `ZhulongAlgoRuntime` 不链接 `ZhulongLog`；FFmpeg 日志保持静默。
 - **公开端点 `POST /api/v1/client-logs` 与前端 `web/src/lib/logger.ts`**：因会话过期时前端错误最多而有意无鉴权。强约束：封闭 `msg` 事件 ID 正则与白名单标量字段、64 KiB 上限、单 IP 60/min + **LRU 淘汰**（满表淘汰最旧而非拒新键防 DoS）、关掉服务端 stacktrace（防泄构建绝对路径）；前端 `fetch(credentials:"omit")`，失败即丢弃计数**禁立即重试**，禁传 `Error.message`/堆栈/query/body。

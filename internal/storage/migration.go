@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/asyncjob"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 	"go.uber.org/zap"
 )
 

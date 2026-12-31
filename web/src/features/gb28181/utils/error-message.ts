@@ -22,7 +22,7 @@ const RUNTIME_DETAIL_KEYS: Record<string, string> = {
  * 把任意异常转成一句可展示的话。
  *
  * 业务错误的文案由后端按 `Accept-Language` 本地化后放进信封 `message`
- * （`internal/httputil/locale.go` 是唯一真值），前端**不维护**「错误码 → 文案」的
+ * （`internal/platform/httputil/locale.go` 是唯一真值），前端**不维护**「错误码 → 文案」的
  * 第二份映射 —— 见 `.trellis/spec/frontend/theme-and-i18n.md` §3.3。
  * 这里只做两件事：取服务端 message；拿不到时给本地兜底。
  *

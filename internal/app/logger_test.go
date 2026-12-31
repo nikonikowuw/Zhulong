@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/logsafe"
+	"github.com/nikonikowuw/Zhulong/internal/platform/logsafe"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )

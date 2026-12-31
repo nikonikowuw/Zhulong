@@ -14,8 +14,8 @@
 | `make native-test` | 离线构建 C++17 Engine + 固定 FFmpeg 7.1.5，跑 CTest 单元与回环 RTSP/RTP 集成测试 | 首次需联网执行 `make native-deps`。 |
 | `make pkg-drift-check` | `native/scripts/check_package_drift.py` 校验多 target 算法包源码漂移 | 允许差异须登记在脚本内。 |
 | `make pkg-test` | 基于本地 SDK 前缀独立构建并自测全部 `onnx` 算法包 | `INFERENCE_BACKEND=test_stub` 时跳过。 |
-| `make webui-dist-check` | `scripts/check_webui_dist.sh` 校验 `web/dist` 与 `internal/webui/dist` 逐文件一致 | 交叉编译前强制防带旧控制台。 |
-| `make api-docs` | `swag init` 刷新 `internal/apidocs` | 详见 §2 白名单。 |
+| `make webui-dist-check` | `scripts/check_webui_dist.sh` 校验 `web/dist` 与 `internal/platform/webui/dist` 逐文件一致 | 交叉编译前强制防带旧控制台。 |
+| `make api-docs` | `swag init` 刷新 `internal/openapi/docs` | 详见 §2 白名单。 |
 | `make smoke` | 启动构建产物验证 `/api/v1/health`、SPA 回退、API 404 隔离与 SIGTERM 停机 | 发布前验证。 |
 
 ---

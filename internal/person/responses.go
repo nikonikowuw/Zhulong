@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/asyncjob"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 // PersonResponse is the HTTP projection of a Person.

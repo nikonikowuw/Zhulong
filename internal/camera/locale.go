@@ -1,7 +1,7 @@
 package camera
 
 import (
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 func init() {

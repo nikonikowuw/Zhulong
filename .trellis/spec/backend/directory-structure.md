@@ -67,9 +67,9 @@ cmd/Zhulong ➔ internal/app ➔ 全量领域模块、中间件与基础设施�
   业务域单向依赖：
     internal/camera      ➔ internal/{aitypes, auth, engine, region, idutil, ...}
     internal/gb28181     ➔ internal/camera   # 只向 camera 下游创建/删除通道，camera 不知 gb28181
-    internal/algorithm   ➔ internal/{aitypes, algorunner, task}
-    internal/algorunner  ➔ internal/algoipc
-    internal/faceextract ➔ internal/algorunner
+    internal/algo/catalog   ➔ internal/{aitypes, algorunner, task}
+    internal/algo/runner  ➔ internal/algo/ipc
+    internal/algo/faceextract ➔ internal/algo/runner
     internal/task        ➔ internal/{region, schedule, idutil}
     internal/region      ➔ internal/aitypes
     internal/person      ➔ internal/{asyncjob, idutil, filestore}   # 底库照片独立根，经 filestore 读写
@@ -80,18 +80,18 @@ cmd/Zhulong ➔ internal/app ➔ 全量领域模块、中间件与基础设施�
   横切基础设施单向依赖：
     internal/engine         ➔ internal/{algoipc, nativelog}
     internal/audit/http     ➔ internal/{audit, httputil}
-    internal/httpmiddleware ➔ internal/{apperr, httputil, logctx, logsafe}
-    internal/httputil       ➔ internal/{apperr, logctx}
+    internal/platform/httpmiddleware ➔ internal/{apperr, httputil, logctx, logsafe}
+    internal/platform/httputil       ➔ internal/{apperr, logctx}
     internal/clientlog      ➔ internal/{httpmiddleware, httputil, logsafe}
     零业务内部依赖基础包：aitypes, algoipc, apperr, database, idutil, logctx, logsafe, nativelog, schedule, webui
 ```
 
 1. **禁止反向依赖**：业务模块严禁导入 `internal/app`。
-2. **中间件无业务偏见**：`internal/httpmiddleware` 仅承载通用 HTTP 管道行为，可依赖 `internal/httputil`、`apperr`、`logctx`、`logsafe`，严禁反向依赖 `internal/camera` 等上层业务模块。
+2. **中间件无业务偏见**：`internal/platform/httpmiddleware` 仅承载通用 HTTP 管道行为，可依赖 `internal/platform/httputil`、`apperr`、`logctx`、`logsafe`，严禁反向依赖 `internal/camera` 等上层业务模块。
 3. **禁止循环依赖**：业务模块之间严格禁止形成导入环路（A ➔ B ➔ A）；跨模块交互由 `internal/app` 适配器或窄接口解耦。
 4. **底层基础无业务偏见**：`engine`、`database`、`httputil`、`apperr`、`idutil`、`logctx`、`logsafe`、`nativelog` 严禁反向导入任何上层业务模块。
 5. **禁止根公共库 `pkg/`**：单机程序私有实现收敛在 `internal/`，不暴露外部库。
 6. **C++ 类型不出 engine 包**：`internal/engine` 必须将所有 C 类型（`C.int`, `unsafe.Pointer`）转为 Go 原生类型，业务模块严禁 `import "C"`。
 7. **审计核心无 HTTP 偏见**：`internal/audit` 不得导入 Gin 或 `httputil`；Gin 中间件、Tag API 与审计 Handler 全部位于 `internal/audit/http`（包名 `audithttp`）。`audit/http` 不得导入 `internal/auth` 等业务包，避免 `auth ➔ audit/http ➔ auth` 环路。
 8. **审计 API 仅 Handler 层调用**：Service 层不得持有 `*gin.Context`、不得导入审计包。用户操作的审计声明归属 HTTP Handler；后台事件仅可通过只含 `RecordSystem` 的窄接口记录（如 `systemtime.SystemEventRecorder`）。
-9. **`internal/mediafile` 禁止 import `internal/camera`**：`camera` 间接依赖 `internal/engine`（CGO），一旦引入，该包及其测试将被迫走 native wrapper。它依赖 `internal/filestore`（`Store` / `SplitKey` / `ValidateMediaKey`）、`internal/storage`（交付模式读取；`storageMediaRootProvider` 仍供 `recording` / `record` 作 `MediaRootProvider` 适配器）、`httputil`、`apperr`，不含 CGO，因此可裸跑 `go test -race`。
+9. **`internal/mediafile` 禁止 import `internal/camera`**：`camera` 间接依赖 `internal/engine`（CGO），一旦引入，该包及其测试将被迫走 native wrapper。它依赖 `internal/platform/filestore`（`Store` / `SplitKey` / `ValidateMediaKey`）、`internal/storage`（交付模式读取；`storageMediaRootProvider` 仍供 `recording` / `record` 作 `MediaRootProvider` 适配器）、`httputil`、`apperr`，不含 CGO，因此可裸跑 `go test -race`。

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 
 // Attach errors are package-local so callers use errors.Is without importing a

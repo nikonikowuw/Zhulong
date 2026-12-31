@@ -4,7 +4,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/audit"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 // ListLogsQuery defines query parameters for listing audit logs.

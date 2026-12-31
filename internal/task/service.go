@@ -8,9 +8,9 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/region"
-	"github.com/nikonikowuw/Zhulong/internal/schedule"
+	"github.com/nikonikowuw/Zhulong/internal/task/schedule"
 	"go.uber.org/zap"
 )
 

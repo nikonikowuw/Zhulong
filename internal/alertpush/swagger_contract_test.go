@@ -9,7 +9,7 @@ import (
 	"github.com/swaggo/swag"
 	"go.uber.org/zap"
 
-	_ "github.com/nikonikowuw/Zhulong/internal/apidocs"
+	_ "github.com/nikonikowuw/Zhulong/internal/openapi/docs"
 )
 
 type alertpushSwaggerSpec struct {

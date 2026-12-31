@@ -1,9 +1,9 @@
 # 边缘存储、可插拔 Filestore 与只读媒体字节层规范
 
-> 涵盖 `internal/storage`（水位与防穿透熔断）、`internal/filestore`（Local/S3/Memory 抽象与热切换）、`internal/mediafile`（只读 Range 传输与 `os.Root` 防护）。**代码权威源**：
+> 涵盖 `internal/storage`（水位与防穿透熔断）、`internal/platform/filestore`（Local/S3/Memory 抽象与热切换）、`internal/mediafile`（只读 Range 传输与 `os.Root` 防护）。**代码权威源**：
 >
 > - `internal/storage/`（`gate.go`、`cleaner.go`、`service.go`、`inspector_fallback.go`）
-> - `internal/filestore/`（`types.go`、`key.go`、`manager.go`、`local.go`、`s3.go`、`memory.go`）
+> - `internal/platform/filestore/`（`types.go`、`key.go`、`manager.go`、`local.go`、`s3.go`、`memory.go`）
 > - `internal/mediafile/`（`handler.go`、`service.go`）、`internal/app/media_router_test.go`
 
 ---
@@ -34,7 +34,7 @@
 
 ---
 
-## 3. 统一可插拔文件存储（`internal/filestore`）
+## 3. 统一可插拔文件存储（`internal/platform/filestore`）
 
 - **边界**：不依赖 `engine`/`camera`/业务域；SQLite、密钥（`camera.key`/`media_url.key`）、证书、日志、算法包与录制暂存 `.part`/Spool 始终留本地磁盘。
 - **并发热切换**：`Manager` 用读写锁 + 引用计数槽位（`managerSlot`），旧槽位等在途操作归零再关闭；键校验走 `ValidateKey` / `ValidateObjectKeyForWrite`（拒绝空键、前导 `/`、`.`/`..`、反斜杠与空段）。

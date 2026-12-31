@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 
 // refreshSnapshot is the set of cached fields one refresh run needs, read under

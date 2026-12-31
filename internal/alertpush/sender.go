@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 
 // Webhook envelope headers mirroring the payload's routing and authenticity metadata.

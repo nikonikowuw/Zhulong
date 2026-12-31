@@ -8,15 +8,15 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/algorithm"
-	"github.com/nikonikowuw/Zhulong/internal/algorunner"
+	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
+	"github.com/nikonikowuw/Zhulong/internal/algo/faceextract"
+	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
 	"github.com/nikonikowuw/Zhulong/internal/asyncjob"
 	"github.com/nikonikowuw/Zhulong/internal/camera"
-	"github.com/nikonikowuw/Zhulong/internal/database"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
-	"github.com/nikonikowuw/Zhulong/internal/faceextract"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/record"
 	"github.com/nikonikowuw/Zhulong/internal/task"
 )

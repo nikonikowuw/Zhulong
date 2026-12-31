@@ -2,7 +2,7 @@ package record
 
 import (
 	"github.com/gin-gonic/gin"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 // Handler exposes RESTful HTTP endpoints for perception records and alarms.

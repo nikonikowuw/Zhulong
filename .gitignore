@@ -81,9 +81,9 @@ __pycache__/
 # 前端构建产物与缓存
 webui/dist/
 dist/
-!/internal/webui/dist/
-internal/webui/dist/*
-!/internal/webui/dist/.keep
+!/internal/platform/webui/dist/
+internal/platform/webui/dist/*
+!/internal/platform/webui/dist/.keep
 .vite/
 .eslintcache
 .stylelintcache

@@ -1,6 +1,6 @@
 package alertpush
 
-import "github.com/nikonikowuw/Zhulong/internal/httputil"
+import "github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 
 const (
 	CodeAlertDestinationNotFound         = "ALERT_DESTINATION_NOT_FOUND"

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/database"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

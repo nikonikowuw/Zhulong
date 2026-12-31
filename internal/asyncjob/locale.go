@@ -1,6 +1,6 @@
 package asyncjob
 
-import "github.com/nikonikowuw/Zhulong/internal/httputil"
+import "github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 
 // The job API emits its own machine codes, so it owns their catalog entries.
 // Keeping them here (instead of in httputil) means the translations disappear

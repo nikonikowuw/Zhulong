@@ -20,13 +20,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/algorithm"
-	"github.com/nikonikowuw/Zhulong/internal/algorunner"
+	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
+	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
 	"github.com/nikonikowuw/Zhulong/internal/audit"
 	"github.com/nikonikowuw/Zhulong/internal/auth"
-	"github.com/nikonikowuw/Zhulong/internal/database"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
 	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 // stubPersonExtractor satisfies person.FaceFeatureExtractor so app-level route

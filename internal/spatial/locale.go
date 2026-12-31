@@ -1,6 +1,6 @@
 package spatial
 
-import "github.com/nikonikowuw/Zhulong/internal/httputil"
+import "github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 
 // Business error codes of the spatial domain (error-handling.md §4.2).
 //

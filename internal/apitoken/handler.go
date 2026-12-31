@@ -7,7 +7,7 @@ import (
 	"go.uber.org/zap"
 
 	audithttp "github.com/nikonikowuw/Zhulong/internal/audit/http"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 // Handler manages HTTP endpoints for API token creation, listing, and revocation.

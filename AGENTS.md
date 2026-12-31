@@ -20,7 +20,7 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 
   ```bash
   python3 native/scripts/build.py go test -race ./internal/camera -run '^TestCameraHandlerCreate_GeneratedULID$'
-  go test -race ./internal/httputil -run TestSuccess
+  go test -race ./internal/platform/httputil -run TestSuccess
   cd web && pnpm test -- src/features/cameras/api/cameras-api.test.ts
   ```
 
@@ -62,17 +62,17 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 
 **HTTP 层**
 
-- JSON 响应一律用 `internal/httputil` 的信封 `{code,message,data,details?}`，成功恒为 `code: "OK"`；
+- JSON 响应一律用 `internal/platform/httputil` 的信封 `{code,message,data,details?}`，成功恒为 `code: "OK"`；
   handler 里**绝不**写裸 `c.JSON`。
 - 错误返回 `apperr.Error`（`Kind` + 稳定机器码 + 内部 cause）。`httputil.WriteError` 负责映射 HTTP 状态码、
-  按 `Accept-Language` 选本地化文案、且只在服务端记录 cause；code 与文案在 `internal/httputil/locale.go`。
+  按 `Accept-Language` 选本地化文案、且只在服务端记录 cause；code 与文案在 `internal/platform/httputil/locale.go`。
 - 未匹配的 `/api/*` 与 `/swagger/*` 返回 JSON 错误信封，其余未匹配 GET/HEAD 回退到内嵌 SPA。
-- `internal/httpmiddleware` 必须与业务无关。
+- `internal/platform/httpmiddleware` 必须与业务无关。
 - **不直接收发 GORM Model。** 请求/响应类型名按位置取后缀：`*Request` / `*Response`（顶层载荷）/ `*Info`（嵌套投影）/ `*Status`（状态载荷）；**类型名不用 `*DTO`**。详见 [Go 宿主与 HTTP](.trellis/spec/backend/http-api-guidelines.md)。
 
 **持久化**
 
-- **不用 `AutoMigrate`。** Schema 变更 = 在 `internal/database/migrations/` 新增一对编号 SQL
+- **不用 `AutoMigrate`。** Schema 变更 = 在 `internal/platform/database/migrations/` 新增一对编号 SQL
   （`00000N_name.up.sql` / `.down.sql`）；已应用的迁移绝不修改，只追加。
 - 领域 store 依赖 `database.DBProvider` 接口，不是 `*gorm.DB`。
 
@@ -95,8 +95,8 @@ Zhulong 是本地优先的边缘运维宿主：单个 Go 二进制内嵌 React S
 - `src/components/ui/**` 是改造过的 shadcn/ui fork：未合并本地改动前**不要** `shadcn add --overwrite`。
 - 端口三处统一为 `8000`：`app.DefaultConfig`、仓库内 `config.toml`、Vite 的 `/api` 代理。
   改端口必须同步 `internal/app/config.go` 与 `web/vite.config.ts`；网络重配的确认链接
-  （`internal/network`）从 `http.address` 取端口，不再有独立常量。
-- 发布前确认 `internal/webui/dist` 的内嵌副本是最新的。
+  （`internal/host/network`）从 `http.address` 取端口，不再有独立常量。
+- 发布前确认 `internal/platform/webui/dist` 的内嵌副本是最新的。
 
 **配置**：`config.toml` 从 CWD 读取，viper 严格模式（未知键即中止启动）；数据目录存放 `zhulong.db`、
 摄像头凭据密钥（`camera.key`）与算法包；`[algorithm].target` 必须与某包的 `manifest.json` 中

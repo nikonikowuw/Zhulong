@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/database"
-	"github.com/nikonikowuw/Zhulong/internal/idutil"
-	"github.com/nikonikowuw/Zhulong/internal/schedule"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/idutil"
+	"github.com/nikonikowuw/Zhulong/internal/task/schedule"
 	"gorm.io/gorm"
 )
 

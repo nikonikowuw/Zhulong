@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"gorm.io/gorm"
 )
 

@@ -1,6 +1,6 @@
 package person
 
-import "github.com/nikonikowuw/Zhulong/internal/httputil"
+import "github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 
 func init() {
 	httputil.RegisterMessages(map[string]map[string]string{

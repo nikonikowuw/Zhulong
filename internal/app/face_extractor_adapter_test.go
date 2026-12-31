@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nikonikowuw/Zhulong/internal/faceextract"
+	"github.com/nikonikowuw/Zhulong/internal/algo/faceextract"
 	"github.com/nikonikowuw/Zhulong/internal/person"
 )
 
@@ -83,7 +83,7 @@ func newStubAdapter(t *testing.T, body string) *faceFeatureExtractorAdapter {
 // 「照片里没人脸」同理；
 // 其余错误一律透传，避免把服务端故障伪装成「照片有问题」。
 //
-// 这是 internal/person 与 internal/faceextract 之间唯一的翻译点，
+// 这是 internal/person 与 internal/algo/faceextract 之间唯一的翻译点，
 // 它一旦漏掉某个哨兵，客户端就会收到 500。
 func TestFaceFeatureExtractorAdapter_MapsInputFailuresToDomainSentinels(t *testing.T) {
 	ctx := context.Background()
@@ -145,7 +145,7 @@ func TestFaceFeatureExtractorAdapter_MapsInputFailuresToDomainSentinels(t *testi
 	})
 
 	t.Run("webp is decodable end to end", func(t *testing.T) {
-		data, err := os.ReadFile("../faceextract/testdata/face_sample.webp")
+		data, err := os.ReadFile("../algo/faceextract/testdata/face_sample.webp")
 		if err != nil {
 			t.Fatalf("read webp fixture: %v", err)
 		}

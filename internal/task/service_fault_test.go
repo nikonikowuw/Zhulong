@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 	"github.com/nikonikowuw/Zhulong/internal/task"
 	"go.uber.org/zap"
 	"gorm.io/gorm"

@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/algorithm"
-	"github.com/nikonikowuw/Zhulong/internal/algorunner"
+	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
+	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
 	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
+	"github.com/nikonikowuw/Zhulong/internal/host/systeminfo"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
-	"github.com/nikonikowuw/Zhulong/internal/systeminfo"
 )
 
 type stubStatusIdentity string

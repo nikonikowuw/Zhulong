@@ -4,7 +4,7 @@ import (
 	"net"
 	"strconv"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 )
 
 // This file owns everything that reasons about addresses: what a valid one looks

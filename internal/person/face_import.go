@@ -25,10 +25,10 @@ import (
 	"go.uber.org/zap"
 	_ "golang.org/x/image/webp"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
 	"github.com/nikonikowuw/Zhulong/internal/asyncjob"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
-	"github.com/nikonikowuw/Zhulong/internal/idutil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/idutil"
 )
 
 const (

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 // ListRecognitionsQuery defines query parameters for listing recognitions.

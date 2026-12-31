@@ -10,9 +10,9 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
-	"github.com/nikonikowuw/Zhulong/internal/httpmiddleware"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
-	"github.com/nikonikowuw/Zhulong/internal/logsafe"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httpmiddleware"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/logsafe"
 )
 
 // sourceWeb marks every event as originating in the browser, set by the server

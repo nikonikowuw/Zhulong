@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/algoipc"
+	"github.com/nikonikowuw/Zhulong/internal/algo/ipc"
 )
 
 func TestValidateRTSPURI(t *testing.T) {

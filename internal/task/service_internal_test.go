@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 )
 
 // 错误映射是纯函数：拿合成 error 直接验，不需要数据库，也不需要 mock ORM。

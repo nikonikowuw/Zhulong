@@ -327,7 +327,7 @@ curl -X DELETE http://192.168.1.100:8000/api/v1/openapi/persons/EMP-8080 \
 
 ## 6. 文档与实现的单一真实源
 
-本文档由 `internal/openapi` 的 Swagger 注解生成物（`internal/apidocs/swagger.yaml`）与端点实现共同约束，仓库内有一致性测试（`internal/openapi/contract_test.go`）在 CI 中比对以下三项，任一处漂移即失败：
+本文档由 `internal/openapi` 的 Swagger 注解生成物（`internal/openapi/docs/swagger.yaml`）与端点实现共同约束，仓库内有一致性测试（`internal/openapi/contract_test.go`）在 CI 中比对以下三项，任一处漂移即失败：
 
 1. `RegisterRoutes` 注册的路径与 HTTP 方法；
 2. 各端点的成功状态码与响应 `data` 类型名；

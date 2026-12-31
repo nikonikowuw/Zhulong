@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nikonikowuw/Zhulong/internal/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"github.com/nikonikowuw/Zhulong/internal/task"
 	"go.uber.org/zap"
 	"gorm.io/gorm"

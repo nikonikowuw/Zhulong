@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/nikonikowuw/Zhulong/internal/eventtypes"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 
 // fakeIdentity is a mutable DeviceIDProvider: tests flip the value to prove the

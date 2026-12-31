@@ -2,8 +2,8 @@
 
 > 统一 API 契约、响应类型命名、Swaggo 护栏、中间件挂载隔离与易踩坑边界。**代码权威源**：
 >
-> - 信封、分页、错误映射与 i18n：`internal/httputil/{response,pagination,endpoint,errors,locale,bind,safeerror}.go`
-> - 中间件管道与限流：`internal/httpmiddleware/`
+> - 信封、分页、错误映射与 i18n：`internal/platform/httputil/{response,pagination,endpoint,errors,locale,bind,safeerror}.go`
+> - 中间件管道与限流：`internal/platform/httpmiddleware/`
 > - 上传/路由装配测试：`internal/app/upload_router_test.go`
 > - OpenAPI 契约对账：`internal/openapi/contract_test.go`
 > - 跨层门禁与 Swagger `--dir` 白名单：[quality-and-gates.md](../quality-and-gates.md)
@@ -53,7 +53,7 @@
 
 ## 5. Swagger 2.0 护栏
 
-- 宿主不挂载 Swagger UI，`internal/apidocs/` 供契约测试与外部文档生成（`make api-docs`）。
+- 宿主不挂载 Swagger UI，`internal/openapi/docs/` 供契约测试与外部文档生成（`make api-docs`）。
 - **`@Router` 不带 `/api/v1` 前缀**（`SwaggerInfo.BasePath` 已含），否则生成 `/api/v1/api/v1/...` 导致外部 Try-it-out 404。
 - **显式 `--dir` 白名单**与已知 `internal/clientlog` 例外见 [quality-and-gates.md](../quality-and-gates.md)。
 - **自动对账**：参考 `internal/openapi/contract_test.go`，直接解析 `swag.ReadDoc()` 与 `gin.Engine.Routes()`、第三方文档及响应 JSON 字段交叉对账，禁止手抄第二份路径清单。
@@ -80,7 +80,7 @@
 | 静态/文档  | `SPA`、`/swagger/*`                    | 仅专用 Handler，不挂日志/鉴权/限流                                                                             |
 
 - **执行序**：`Recovery` → `RequestID` → `CORS`（`OPTIONS` 直接 `204 Abort`）→ `AccessLog` → `MaxBodyLimit` → `Handler`。
-- **Recovery 与审计 panic**：handler panic 时外层 `c.Next()` 之后的代码**不会执行**（`defer` 读状态码恒为 200）；需感知 panic 必须经 `Recovery(logger, observers...)` 的 `PanicObserver` 回调（接口定义在 `internal/httpmiddleware`，实现由 `internal/app` 注入）。
+- **Recovery 与审计 panic**：handler panic 时外层 `c.Next()` 之后的代码**不会执行**（`defer` 读状态码恒为 200）；需感知 panic 必须经 `Recovery(logger, observers...)` 的 `PanicObserver` 回调（接口定义在 `internal/platform/httpmiddleware`，实现由 `internal/app` 注入）。
 - **AccessLog 纪律**：固定 `Info`（无论状态码，5xx 唯一 `Error` 归 `httputil.WriteError`）；记 route template，禁记原始 URL/query/凭据/body；SSE/WS 记 `stream.started`/`stream.closed`。
 - **MaxBodyLimit 与解析截断**：`ContentLength` 预检先于 Handler 拒绝，chunked 请求穿透后由 `http.MaxBytesReader` 在绑定阶段拒绝；回归护栏见 `internal/app/upload_router_test.go`。
 - **per-token 并发限流回收与粒度**：使用「信号量 + 引用计数」，`refs` 归零时比较指针相等后 `delete` 防慢性泄漏；限流器**逐路由挂载**（不要挂到包含 `DELETE` 清空逃生通道的 `Group` 上）。

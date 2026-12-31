@@ -27,7 +27,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
-	"github.com/nikonikowuw/Zhulong/internal/nativelog"
+	"github.com/nikonikowuw/Zhulong/internal/engine/nativelog"
 	"go.uber.org/zap/zapcore"
 )
 

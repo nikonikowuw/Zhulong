@@ -11,12 +11,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
-	"github.com/nikonikowuw/Zhulong/internal/httpmiddleware"
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
-	"github.com/nikonikowuw/Zhulong/internal/logsafe"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httpmiddleware"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/logsafe"
 )
 
 const (

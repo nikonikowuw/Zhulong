@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 
 // EventClipAttacher updates clip_id and clip_offset_ms on an event row owned by

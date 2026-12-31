@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 )
 
 func TestConfigNormalizeAppliesDocumentedFallbacks(t *testing.T) {

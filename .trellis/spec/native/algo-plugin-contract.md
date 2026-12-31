@@ -4,7 +4,7 @@
 >
 > - ABI 与 SDK 头：`native/sdk/abi.json`、`native/sdk/include/zhulong/{plugin.h,algo.hpp,algo_main.hpp,regions.hpp,runtime/*,platform/dmabuf_allocator.hpp}`
 > - 入口骨架与守卫：`native/sdk/src/algo_main.cpp`、`native/sdk/src/internal/{worker_guard,stall_watch}.hpp`
-> - 符号与契约测试：`native/tests/check_plugin_symbols.py`、`native/tests/plugin_c_abi_test.c`、`internal/algorithm/ipc_contract_test.go`、`internal/algorunner/runner_log.go`
+> - 符号与契约测试：`native/tests/check_plugin_symbols.py`、`native/tests/plugin_c_abi_test.c`、`internal/algo/catalog/ipc_contract_test.go`、`internal/algo/runner/runner_log.go`
 
 ---
 
@@ -59,7 +59,7 @@
 
 ## 5. 包根可执行文件 CLI、守卫与退出码
 
-调用形态与完整退出码定义见 `native/sdk/src/algo_main.cpp` 及 `internal/algorithm/ipc_contract_test.go`（`TestRunnerExitCodeMatchesNativeSkeleton` 钉住跨语言常量）。关键契约：
+调用形态与完整退出码定义见 `native/sdk/src/algo_main.cpp` 及 `internal/algo/catalog/ipc_contract_test.go`（`TestRunnerExitCodeMatchesNativeSkeleton` 钉住跨语言常量）。关键契约：
 
 - **资源锚点是可执行文件目录**（`/proc/self/exe`，无 procfs 退 `dladdr`），**不是 CWD**（`--verify` CWD 为包目录，但运行期 `--broker` 继承宿主 CWD，只按 CWD 找 `models/` 会“验包绿、装机退 2”）。
 - **诊断走 `zhulongLog` JSON 行**：宿主 `runner_log.go` 会丢弃裸 `stderr` 文本；`module` 限 `[A-Za-z0-9_.-]`，`level` 限 debug/info/warn/error。
@@ -102,4 +102,4 @@
 - **线格式**（详见 `native/sdk/include/zhulong/regions.hpp`、`internal/region/`）：`MSG_TASK_REGIONS=15`（复用 68 字节 `TaskConfigMsg` 头 + `region_config_json` 原文，禁止混入 `params.json`）；`FrameDispatchMsg::input_view[4]` 自 offset 168 起（总长 184，兼容旧 96/168 字节宿主，`known=false`）。
 - **语义契约**：`tripwires` 为全幅归一化坐标，`direction ∈ {a_to_b, b_to_a, both}`，`(p1-p0) × (target-p0)` 负为 A、正为 B、零在线上（端点序禁重排）；Broker 按 `(流, 消息类型, algorithm_id)` 缓存最新（最多 256 项）并重放；worker 借用视图跨帧须拷贝；`revision` 仅在当前 worker 生命周期有意义（首收 0→1，内容不变不增，清空亦增）；`input_view` 为像素对齐后**实际窗口**，`to_input` 不 clamp；配置或窗口变化须重置历史状态。
 - **校验要点**：≤ 8 条、ID `[A-Za-z0-9_-]{1,64}` 唯一、名称 1..64 Unicode、线长 ≥ `0.01 - 1e-9`（失败返 `INVALID_REGION_CONFIG`）；IPC 长度/ID 不符或 > 64 KiB 时 SDK 忽略且不替换旧快照。
-- **必测**：`internal/region/tripwire_test.go`、`internal/algorunner/taskconfig_test.go`、`native/tests/frame_broker_test.cpp`、`native/tests/motion_gate_test.cpp`。
+- **必测**：`internal/region/tripwire_test.go`、`internal/algo/runner/taskconfig_test.go`、`native/tests/frame_broker_test.cpp`、`native/tests/motion_gate_test.cpp`。

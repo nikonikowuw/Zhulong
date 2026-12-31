@@ -3,9 +3,9 @@ package app
 import (
 	"context"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
 )
 

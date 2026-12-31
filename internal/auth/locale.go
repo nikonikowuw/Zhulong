@@ -3,7 +3,7 @@ package auth
 import (
 	"github.com/go-playground/validator/v10"
 
-	"github.com/nikonikowuw/Zhulong/internal/httputil"
+	"github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 )
 
 func init() {

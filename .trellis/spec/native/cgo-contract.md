@@ -4,7 +4,7 @@
 >
 > - 公开纯 C ABI：`native/include/Zhulong/engine.h`、`native/tests/engine_abi_test.c`
 > - Go 桥接包：`internal/engine/`（`engine.go`、`handle_lease.go`、`probe.go`、`broker.go`、`stream.go`、`subscription.go`、`ai_subscription.go`、`queue_core.go`、`clip.go`）
-> - 离线特征提取：`internal/faceextract/`（`decode.go`）
+> - 离线特征提取：`internal/algo/faceextract/`（`decode.go`）
 
 ---
 
@@ -12,7 +12,7 @@
 
 - **纯 C ABI + 谁分配谁释放**：`C.CString` 必配 `defer C.free`；批处理调用，禁逐像素/逐框跨 CGO。
 - **`cgocheck` 红线**：传给 C 的内存禁含 Go 指针；C 返回后禁留 Go 指针；切片同步传参后加 `runtime.KeepAlive`。
-- **职责与 nil ctx**：`internal/engine` 只管流媒体/抓拍（人脸特征提取已迁至 `internal/faceextract`）；所有导出方法要求非 nil `context.Context`。
+- **职责与 nil ctx**：`internal/engine` 只管流媒体/抓拍（人脸特征提取已迁至 `internal/algo/faceextract`）；所有导出方法要求非 nil `context.Context`。
 - **统一句柄租约 (`borrowHandle`)**：跨 CGO 访问必经 `borrowHandle(handleRequirement)` 在 `handleMu` 读锁下执行（排在 `Close()` 写锁与 `destroy` 之前）。停机排空路径（`releaseStream`/`unsubscribeWith`）故意不要求运行态。
 - **单向锁序**：`lifecycleMu → handleMu → mu → {probesMu, streamsMu}`；`mu` 下**绝不做 CGO 调用**。
 - **私有探测引擎互斥**：`Probe` 的 `stop` 与 `destroy` 必经 `probeContext.mu` 串行，`destroy` 吸收 `stop` 语义防释放后调 `stop`。
@@ -39,7 +39,7 @@
 
 ---
 
-## 4. 单次人脸特征提取（`internal/faceextract`，离线子进程协议）
+## 4. 单次人脸特征提取（`internal/algo/faceextract`，离线子进程协议）
 
 > 宿主不装载算法二进制，与包可执行文件通过 `<entry> --extract-feature` 通信（Go 侧解码 + EXIF 归一化，跨边界仅裸 RGB24 像素；`[person].extractor_algorithm` 每次请求解析最新安装版本）。
 
@@ -48,4 +48,4 @@
 - **弱符号**：`zhulong_face_extract_feature` 必须来自包**直接编译**的源文件（搬进 `.a` 会静默消失）。
 - **Fail-Closed 绝不写零向量**：帧级错误（`NO_FACE_DETECTED` / `MULTIPLE_FACES` / `INVALID_INPUT`）**不换进程、不退出**；仅流失步（写/读错、超时、非 JSON、`request_id` 错配、维度非 1..512）杀进程组 → 重建 → **仅重试 1 次**；调用方 ctx 取消不重试。
 - **进程生命周期**：并发 1、一问一答；空闲超时回收（`ZHONG_FACE_PLUGIN_IDLE_TIMEOUT_SEC`，默认 60 s，与请求共用锁）；缓存 key 含 `(dev, ino, size, mtime)`（包原地替换必换进程）；`Close` 后不再 spawn；已 `Wait()` 回收的 pid 禁再 `kill(-pid)`；spawn 复用 `algorunner.StartPinned`（`Pdeathsig` 同 goroutine 契约）。
-- **回归**：`internal/faceextract/` 用桩 provider 覆盖上述全分支（含 `packRGB24` 8 方向等价性）。
+- **回归**：`internal/algo/faceextract/` 用桩 provider 覆盖上述全分支（含 `packRGB24` 8 方向等价性）。

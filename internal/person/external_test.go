@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 )
 
 func TestNormalizeExternalPersonID(t *testing.T) {

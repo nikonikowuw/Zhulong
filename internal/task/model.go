@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 )
 
 // SampleFPSMax 是单路分析任务的采样帧率上限。

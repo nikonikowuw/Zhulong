@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
 )
 
 // SIP transport choices persisted in gb28181_configs.sip_transport.
@@ -96,7 +96,7 @@ const (
 	CodeDeviceChallenged = "GB28181_DEVICE_CHALLENGED"
 
 	// CodeDatabaseError is the shared store-failure code owned by
-	// internal/httputil/locale.go. Store failures must not reuse a validation
+	// internal/platform/httputil/locale.go. Store failures must not reuse a validation
 	// code: the frontend branches on the code, and a 500 reported as
 	// GB28181_CONFIG_INVALID would tell the operator to fix a config that is fine.
 	CodeDatabaseError = "DATABASE_ERROR"

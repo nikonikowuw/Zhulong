@@ -1,6 +1,6 @@
 package gb28181
 
-import "github.com/nikonikowuw/Zhulong/internal/httputil"
+import "github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 
 // Translations for the stable machine codes this package returns. The backend
 // never ships localized text inline: httputil selects the language from

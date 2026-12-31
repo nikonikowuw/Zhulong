@@ -12,7 +12,7 @@ import (
 
 	"github.com/swaggo/swag"
 
-	_ "github.com/nikonikowuw/Zhulong/internal/apidocs"
+	_ "github.com/nikonikowuw/Zhulong/internal/openapi/docs"
 )
 
 // swaggerSpec is the subset of the generated spec this contract test reads. Parsing the

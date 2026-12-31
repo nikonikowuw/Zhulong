@@ -1,6 +1,6 @@
 package task
 
-import "github.com/nikonikowuw/Zhulong/internal/httputil"
+import "github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 
 func init() {
 	httputil.RegisterMessages(map[string]map[string]string{
@@ -82,7 +82,7 @@ func init() {
 			"zh-Hant": "攝影機演算法算力總配額超過 1000 點基準上限",
 		},
 		// ALGORITHM_NOT_FOUND 与 algorithm 包共享同名 key（本包单测独立运行不加载 algorithm），
-		// 三语文案必须与 internal/algorithm/locale.go 逐字一致，避免全局字典随 init 顺序漂移。
+		// 三语文案必须与 internal/algo/catalog/locale.go 逐字一致，避免全局字典随 init 顺序漂移。
 		"ALGORITHM_NOT_FOUND": {
 			"en":      "Algorithm not found",
 			"zh-Hans": "算法不存在",

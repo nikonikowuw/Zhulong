@@ -110,16 +110,16 @@ func TestArchImportBoundaries(t *testing.T) {
 
 	// Zero-business foundation leaves must not depend on HTTP/ORM/domain packages.
 	foundationPkgs := map[string]bool{
-		"internal/apperr":     true,
-		"internal/idutil":     true,
-		"internal/logctx":     true,
-		"internal/logsafe":    true,
-		"internal/aitypes":    true,
-		"internal/eventtypes": true,
-		"internal/algoipc":    true,
-		"internal/schedule":   true,
-		"internal/region":     true,
-		"internal/webui":      true,
+		"internal/platform/apperr":  true,
+		"internal/platform/idutil":  true,
+		"internal/platform/logctx":  true,
+		"internal/platform/logsafe": true,
+		"internal/platform/webui":   true,
+		"internal/aitypes":          true,
+		"internal/eventtypes":       true,
+		"internal/algo/ipc":         true,
+		"internal/task/schedule":    true,
+		"internal/region":           true,
 	}
 
 	for path, p := range pkgs {
@@ -134,16 +134,24 @@ func TestArchImportBoundaries(t *testing.T) {
 			if to == "internal/app" && from != "internal/app" {
 				t.Errorf("reverse import of composition root forbidden: %s", edge)
 			}
+			if strings.HasPrefix(from, "internal/platform/") && !strings.HasPrefix(to, "internal/platform/") {
+				t.Errorf("platform package must only import internal/platform/*: %s", edge)
+			}
+			if strings.HasPrefix(from, "internal/host/") &&
+				(to == "internal/engine" || to == "internal/camera" || strings.HasPrefix(to, "internal/algo/")) {
+				t.Errorf("host package must not depend on media/algo layers: %s", edge)
+			}
+			if strings.HasPrefix(from, "internal/algo/") &&
+				(to == "internal/engine" || to == "internal/camera" || to == "internal/task") {
+				t.Errorf("algo package must not depend on engine/camera/task: %s", edge)
+			}
 			if foundationPkgs[from] && !foundationPkgs[to] {
 				t.Errorf("foundation leaf must only import foundation leaves: %s", edge)
 			}
-			if from == "internal/audit" && (to == "internal/httputil" || to == "internal/httpmiddleware") {
-				// Existing audit/apperr/httputil edge is documented; disallow new HTTP middleware coupling.
-				if to == "internal/httpmiddleware" {
-					t.Errorf("audit core must not import httpmiddleware: %s", edge)
-				}
+			if from == "internal/audit" && to == "internal/platform/httpmiddleware" {
+				t.Errorf("audit core must not import httpmiddleware: %s", edge)
 			}
-			if (from == "internal/algorithm" && to == "internal/task") ||
+			if (from == "internal/algo/catalog" && to == "internal/task") ||
 				(from == "internal/mediafile" && to == "internal/storage") ||
 				(from == "internal/camera" && to == "internal/auth") ||
 				(from == "internal/storage" && to == "internal/audit") {
@@ -165,11 +173,11 @@ func TestArchTableOwnershipAndAppPurity(t *testing.T) {
 		"api_tokens":               "apitoken",
 		"audit_logs":               "audit",
 		"system_async_jobs":        "asyncjob",
-		"system_time_configs":      "systemtime",
-		"system_settings":          "systeminfo",
+		"system_time_configs":      "host/systemtime",
+		"system_settings":          "host/systeminfo",
 		"system_metadata":          "storage",
 		"alert_destinations":       "alertpush",
-		"algorithms":               "algorithm",
+		"algorithms":               "algo/catalog",
 		"analysis_tasks":           "task",
 		"task_algorithms":          "task",
 		"persons":                  "person",
@@ -186,18 +194,18 @@ func TestArchTableOwnershipAndAppPurity(t *testing.T) {
 	// Read-only cross-table references scheduled for cleanup in Wave 3.
 	// Any new cross-package Table()/TableName() or any SQL in internal/app fails immediately.
 	readOnlyAllow := map[string]bool{
-		"algorithm/impact_store.go:alarms":          true,
-		"algorithm/impact_store.go:analysis_tasks":  true,
-		"algorithm/impact_store.go:captures":        true,
-		"algorithm/impact_store.go:recognitions":    true,
-		"algorithm/impact_store.go:task_algorithms": true,
-		"record/algorithm_resolver.go:algorithms":   true,
-		"record/store.go:person_faces":              true,
-		"record/store.go:persons":                   true,
-		"spatial/store.go:cameras":                  true,
-		"spatial/store.go:captures":                 true,
-		"spatial/store.go:recognitions":             true,
-		"task/store.go:algorithms":                  true,
+		"algo/catalog/impact_store.go:alarms":          true,
+		"algo/catalog/impact_store.go:analysis_tasks":  true,
+		"algo/catalog/impact_store.go:captures":        true,
+		"algo/catalog/impact_store.go:recognitions":    true,
+		"algo/catalog/impact_store.go:task_algorithms": true,
+		"record/algorithm_resolver.go:algorithms":      true,
+		"record/store.go:person_faces":                 true,
+		"record/store.go:persons":                      true,
+		"spatial/store.go:cameras":                     true,
+		"spatial/store.go:captures":                    true,
+		"spatial/store.go:recognitions":                true,
+		"task/store.go:algorithms":                     true,
 	}
 
 	fset := token.NewFileSet()
@@ -210,7 +218,8 @@ func TestArchTableOwnershipAndAppPurity(t *testing.T) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == "migrations" || name == "apidocs" || name == "testdata" || name == "dist" {
+			relDir := filepath.ToSlash(p)
+			if name == "migrations" || relDir == "openapi/docs" || name == "testdata" || name == "dist" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -319,7 +328,7 @@ func TestArchSwaggerDirParity(t *testing.T) {
 			return walkErr
 		}
 		if d.IsDir() {
-			if d.Name() == "apidocs" || d.Name() == "migrations" || d.Name() == "testdata" || d.Name() == "dist" {
+			if filepath.ToSlash(p) == "openapi/docs" || d.Name() == "migrations" || d.Name() == "testdata" || d.Name() == "dist" {
 				return filepath.SkipDir
 			}
 			return nil

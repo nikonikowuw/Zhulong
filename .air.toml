@@ -21,7 +21,7 @@ tmp_dir = "build/air"
     "build",
     ".trellis",
     ".git",
-    "internal/webui/dist",
+    "internal/platform/webui/dist",
   ]
   include_dir = ["cmd", "internal"]
   exclude_regex = ["_test\\.go$"]

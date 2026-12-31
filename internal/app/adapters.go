@@ -23,24 +23,24 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/nikonikowuw/Zhulong/internal/alertpush"
-	"github.com/nikonikowuw/Zhulong/internal/algorithm"
-	"github.com/nikonikowuw/Zhulong/internal/algorunner"
-	"github.com/nikonikowuw/Zhulong/internal/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/algo/catalog"
+	"github.com/nikonikowuw/Zhulong/internal/algo/faceextract"
+	"github.com/nikonikowuw/Zhulong/internal/algo/runner"
 	"github.com/nikonikowuw/Zhulong/internal/audit"
 	"github.com/nikonikowuw/Zhulong/internal/camera"
 	"github.com/nikonikowuw/Zhulong/internal/engine"
 	"github.com/nikonikowuw/Zhulong/internal/eventclip"
-	"github.com/nikonikowuw/Zhulong/internal/faceextract"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/gb28181"
+	"github.com/nikonikowuw/Zhulong/internal/host/systeminfo"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
 	"github.com/nikonikowuw/Zhulong/internal/openapi"
 	"github.com/nikonikowuw/Zhulong/internal/person"
+	"github.com/nikonikowuw/Zhulong/internal/platform/apperr"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/record"
-	"github.com/nikonikowuw/Zhulong/internal/schedule"
 	"github.com/nikonikowuw/Zhulong/internal/storage"
-	"github.com/nikonikowuw/Zhulong/internal/systeminfo"
 	"github.com/nikonikowuw/Zhulong/internal/task"
+	"github.com/nikonikowuw/Zhulong/internal/task/schedule"
 )
 
 type appBrokerPathResolver struct {
@@ -437,7 +437,7 @@ func (a *supervisorGallerySyncAdapter) GetGallerySyncData(
 	return algoItems, nil
 }
 
-// faceFeatureExtractorAdapter bridges internal/faceextract to person.FaceFeatureExtractor.
+// faceFeatureExtractorAdapter bridges internal/algo/faceextract to person.FaceFeatureExtractor.
 //
 // The translation lives here rather than in internal/person so the domain package
 // keeps its "no dependency on process/pipe/codec" boundary. The mapping rules:

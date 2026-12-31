@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nikonikowuw/Zhulong/internal/database"
+	"github.com/nikonikowuw/Zhulong/internal/platform/database"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

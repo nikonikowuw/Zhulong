@@ -22,7 +22,7 @@ macOS 宿主是日常开发机，不是二等公民。一个只在 Linux 成立�
 | 事实                                                                            | 位置                                                |
 | ------------------------------------------------------------------------------- | --------------------------------------------------- |
 | `/dev/shm` 是 Linux 的 `shm_open` 挂载点，macOS 不存在                          | `native/src/algorithm/ipc/broker_resource_lock.cpp` |
-| Go 侧清扫器在非 Linux 平台本就是 no-op（`internal/algorunner/orphan_other.go`） | 与上面必须对称                                      |
+| Go 侧清扫器在非 Linux 平台本就是 no-op（`internal/algo/runner/orphan_other.go`） | 与上面必须对称                                      |
 
 `FrameBroker::start` 曾固定锁 `{base_dir, "/dev/shm"}`；`stat("/dev/shm")` 失败 → `BrokerResourceLock::acquire`
 返回 `nullptr` → 整个 broker 创建失败 → 上层翻译成 `Zhulong_ERR_IO`。

@@ -15,8 +15,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nikonikowuw/Zhulong/internal/alertpush"
-	"github.com/nikonikowuw/Zhulong/internal/filestore"
 	"github.com/nikonikowuw/Zhulong/internal/mediafile"
+	"github.com/nikonikowuw/Zhulong/internal/platform/filestore"
 )
 
 func TestAlertGalleryMediaAdapter_IsolatesContentEndpointAndServesSignedFace(t *testing.T) {

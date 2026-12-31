@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 内嵌 SPA 新鲜度门禁：`web/dist` 与 `internal/webui/dist` 必须逐文件同内容。
+# 内嵌 SPA 新鲜度门禁：`web/dist` 与 `internal/platform/webui/dist` 必须逐文件同内容。
 #
 # 为什么需要这道闸：`cross` / `cross-board` 只编原生库与 Go 宿主，**不重建前端**
 # （见 Makefile 里紧挨 `cross` 的注释）。于是「改了前端 → 交叉编译 → 发到板子」
@@ -18,13 +18,13 @@
 #
 # 缺失行为：`web/dist` 不存在时**只告警**并成功返回。
 # 理由：新克隆的仓库、只跑 Go 侧测试的 CI、以及 `make check` 之外的交叉编译
-# 都可能没有前端产物；此时既没有旧副本会被误发（`internal/webui/dist` 是
+# 都可能没有前端产物；此时既没有旧副本会被误发（`internal/platform/webui/dist` 是
 # 版本库里的现状），也没有可比较的对象，硬失败只会逼人先跑一遍 Node 构建。
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE="${REPO_ROOT}/web/dist"
-EMBEDDED="${REPO_ROOT}/internal/webui/dist"
+EMBEDDED="${REPO_ROOT}/internal/platform/webui/dist"
 
 if [ ! -d "${SOURCE}" ]; then
     echo "[!] web/dist 不存在：跳过内嵌 SPA 新鲜度检查（需要发布版前端时先跑 make frontend-build）" >&2
@@ -32,7 +32,7 @@ if [ ! -d "${SOURCE}" ]; then
 fi
 
 if [ ! -d "${EMBEDDED}" ]; then
-    echo "错误: web/dist 存在但 internal/webui/dist 不存在。" >&2
+    echo "错误: web/dist 存在但 internal/platform/webui/dist 不存在。" >&2
     echo "      先跑 make frontend-build（它会重建 web/dist 并覆盖内嵌副本）。" >&2
     exit 1
 fi
@@ -42,7 +42,7 @@ fi
 # 按行排序会把同一文件的两半排到不同位置，比较结果毫无意义。
 #
 # 排除 `.keep`：它是版本库为了留住 embed 目录而放的占位文件，只存在于
-# `internal/webui/dist/`，而 `web/dist/` 里永远不会有它 —— 不排除的话这道闸
+# `internal/platform/webui/dist/`，而 `web/dist/` 里永远不会有它 —— 不排除的话这道闸
 # 会 100% 误报，然后被当成噪音忽略掉。
 manifest() {
     local dir="$1"
@@ -56,9 +56,9 @@ if diff -u <(manifest "${SOURCE}") <(manifest "${EMBEDDED}") > /tmp/zhulong-webu
     exit 0
 fi
 
-echo "错误: internal/webui/dist 与 web/dist 不一致 —— 内嵌 SPA 是旧的。" >&2
+echo "错误: internal/platform/webui/dist 与 web/dist 不一致 —— 内嵌 SPA 是旧的。" >&2
 echo "      产物会带着旧控制台一起发布。执行 make frontend-build 后重试。" >&2
-echo "      差异（左侧 web/dist，右侧 internal/webui/dist）：" >&2
+echo "      差异（左侧 web/dist，右侧 internal/platform/webui/dist）：" >&2
 # 只打印差异摘要：整份清单可能有几千行，全量打出来只会把真正的线索冲掉。
 # 落文件再截断，不用管道——`grep | head` 会因 SIGPIPE 让 set -o pipefail 提前失败。
 grep -E '^[+-][^+-]|^@@' /tmp/zhulong-webui-dist.diff > /tmp/zhulong-webui-dist.summary || true

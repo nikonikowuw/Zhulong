@@ -37,7 +37,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/nikonikowuw/Zhulong/internal/algoipc"
+	"github.com/nikonikowuw/Zhulong/internal/algo/ipc"
 )
 
 // Engine 封装 Native C++ 引擎的不透明指针句柄。

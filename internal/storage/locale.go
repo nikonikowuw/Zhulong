@@ -1,6 +1,6 @@
 package storage
 
-import "github.com/nikonikowuw/Zhulong/internal/httputil"
+import "github.com/nikonikowuw/Zhulong/internal/platform/httputil"
 
 // Storage domain error catalog. Every code the handler can return must be
 // registered here, otherwise the response falls back to the English message.
