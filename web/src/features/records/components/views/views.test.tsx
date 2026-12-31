@@ -589,5 +589,142 @@ describe('Records Views', () => {
 
       expect(handleToggleSelectAll).toHaveBeenCalled()
     })
+
+    it('keeps header and row checkbox horizontal positions identical across all tabs in table view', async () => {
+      const measure = async (
+        node: React.ReactElement,
+        expectRowCheckbox = true
+      ) => {
+        const { getByRole, unmount } = await render(
+          <div style={{ width: 1200 }}>{node}</div>
+        )
+        const selectAll = getByRole('checkbox', { name: '全选当前页' })
+        const selectAllRect = selectAll.element().getBoundingClientRect()
+        const thRect = selectAll
+          .element()
+          .closest('th')!
+          .getBoundingClientRect()
+        const rowLeft = expectRowCheckbox
+          ? getByRole('checkbox', { name: /选择记录/ })
+              .element()
+              .getBoundingClientRect().left
+          : selectAllRect.left
+        await unmount()
+        return {
+          thWidth: thRect.width,
+          selectAllLeft: selectAllRect.left,
+          rowLeft,
+        }
+      }
+
+      const noop = vi.fn()
+      const rec = await measure(
+        <RecognitionsView
+          items={sampleRecognitions}
+          total={1}
+          page={1}
+          pageSize={20}
+          view='table'
+          cameraName={camNames}
+          isLoading={false}
+          isError={false}
+          onPageChange={noop}
+          onPageSizeChange={noop}
+          onSelect={noop}
+          onRetry={noop}
+        />
+      )
+      const alarm = await measure(
+        <AlarmsView
+          items={sampleAlarms}
+          total={1}
+          page={1}
+          pageSize={20}
+          view='table'
+          cameraName={camNames}
+          isLoading={false}
+          isError={false}
+          onPageChange={noop}
+          onPageSizeChange={noop}
+          onSelect={noop}
+          onRetry={noop}
+        />
+      )
+      const cap = await measure(
+        <CapturesView
+          mode='captures'
+          items={sampleCaptures}
+          total={1}
+          page={1}
+          pageSize={20}
+          view='table'
+          cameraName={camNames}
+          isLoading={false}
+          isError={false}
+          onPageChange={noop}
+          onPageSizeChange={noop}
+          onSelect={noop}
+          onRetry={noop}
+        />
+      )
+      const veh = await measure(
+        <CapturesView
+          mode='vehicles'
+          items={sampleCaptures}
+          total={1}
+          page={1}
+          pageSize={20}
+          view='table'
+          cameraName={camNames}
+          isLoading={false}
+          isError={false}
+          onPageChange={noop}
+          onPageSizeChange={noop}
+          onSelect={noop}
+          onRetry={noop}
+        />
+      )
+      const empty = await measure(
+        <RecognitionsView
+          items={[]}
+          total={0}
+          page={1}
+          pageSize={20}
+          view='table'
+          cameraName={camNames}
+          isLoading={false}
+          isError={false}
+          onPageChange={noop}
+          onPageSizeChange={noop}
+          onSelect={noop}
+          onRetry={noop}
+        />,
+        false
+      )
+      const loading = await measure(
+        <AlarmsView
+          items={[]}
+          total={0}
+          page={1}
+          pageSize={5}
+          view='table'
+          cameraName={camNames}
+          isLoading={true}
+          isError={false}
+          onPageChange={noop}
+          onPageSizeChange={noop}
+          onSelect={noop}
+          onRetry={noop}
+        />,
+        false
+      )
+
+      expect(rec.thWidth).toBe(40)
+      expect(alarm).toEqual(rec)
+      expect(cap).toEqual(rec)
+      expect(veh).toEqual(rec)
+      expect(empty).toEqual(rec)
+      expect(loading).toEqual(rec)
+    })
   })
 })

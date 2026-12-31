@@ -214,9 +214,10 @@ export function RecordsListShell<T extends { id: string }>({
               {isLoading ? (
                 Array.from({ length: placeholderCount }).map((_, rIdx) => (
                   <TableRow key={`${skeletonKeyPrefix}-table-skel-${rIdx}`}>
-                    {columns.map((_, cIdx) => (
+                    {columns.map((column, cIdx) => (
                       <TableCell
                         key={`${skeletonKeyPrefix}-table-skel-c-${cIdx}`}
+                        className={column.meta?.className}
                       >
                         {cIdx === 0 ? (
                           <Skeleton className='mx-auto size-4 rounded' />
@@ -269,7 +270,10 @@ export function RecordsListShell<T extends { id: string }>({
                     onClick={() => onSelect(row.original)}
                   >
                     {row.getVisibleCells().map((cell) => (
-                      <TableCell key={cell.id}>
+                      <TableCell
+                        key={cell.id}
+                        className={cell.column.columnDef.meta?.className}
+                      >
                         {flexRender(
                           cell.column.columnDef.cell,
                           cell.getContext()

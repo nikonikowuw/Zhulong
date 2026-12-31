@@ -13,6 +13,9 @@ export function createSelectionColumn<
     header: () => <SelectionHeaderCell />,
     cell: ({ row }) => <SelectionRowCell item={row.original} />,
     size: 40,
+    meta: {
+      className: 'w-10 min-w-10 max-w-10',
+    },
     enableSorting: false,
   }
 }
